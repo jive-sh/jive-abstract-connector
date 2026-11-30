@@ -44,7 +44,8 @@ seals. Every function checks, before any of the system's code runs:
 2. the resource is in the connection's reach (`reach`, the names the server set when the organization connected);
 3. the caller's holder has a grant of the permission the function declares, on that resource or on every one (`*`).
 
-Only then is the credential opened, refreshed if it is about to end, and given to the system's code as `token`. `list`
+A sign-in that replaces another ends the one before it (`previousNotEnded` says when that failed), and `list` drops what
+is outside the reach. Only then is the credential opened, refreshed if it is about to end, and given to the system's code as `token`. `list`
 needs the grant on `*`. `issue` refuses `*`: it makes a credential for one resource. A grant is
 `{ resourceType, instance, permission }` and belongs to a holder (a code repository's deploy job, a workflow, an
 account); the server writes them with `allow`. The system's own ids are compared in one spelling (`canonicalId`).

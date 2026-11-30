@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { convexTest, type TestConvex } from "convex-test";
 import { makeFunctionReference } from "convex/server";
-import { calls, sampleBlob, sampleToken } from "../../testing/sample/system";
+import { calls, exchanges, sampleBlob, sampleSecondToken, sampleToken } from "../../testing/sample/system";
 import * as connection from "../../testing/sample/connection";
 import * as repositories from "../../testing/sample/repositories";
 import schema from "../../testing/sample/schema";
@@ -29,6 +29,7 @@ beforeEach(() => {
   previousKey = process.env["CONNECTION_KEY"];
   process.env["CONNECTION_KEY"] = CONNECTION_KEY;
   calls.length = 0;
+  exchanges.length = 0;
   t = convexTest(schema, modules);
 });
 afterEach(() => {
@@ -254,6 +255,37 @@ describe("a connection's life", () => {
     expect(await get(id)).toMatchObject({ status: "found" });
     expect(await connect("lasting-other")).toBe(id);
     expect(await get(id)).toMatchObject({ status: "refused" });
+  });
+
+  test("with no usable key exchanges no code, so the system issues nothing that would be left open", async () => {
+    process.env["CONNECTION_KEY"] = "malformed";
+    expect(await t.action(action("connection:connect"), { organization: "org", reach: ["acme"], blob: JSON.stringify({ code: "lasting" }) })).toMatchObject({ status: "refused" });
+    expect(exchanges).toEqual([]);
+  });
+
+  test("that can't be stored ends the credential the system just issued", async () => {
+    const answer = t.action(action("connection:connect"), { organization: "org", reach: ["acme"], blob: JSON.stringify({ code: "unstorable" }) });
+    expect(await answer).toMatchObject({ status: "refused" });
+    expect(calls).toMatchObject([{ name: "end", token: sampleToken }]);
+    expect(await t.run(async (ctx) => await ctx.db.query("connections").collect())).toEqual([]);
+  });
+
+  test("that replaces another ends the one before it, once the new one is stored", async () => {
+    const id = await connect();
+    await connect("second");
+    expect(calls).toMatchObject([{ name: "end", token: sampleToken }]);
+    await allow(id, READER.holder, reads("*"));
+    expect(await get(id)).toMatchObject({ status: "found" });
+    expect(calls.at(-1)).toMatchObject({ name: "get", token: sampleSecondToken });
+  });
+
+  test("isn't overwritten by a refresh of the one it replaced", async () => {
+    const id = await connect("expiring");
+    const old = (await t.run(async (ctx) => await ctx.db.query("connections").first()))!.sealed;
+    await connect("second");
+    const replaced = (await t.run(async (ctx) => await ctx.db.query("connections").first()))!.sealed;
+    expect(await t.mutation(mutation("connection:reseal"), { connection: id, was: old, sealed: "late-refresh", keyVersion: 1, expiresAt: null, refreshable: false })).toBe("gone");
+    expect((await t.run(async (ctx) => await ctx.db.query("connections").first()))!.sealed).toBe(replaced);
   });
 
   test("disconnecting ends the credential at the system, then forgets it and its grants", async () => {

@@ -56,7 +56,7 @@ const sealedConnection = v.object({
   refreshable: v.boolean(),
 });
 
-const authorizedResult = v.union(v.object({ status: v.literal("allowed"), connection: sealedConnection }), refused);
+const authorizedResult = v.union(v.object({ status: v.literal("allowed"), connection: sealedConnection, reach: v.array(v.string()) }), refused);
 
 /** A part of a connection's reach: an organization's name, or "*" for all of it. */
 const REACH_EVERYTHING = "*";
@@ -134,9 +134,13 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     if (isRefused(renewed)) return renewed;
     const sealed = await seal(process.env["CONNECTION_KEY"], renewed.blob);
     if (typeof sealed === "string") return refusedBecause(SEALING_REASONS[sealed]);
-    await ctx.runMutation(ownFunction<"mutation">("reseal"), {
-      connection: id, sealed: sealed.sealed, keyVersion: sealed.keyVersion, expiresAt: renewed.expiresAt, refreshable: renewed.refreshable,
+    const kept = await ctx.runMutation(ownFunction<"mutation">("reseal"), {
+      connection: id, was: stored.sealed, sealed: sealed.sealed, keyVersion: sealed.keyVersion, expiresAt: renewed.expiresAt, refreshable: renewed.refreshable,
     });
+    if (kept === "gone") {
+      await runSystem(system.end({ token: system.tokenOf(renewed.blob) }));
+      return refusedBecause("the connection was replaced or ended while its credential was refreshed");
+    }
     return { blob: renewed.blob };
   }
 
@@ -144,7 +148,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
   async function withToken<A>(
     ctx: ActionCtx,
     asked: { readonly connection: Connection; readonly caller: Caller; readonly grant: Grant; readonly reach: string },
-    run: (call: SystemCall<Token>) => Effect.Effect<A, SystemFailure>,
+    run: (call: SystemCall<Token>, reach: ReadonlyArray<string>) => Effect.Effect<A, SystemFailure>,
   ): Promise<A | Refused> {
     const authorized = await ctx.runQuery(ownFunction<"query">("authorized"), {
       connection: asked.connection, caller: asked.caller, grant: canonicalGrant(asked.grant), reach: asked.reach,
@@ -152,7 +156,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     if (isRefused(authorized)) return authorized;
     const opened = await openCredential(ctx, asked.connection, authorized.connection);
     if (isRefused(opened)) return opened;
-    return await runSystem(run({ token: system.tokenOf(opened.blob), ctx, caller: asked.caller }));
+    return await runSystem(run({ token: system.tokenOf(opened.blob), ctx, caller: asked.caller }, authorized.reach));
   }
 
   /** The `connection.ts` module every connector has. */
@@ -167,15 +171,32 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
       returns: v.union(connected, refused),
       handler: async (ctx, args) => {
         if (args.reach.length === 0) return refusedBecause("the connection reaches nothing");
+        // The key is tried first: a credential issued and then not sealed would stay valid with nothing holding it.
+        const tried = await seal(process.env["CONNECTION_KEY"], "");
+        if (typeof tried === "string") return refusedBecause(SEALING_REASONS[tried]);
         const exchanged = await runSystem(system.exchange({ blob: args.blob }));
         if (isRefused(exchanged)) return exchanged;
+        const issuedToken = system.tokenOf(exchanged.credential.blob);
+        const abandon = async (reason: string): Promise<Refused> => {
+          const ended = await runSystem(system.end({ token: issuedToken }));
+          return refusedBecause(isRefused(ended) ? `${reason}; the credential ${system.system} issued couldn't be ended: ${ended.reason}` : reason);
+        };
         const sealed = await seal(process.env["CONNECTION_KEY"], exchanged.credential.blob);
-        if (typeof sealed === "string") return refusedBecause(SEALING_REASONS[sealed]);
+        if (typeof sealed === "string") return await abandon(SEALING_REASONS[sealed]);
         const stored = await ctx.runMutation(ownFunction<"mutation">("store"), {
           organization: args.organization, system: system.system, account: exchanged.account, reach: args.reach.map((part) => part.toLowerCase()),
           sealed: sealed.sealed, keyVersion: sealed.keyVersion, expiresAt: exchanged.credential.expiresAt, refreshable: exchanged.credential.refreshable,
-        });
-        return { status: "connected" as const, connection: stored, account: exchanged.account };
+        }).catch(() => null);
+        if (stored === null) return await abandon("the connection couldn't be stored");
+        const answer = { status: "connected" as const, connection: stored.connection, account: exchanged.account };
+        if (stored.replaced === null) return answer;
+        const previous = await openedOf(stored.replaced);
+        if (isRefused(previous)) return { ...answer, previousNotEnded: previous.reason };
+        const previousToken = system.tokenOf(previous.blob);
+        // The same token stored again is the one now in use.
+        if (JSON.stringify(previousToken) === JSON.stringify(issuedToken)) return answer;
+        const ended = await runSystem(system.end({ token: previousToken }));
+        return isRefused(ended) ? { ...answer, previousNotEnded: ended.reason } : answer;
       },
     }),
     store: internalMutation({
@@ -183,16 +204,16 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         organization: v.string(), system: v.string(), account: v.object({ id: v.string(), name: v.string() }), reach: v.array(v.string()),
         sealed: v.string(), keyVersion: v.number(), expiresAt: v.union(v.number(), v.null()), refreshable: v.boolean(),
       },
-      returns: connection,
+      returns: v.object({ connection, replaced: v.union(sealedConnection, v.null()) }),
       handler: async (ctx, args) => {
         const { organization, account, ...held } = args;
         const existing = await ctx.db.query("connections").withIndex("by_organization_and_system", (q) => q.eq("organization", organization).eq("system", args.system)).unique();
-        if (existing === null) return await ctx.db.insert("connections", { ...args, refreshLockedUntil: 0, connectedAt: Date.now() });
+        if (existing === null) return { connection: await ctx.db.insert("connections", { ...args, refreshLockedUntil: 0, connectedAt: Date.now() }), replaced: null };
         if (existing.account.id !== account.id) {
           for (const old of await ctx.db.query("grants").withIndex("by_connection_and_holder", (q) => q.eq("connection", existing._id)).collect()) await ctx.db.delete(old._id);
         }
         await ctx.db.patch(existing._id, { ...held, account, refreshLockedUntil: 0, connectedAt: Date.now() });
-        return existing._id;
+        return { connection: existing._id, replaced: { sealed: existing.sealed, keyVersion: existing.keyVersion, expiresAt: existing.expiresAt, refreshable: existing.refreshable } };
       },
     }),
     status: query({
@@ -280,7 +301,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         const held = await ctx.db.query("grants").withIndex("by_connection_and_holder", (q) => q.eq("connection", id).eq("holder", holder)).collect();
         const granted = held.some((one) => one.resourceType === asked.resourceType && one.permission === asked.permission && (one.instance === asked.instance || one.instance === EVERY_INSTANCE));
         if (!granted) return refusedBecause(`${holder} has no grant of "${asked.permission}" on the ${asked.resourceType} "${asked.instance}"`);
-        return { status: "allowed" as const, connection: { sealed: found.sealed, keyVersion: found.keyVersion, expiresAt: found.expiresAt, refreshable: found.refreshable } };
+        return { status: "allowed" as const, connection: { sealed: found.sealed, keyVersion: found.keyVersion, expiresAt: found.expiresAt, refreshable: found.refreshable }, reach: found.reach };
       },
     }),
     sealedOf: internalQuery({
@@ -305,14 +326,15 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
       },
     }),
     reseal: internalMutation({
-      args: { connection, sealed: v.string(), keyVersion: v.number(), expiresAt: v.union(v.number(), v.null()), refreshable: v.boolean() },
-      returns: v.null(),
+      args: { connection, was: v.string(), sealed: v.string(), keyVersion: v.number(), expiresAt: v.union(v.number(), v.null()), refreshable: v.boolean() },
+      returns: v.union(v.literal("kept"), v.literal("gone")),
       handler: async (ctx, args) => {
         const id = ctx.db.normalizeId("connections", args.connection);
-        if (id !== null && await ctx.db.get(id) !== null) {
-          await ctx.db.patch(id, { sealed: args.sealed, keyVersion: args.keyVersion, expiresAt: args.expiresAt, refreshable: args.refreshable, refreshLockedUntil: 0 });
-        }
-        return null;
+        const found = id === null ? null : await ctx.db.get(id);
+        // Another sign-in was stored, or the connection ended, after the refresh read it: the refresh is the old sign-in's.
+        if (id === null || found === null || found.sealed !== args.was) return "gone" as const;
+        await ctx.db.patch(id, { sealed: args.sealed, keyVersion: args.keyVersion, expiresAt: args.expiresAt, refreshable: args.refreshable, refreshLockedUntil: 0 });
+        return "kept" as const;
       },
     }),
   };
@@ -360,9 +382,13 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
       list: action({
         args: { ...common, parent: type.parent },
         returns: v.union(listedOf(type.resource), refused),
-        // A listing shows resources no grant names one by one, so it needs the type's grant on every one of them.
+        // A listing shows resources no grant names one by one, so it needs the type's grant on every one of them. What the
+        // system lists outside the connection's reach is dropped: a sign-in sees more of its account than that.
         handler: async (ctx, args) => {
-          const resources = await call(ctx, "list", args, { permission: type.requires.list, instance: EVERY_INSTANCE, reach: type.reachOfParent(args.parent) });
+          const resources = await withToken(ctx, {
+            connection: args.connection, caller: args.caller, grant: { resourceType: name, instance: EVERY_INSTANCE, permission: type.requires.list }, reach: type.reachOfParent(args.parent),
+          }, (call, reach) => Effect.map(implementation["list"]!({ parent: args.parent, ...call }), (listed: ReadonlyArray<any>) =>
+            listed.filter((resource) => reachIncludes(reach, type.reachOf(type.canonicalId(resource.id))))));
           return isRefused(resources) ? resources : { status: "listed" as const, resources: [...resources] };
         },
       }),

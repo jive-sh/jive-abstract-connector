@@ -31,7 +31,8 @@ export const refused = v.object({ status: v.literal("refused"), reason: v.string
 /** The outside system wants a person, on the page `url` names (GitHub creates an organization only in a browser). */
 export const personNeeded = v.object({ status: v.literal("personNeeded"), reason: v.string(), url: v.string() });
 /** Who connected: the account a connection acts as. */
-export const connected = v.object({ status: v.literal("connected"), connection, account: v.object({ id: v.string(), name: v.string() }) });
+/** `previousNotEnded`: why the sign-in this one replaced is still valid at the system. */
+export const connected = v.object({ previousNotEnded: v.optional(v.string()), status: v.literal("connected"), connection, account: v.object({ id: v.string(), name: v.string() }) });
 /**
  * A credential made for a job: each pipeline variable and its value, secret. `expiresAt` is null only when the system
  * itself says it ends.

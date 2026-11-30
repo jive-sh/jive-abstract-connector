@@ -31,10 +31,14 @@ export const sampleHost = defineProvider({
 
 /** What a sealed connection holds in these tests, which must never be in an answer. */
 export const sampleToken = "sample-token-that-must-never-leave";
+export const sampleSecondToken = "sample-token-of-a-second-sign-in";
 export const sampleBlob = JSON.stringify({ token: sampleToken });
 
 /** Each call the system received, so a test sees that a refused call never reached it. */
 export const calls: Array<{ readonly name: string; readonly token: string; readonly input: unknown }> = [];
+
+/** Each one-time code the system exchanged. */
+export const exchanges: Array<string> = [];
 
 const failure = (message: string): SystemFailure => ({ _tag: "SystemFailure", message });
 
@@ -45,11 +49,13 @@ export const sampleSystem: ConnectorSystem<readonly [typeof sampleHost], string>
   tokenOf: (blob) => JSON.parse(blob).token,
   exchange: ({ blob }) => {
     const { code } = JSON.parse(blob);
+    exchanges.push(code);
     if (code.startsWith("bad")) return Effect.fail(failure("the account refused the credential"));
     const expiring = code.startsWith("expiring");
     return Effect.succeed({
-      credential: { blob: sampleBlob, expiresAt: expiring ? Date.now() + 10_000 : null, refreshable: expiring },
-      account: { id: `account-of-${code}`, name: "Sample" },
+      credential: { blob: code.includes("second") ? JSON.stringify({ token: sampleSecondToken }) : sampleBlob, expiresAt: expiring ? Date.now() + 10_000 : null, refreshable: expiring },
+      // What the store refuses: an id that is no text.
+      account: code === "unstorable" ? JSON.parse("{\"id\":7,\"name\":\"Sample\"}") : { id: `account-of-${code}`, name: "Sample" },
     });
   },
   end: ({ token }) => record("end", token, {}),
@@ -76,7 +82,7 @@ export const sampleSystem: ConnectorSystem<readonly [typeof sampleHost], string>
       }),
       list: ({ token, parent }) => Effect.gen(function* () {
         yield* record("list", token, parent);
-        return [{ id: `${parent.organization}/one`, name: "one" }];
+        return [{ id: `${parent.organization}/one`, name: "one" }, { id: "other/two", name: "two" }];
       }),
       update: ({ token, id }) => Effect.gen(function* () {
         yield* record("update", token, { id });
