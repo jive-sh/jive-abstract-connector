@@ -1,6 +1,75 @@
 # jive-abstract-connector
 
-**Renamed to [`jive-abstract-resource-connector`](https://github.com/jive-sh/jive-abstract-resource-connector)** ([npm](https://www.npmjs.com/package/jive-abstract-resource-connector)). Jive's
-resource packages are named by their extends path, so this package continues there, and its Convex-component machinery now lives in
-[`jive-abstract-resource`](https://github.com/jive-sh/jive-abstract-resource); its last release here stays on
-npm, deprecated, pointing to the new name. This repository is archived.
+What every Jive **connector** is written against. A connector links an organization to one outside system (GitHub, npm,
+Jira): a Convex component that holds the organization's sign-in to that system and acts with it, and the code that
+makes the sign-in. Jive's server (`@jive-sh/server`) installs the component and decides who is asking.
+
+| Package | Is |
+| --- | --- |
+| `jive-abstract-connector` | This: the provider declaration, the shared functions, sealing, the connect types |
+| `jive-abstract-connector-<provider>` | One kind of outside system (`git-host`): its resource types, each with its functions and permissions. Its CLI is `jive-connector-<provider>` |
+| `jive-connector-<provider>-<system>` | An implementation (`jive-connector-git-host-github`) |
+
+## A provider
+
+`defineProvider` declares the resource types, each from Convex validators: what `create` is asked for (`spec`), what the
+system has (`resource`), what `update` may change, what `list` is limited to, the permissions an organization may
+grant, the permission each function needs, and the type's own operations. The provider is the single source of the
+contract type a connector's generated API is checked against (`ProviderComponentApi`).
+
+## A connector
+
+```ts
+// src/component/connector.ts
+export const connector = defineConnector({ providers: [gitHost], system });
+// src/component/connection.ts
+export const { connect, store, status, types, disconnect, forget, allow, issue, authorized, sealedOf, beginRefresh, reseal } = connector.connection;
+// src/component/repositories.ts
+export const { create, get, list, update, remove, archiveLink } = connector.resourceType("repository");
+// src/component/schema.ts
+export default defineSchema({ ...connectionTables });
+```
+
+`system` is a `ConnectorSystem`: how the sign-in is exchanged, refreshed and ended, the narrowest credential it can make
+for one job (`issue`), and the functions of each resource type. One system may implement several providers, so they
+share one sign-in. Each function is an Effect that fails with a `SystemFailure`, whose message never carries a
+credential.
+
+### The gate
+
+A connection is kept sealed (AES-256-GCM under the component's `CONNECTION_KEY`), and no function answers with what it
+seals. Every function checks, before any of the system's code runs:
+
+1. the connection exists and belongs to the caller's organization;
+2. the resource is in the connection's reach (`reach`, the names the server set when the organization connected);
+3. the caller's holder has a grant of the permission the function declares, on that resource or on every one (`*`).
+
+Only then is the credential opened, refreshed if it is about to end, and given to the system's code as `token`. `list`
+needs the grant on `*`. `issue` refuses `*`: it makes a credential for one resource. A grant is
+`{ resourceType, instance, permission }` and belongs to a holder (a code repository's deploy job, a workflow, an
+account); the server writes them with `allow`. The system's own ids are compared in one spelling (`canonicalId`).
+
+## Connect code
+
+`src/connect/index.ts` of a connector exports a `Connect`: an Effect program that opens the system's own page in the
+person's own browser and succeeds with what the component exchanges. It runs in the Jive extension, which can read and
+fill pages, or in the Jive app, which can only open the system's page. The person's part is that page's own one click;
+connect code approves nothing for them.
+
+## Developing
+
+- `bun run jive:cicd:audit` type-checks and runs the tests, on an in-memory Convex (convex-test) with a sample system
+  that records every call that reached it. Every check in the gate has a test that fails without it.
+- `tools/provider-abstract.ts` builds a provider abstract's CLI. It ships as source and is imported from a provider
+  abstract's entrypoint; the library code a component bundles never imports it.
+
+## Decisions
+
+- **The name and its history**: this package was 0.1.0 to 0.2.1 as a connector kind, renamed `jive-abstract-resource-connector`
+  on 2026-11-01. Alex set the convention above on 2026-11-30 ("abstract-connector", "abstract-connector-<resource
+  provider name>", "connector-<resource provider name>-<impl name>"), so the package is this name again from 0.3.0.
+- **The sealed sign-in never leaves the component** (Alex, 2026-11-30: the connector acts "as an authorized github
+  CLI", "made secure by having granular access implemented in jive that gates its usage"). So a connector's code gets a
+  token only after the gate, and a job gets the narrowest credential the system can make, or none.
+- Modules are plural (`repositories`) and deleting is `remove`, since reserved words can't name a Convex function.
+- Nothing here is tied to one outside system.

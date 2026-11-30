@@ -1,0 +1,62 @@
+import { Option } from "effect";
+import type { ResourceAbstract, ScaffoldFiles } from "jive-abstract-resource";
+import type { ProviderDefinition } from "../src/internal/public/provider";
+
+/**
+ * What a provider abstract's CLI is built from. It ships as source beside the package's library code and is imported as
+ * `jive-abstract-connector/tools/provider-abstract.ts`, because `jive-abstract-resource` is a build-time tool: the
+ * code a connector's component imports never reaches it.
+ */
+export function providerAbstract(input: {
+  readonly provider: ProviderDefinition;
+  /** The provider's export name in its package: "gitHost". */
+  readonly exportName: string;
+  /** The contract type the provider's package exports: "GitHostComponentApi". */
+  readonly componentApiType: string;
+}): ResourceAbstract {
+  const { provider, componentApiType } = input;
+  return {
+    cliName: `jive-connector-${provider.kind}`,
+    description: `scaffold, build, audit and publish a Jive ${provider.kind} connector: a Convex component implementing ${componentApiType}`,
+    abstractPackageName: `jive-abstract-connector-${provider.kind}`,
+    contract: Option.some({ componentApiType }),
+    scaffold: connectorScaffold(input),
+  };
+}
+
+const lines = (...text: ReadonlyArray<string>): string => `${text.join("\n")}\n`;
+
+const CONNECTION_FUNCTIONS = ["connect", "store", "status", "types", "disconnect", "forget", "allow", "issue", "authorized", "sealedOf", "beginRefresh", "reseal"];
+const TYPE_FUNCTIONS = ["create", "get", "list", "update", "remove"];
+
+/** A connector with every function of `provider`, over a system whose code is still to be written. */
+const connectorScaffold = (input: { readonly provider: ProviderDefinition; readonly exportName: string }) => (): ScaffoldFiles => {
+  const { provider, exportName } = input;
+  return {
+    "src/component/schema.ts": lines(
+      `import { defineSchema } from "convex/server";`,
+      `import { connectionTables } from "jive-abstract-connector";`,
+      "",
+      "// The component's own tables; an installing app can't read them, and a credential is stored only sealed.",
+      "export default defineSchema({ ...connectionTables });",
+    ),
+    "src/component/connector.ts": lines(
+      `import { defineConnector } from "jive-abstract-connector";`,
+      `import { ${exportName} } from "jive-abstract-connector-${provider.kind}";`,
+      `import { system } from "./system";`,
+      "",
+      "/** The system's code is in system.ts; the functions are in connection.ts and one file per resource type. */",
+      `export const connector = defineConnector({ providers: [${exportName}], system });`,
+    ),
+    "src/component/connection.ts": lines(
+      `import { connector } from "./connector";`,
+      "",
+      `export const { ${CONNECTION_FUNCTIONS.join(", ")} } = connector.connection;`,
+    ),
+    ...Object.fromEntries(Object.entries(provider.resourceTypes).map(([name, type]) => [`src/component/${type.module}.ts`, lines(
+      `import { connector } from "./connector";`,
+      "",
+      `export const { ${[...TYPE_FUNCTIONS, ...Object.keys(type.operations)].join(", ")} } = connector.resourceType(${JSON.stringify(name)});`,
+    )])),
+  };
+};

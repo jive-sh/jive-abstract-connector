@@ -1,16 +1,23 @@
 /**
- * The public surface of this abstract. A connector package reaches the hooks through the `jive-connector` CLI;
- * what is exported here is for abstracts extending this one (a connector kind with a contract): the CLI built
- * from a kind's definition, the scaffold pieces to compose, and the package.json schema.
+ * What a connector and a provider abstract are written against: the provider declaration and its contract types, the
+ * shared Convex functions, sealing and the connect types. Safe to bundle into a Convex component: no CLI here; the CLI
+ * parts are the `tools` folder the package ships beside this.
  */
-export type { ConnectorAbstract, ConnectorContract, ScaffoldFiles, ScaffoldInput } from "./internal/public/abstract";
-export { makeConnectorCli, runConnectorCli } from "./internal/public/cli";
-export { connectorAbstract } from "./internal/public/connector";
-export { GENERATED_FIELDS, JivePackageConfig, PackageJsonSchema, type PackageJson } from "./internal/public/manifest";
+export type { Connect, ConnectFailed, ConnectHost, ConnectPage, Credential } from "./internal/public/connect";
 export {
-  commonScaffoldFiles,
-  componentConfigSource,
-  connectorScaffold,
-  defaultComponentName,
-  exampleAppConfigSource,
-} from "./internal/public/scaffold";
+  defineProvider,
+  defineResourceType,
+  resourceTypeNamed,
+  type ConnectionApi,
+  type OperationArgs,
+  type OperationDefinition,
+  type ProviderComponentApi,
+  type ProviderDefinition,
+  type ResourceTypeApi,
+  type ResourceTypeDefinition,
+} from "./internal/public/provider";
+export { caller, connected, connection, ensuredOf, grant, issued, job, listedOf, missing, personNeeded, refused, unavailable } from "./internal/public/validators";
+export { defineConnector } from "./internal/public/connector";
+export { connectionTables } from "./internal/public/tables";
+export type { ConnectorSystem, SystemCall, SystemCredential, SystemCtx, SystemEnsured, SystemFailure, SystemResource, TypesOf } from "./internal/public/system";
+export { open, seal, type SealedCredential, type SealingFailure } from "./internal/public/sealing";

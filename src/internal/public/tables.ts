@@ -1,0 +1,32 @@
+import { defineTable } from "convex/server";
+import { v } from "convex/values";
+
+/**
+ * A component's own tables for connections and grants, which a connector's schema spreads in. The installing app can't
+ * read them. A credential is stored only as `sealed`.
+ */
+export const connectionTables = {
+  connections: defineTable({
+    organization: v.string(),
+    system: v.string(),
+    account: v.object({ id: v.string(), name: v.string() }),
+    /** The names the connection may act on, lowercased: the GitHub organizations of the Jive organization. */
+    reach: v.array(v.string()),
+    sealed: v.string(),
+    keyVersion: v.number(),
+    /** Null for a credential that doesn't expire. */
+    expiresAt: v.union(v.number(), v.null()),
+    refreshable: v.boolean(),
+    refreshLockedUntil: v.number(),
+    connectedAt: v.number(),
+  }).index("by_organization_and_system", ["organization", "system"]),
+
+  /** What a holder may do with a connection: one permission on one resource of a type, or on every one (`instance: "*"`). */
+  grants: defineTable({
+    connection: v.id("connections"),
+    holder: v.string(),
+    resourceType: v.string(),
+    instance: v.string(),
+    permission: v.string(),
+  }).index("by_connection_and_holder", ["connection", "holder"]),
+};

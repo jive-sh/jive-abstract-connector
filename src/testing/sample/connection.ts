@@ -1,0 +1,3 @@
+import { connector } from "./connector";
+
+export const { connect, store, status, types, disconnect, forget, allow, issue, authorized, sealedOf, beginRefresh, reseal } = connector.connection;
