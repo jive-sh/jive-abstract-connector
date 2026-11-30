@@ -1,1 +1,1 @@
-{ "extends": "jive-abstract-library/tsconfig.json", "include": ["${configDir}/src/**/*.ts", "${configDir}/tools/**/*.ts"] }
+{ "extends": "jive-abstract-library/tsconfig.json" }
