@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { Schema } from "effect";
-import { resourceAbstract } from "./resource";
+import { defineProvider } from "../../../src/index";
+import { providerAbstract } from "../../provider-abstract";
 import { PackageJsonSchema } from "./manifest";
 import { commonScaffoldFiles, defaultComponentName } from "./scaffold";
+
+const exampleProvider = providerAbstract({
+  provider: defineProvider({ kind: "example", resourceTypes: {} }),
+  exportName: "example",
+  componentApiType: "ExampleComponentApi",
+});
 
 describe("defaultComponentName", () => {
   test("drops the scope and the jive-resource- prefix, then camelCases", () => {
@@ -17,13 +24,13 @@ describe("defaultComponentName", () => {
 });
 
 test("the scaffolded package.json satisfies the schema the hooks decode it with", () => {
-  const files = commonScaffoldFiles(resourceAbstract, { packageName: "jive-resource-example", componentName: "example" });
+  const files = commonScaffoldFiles(exampleProvider, { packageName: "jive-connector-example", componentName: "example" });
   const decoded = Schema.decodeUnknownSync(PackageJsonSchema)(JSON.parse(files["package.json"]!));
-  expect(decoded.scripts["jive:cicd:audit"]).toBe("jive-resource cicd audit");
+  expect(decoded.scripts["jive:cicd:audit"]).toBe("jive-connector-example cicd audit");
 });
 
 test("the schema refuses a manifest without convex as a peer dependency, or with fields the build generates", () => {
-  const files = commonScaffoldFiles(resourceAbstract, { packageName: "jive-resource-example", componentName: "example" });
+  const files = commonScaffoldFiles(exampleProvider, { packageName: "jive-connector-example", componentName: "example" });
   const packageJson = JSON.parse(files["package.json"]!);
   expect(() => Schema.decodeUnknownSync(PackageJsonSchema)({ ...packageJson, peerDependencies: {} }))
     .toThrow(`"convex" must be in peerDependencies`);
