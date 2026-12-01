@@ -53,6 +53,30 @@ const allow = (id: string, holder: string, grants: Array<{ resourceType: string;
 const reads = (instance: string) => [{ resourceType: "repository", instance, permission: "read" }];
 const get = (id: string, repository = "acme/site", caller = READER) => t.action(action("repositories:get"), { connection: id, caller, id: repository });
 
+test("one sign-in serves two organizations, with grants and disconnect local to each", async () => {
+  const uses = [{ organization: "org", reach: ["Acme"] }, { organization: "other-org", reach: ["Other"] }];
+  const result = await t.action(action("connection:connectShared"), { owner: "account", uses, blob: JSON.stringify({ code: "lasting" }) });
+  expect(result).toMatchObject({ status: "connected" });
+  const id = result.connection;
+  expect(exchanges).toEqual(["lasting"]);
+  for (const { organization } of uses) {
+    expect(await t.query(query("connection:ofOrganization"), { organization })).toEqual({ status: "connected", connection: id });
+  }
+  const other = { ...READER, organization: "other-org" };
+  await allow(id, READER.holder, reads("*"));
+  expect(await get(id, "other/site", other)).toMatchObject({ status: "refused" });
+  await allow(id, other.holder, reads("*"), other.organization);
+  expect(await get(id, "acme/site")).toMatchObject({ status: "found" });
+  expect(await get(id, "other/site", other)).toMatchObject({ status: "found" });
+  expect(await get(id, "acme/site", other)).toMatchObject({ status: "refused" });
+  expect(await get(id, "other/site")).toMatchObject({ status: "refused" });
+  expect(await t.action(action("connection:disconnect"), { organization: "org", connection: id })).toEqual({ status: "disconnected" });
+  expect(await t.query(query("connection:ofOrganization"), { organization: "org" })).toEqual({ status: "missing" });
+  expect(await get(id, "acme/site")).toMatchObject({ status: "refused" });
+  expect(await get(id, "other/site", other)).toMatchObject({ status: "found" });
+  expect(calls.map(({ name }) => name)).toEqual(["get", "get", "get"]);
+});
+
 describe("a call without a grant", () => {
   test("is refused, and never reaches the system", async () => {
     const id = await connect();

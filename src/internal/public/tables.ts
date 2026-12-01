@@ -8,6 +8,7 @@ import { v } from "convex/values";
 export const connectionTables = {
   connections: defineTable({
     organization: v.string(),
+    shared: v.optional(v.literal(true)),
     system: v.string(),
     account: v.object({ id: v.string(), name: v.string() }),
     /** The names the connection may act on, lowercased: the GitHub organizations of the Jive organization. */
@@ -21,10 +22,19 @@ export const connectionTables = {
     connectedAt: v.number(),
   }).index("by_organization_and_system", ["organization", "system"]),
 
+  connectionUses: defineTable({
+    connection: v.id("connections"),
+    system: v.string(),
+    organization: v.string(),
+    reach: v.array(v.string()),
+  }).index("by_organization_and_system", ["organization", "system"])
+    .index("by_connection", ["connection"]),
+
   /** What a holder may do with a connection: one permission on one resource of a type, or on every one (`instance: "*"`). */
   grants: defineTable({
     connection: v.id("connections"),
     holder: v.string(),
+    organization: v.optional(v.string()),
     resourceType: v.string(),
     instance: v.string(),
     permission: v.string(),
