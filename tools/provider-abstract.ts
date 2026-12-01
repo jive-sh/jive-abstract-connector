@@ -1,11 +1,10 @@
 import { Option } from "effect";
-import type { ResourceAbstract, ScaffoldFiles } from "jive-abstract-resource";
+import type { ResourceAbstract, ScaffoldFiles } from "./resource-cli/public/abstract";
 import type { ProviderDefinition } from "../src/internal/public/provider";
 
 /**
  * What a provider abstract's CLI is built from. It ships as source beside the package's library code and is imported as
- * `jive-abstract-connector/tools/provider-abstract.ts`, because `jive-abstract-resource` is a build-time tool: the
- * code a connector's component imports never reaches it.
+ * `jive-abstract-connector/tools/provider-abstract.ts`. A connector component imports only the runtime library.
  */
 export function providerAbstract(input: {
   readonly provider: ProviderDefinition;
