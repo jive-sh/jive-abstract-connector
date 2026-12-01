@@ -89,6 +89,8 @@ type Query<Name extends string | undefined, TArgs extends Args, Returns> = Funct
 type Connection = Infer<typeof connection>;
 type Caller = Infer<typeof caller>;
 
+type WireArgs<T> = { -readonly [Field in keyof T]: T[Field] };
+
 /** What every function of a resource type takes and answers. `caller` is who asks: its grant is checked first. */
 export type ResourceTypeApi<Type extends ResourceTypeDefinition<any, any, any, any, any, any>, Name extends string | undefined> = {
   create: Action<Name, { connection: Connection; caller: Caller; spec: Infer<Type["spec"]> }, Infer<ReturnType<typeof ensuredOf<Type["resource"]>>>>;
@@ -97,7 +99,7 @@ export type ResourceTypeApi<Type extends ResourceTypeDefinition<any, any, any, a
   update: Action<Name, { connection: Connection; caller: Caller; id: string; changes: Infer<Type["changes"]> }, Infer<ReturnType<typeof ensuredOf<Type["resource"]>>> | Infer<typeof missing>>;
   remove: Action<Name, { connection: Connection; caller: Caller; id: string }, { status: "removed" } | Infer<typeof missing> | Infer<typeof personNeeded> | Infer<typeof refused>>;
 } & {
-  [Operation in keyof Type["operations"]]: Action<Name, { connection: Connection; caller: Caller; id: string } & OperationArgs<Type["operations"][Operation]>, Infer<Type["operations"][Operation]["returns"]> | Infer<typeof refused>>;
+  [Operation in keyof Type["operations"]]: Action<Name, WireArgs<{ connection: Connection; caller: Caller; id: string } & OperationArgs<Type["operations"][Operation]>>, Infer<Type["operations"][Operation]["returns"]> | Infer<typeof refused>>;
 };
 
 /**

@@ -1,0 +1,19 @@
+import type { FunctionReference } from "convex/server";
+import type { v } from "convex/values";
+import type { sampleHost } from "../../testing/sample/system";
+import type { ResourceTypeApi } from "./provider";
+
+type Repository = typeof sampleHost.resourceTypes.repository;
+type Archive = Repository["operations"]["archiveLink"];
+type WithArchive = Omit<Repository, "operations"> & {
+  readonly operations: { readonly archiveLink: Omit<Archive, "args"> & { readonly args: { readonly ref: ReturnType<typeof v.string> } } };
+};
+type Expected = FunctionReference<"action", "internal", {
+  caller: { holder: string; organization: string };
+  connection: string;
+  id: string;
+  ref: string;
+}, { status: "issued"; url: string } | { status: "refused"; reason: string }, "resource">;
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+type Check<T extends true> = T;
+export type ArchiveLinkMatchesCodegen = Check<Equal<ResourceTypeApi<WithArchive, "resource">["archiveLink"], Expected>>;
