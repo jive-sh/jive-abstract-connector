@@ -42,7 +42,8 @@ export const issued = v.object({ status: v.literal("issued"), variables: v.recor
 
 /** The job may hold it, but the system can't make it yet (npm: a package with no publisher for this job). */
 export const unavailable = v.object({ status: v.literal("unavailable"), reason: v.string() });
-export const disconnected = v.object({ status: v.literal("disconnected") });
+/** `notEnded`: the credential couldn't be opened, so it may still be valid at the system. */
+export const disconnected = v.object({ status: v.literal("disconnected"), notEnded: v.optional(v.string()) });
 
 export const ensuredOf = <Resource extends import("convex/values").VObject<any, any, any, any>>(resource: Resource) =>
   v.union(

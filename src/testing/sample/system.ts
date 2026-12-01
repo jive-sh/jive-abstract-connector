@@ -17,11 +17,11 @@ export const sampleHost = defineProvider({
       parent: v.object({ organization: v.string() }),
       id: repositoryId,
       createdIn: {
-        parse: repositoryId.parse,
+        id: repositoryId,
         read: ({ organization, name }) => repositoryId.ofParts({ organization, name }),
         write: (spec, { parts }) => ({ ...spec, organization: parts["organization"]!, name: parts["name"]! }),
       },
-      listedIn: { read: ({ organization }) => organizationId.parse(organization), write: (parent, { parts }) => ({ ...parent, organization: parts["organization"]! }) },
+      listedIn: { id: organizationId, read: ({ organization }) => organizationId.parse(organization), write: (parent, { parts }) => ({ ...parent, organization: parts["organization"]! }) },
       idAfter: ({ parts }, { name }) => name === undefined ? "unchanged" : repositoryId.ofParts({ organization: parts["organization"]!, name }),
       permissions: ["read", "provision", "administer"],
       requires: { create: "provision", get: "read", list: "read", update: "administer", remove: "administer" },
@@ -30,7 +30,7 @@ export const sampleHost = defineProvider({
           args: { ref: v.string(), copiedFrom: v.optional(v.string()) },
           returns: v.union(v.object({ status: v.literal("issued"), url: v.string() }), v.object({ status: v.literal("refused"), reason: v.string() })),
           requires: "read",
-          idArguments: ["copiedFrom"],
+          idArguments: [{ argument: "copiedFrom", resourceType: "repository", permission: "read" }],
         },
       },
     }),
@@ -59,11 +59,12 @@ export const sampleSystem: ConnectorSystem<readonly [typeof sampleHost], string>
   system: "sample",
   tokenOf: (blob) => overrides.tokenOf !== undefined ? overrides.tokenOf(blob) : JSON.parse(blob).token,
   secretsOf: (token) => [token],
+  refusals: { refused: "the account refused the credential" },
   exchange: ({ blob }) => {
     if (overrides.exchange !== undefined) return overrides.exchange({ blob });
     const { code } = JSON.parse(blob);
     exchanges.push(code);
-    if (code.startsWith("bad")) return Effect.fail(failure("the account refused the credential"));
+    if (code.startsWith("bad")) return Effect.fail({ ...failure(`the account refused ${blob}`), code: "refused" });
     const expiring = code.startsWith("expiring");
     return Effect.succeed({
       credential: { blob: code.includes("second") ? JSON.stringify({ token: sampleSecondToken }) : sampleBlob, expiresAt: expiring ? Date.now() + 10_000 : null, refreshable: expiring },
@@ -91,9 +92,9 @@ export const sampleSystem: ConnectorSystem<readonly [typeof sampleHost], string>
         yield* record("create", token, spec);
         return { status: "ready" as const, resource: { id: `${spec.organization}/${spec.name}`, name: spec.name } };
       }),
-      get: ({ token, id, immutableId }) => Effect.gen(function* () {
+      get: ({ token, id, immutableIds }) => Effect.gen(function* () {
         if (overrides.get !== undefined) return yield* overrides.get({ token, id });
-        yield* record("get", token, { id, immutableId });
+        yield* record("get", token, { id, immutableIds });
         return id === "acme/missing" ? { status: "missing" as const } : { status: "found" as const, resource: { id, name: id.split("/")[1]! } };
       }),
       list: ({ token, parent }) => Effect.gen(function* () {
@@ -108,8 +109,8 @@ export const sampleSystem: ConnectorSystem<readonly [typeof sampleHost], string>
         yield* record("remove", token, { id });
         return { status: "removed" as const };
       }),
-      archiveLink: ({ token, id, ref }) => Effect.gen(function* () {
-        yield* record("archiveLink", token, { id, ref });
+      archiveLink: ({ token, id, ref, copiedFrom }) => Effect.gen(function* () {
+        yield* record("archiveLink", token, { id, ref, copiedFrom });
         return { status: "issued" as const, url: `https://example.test/${id}/${ref}` };
       }),
     },

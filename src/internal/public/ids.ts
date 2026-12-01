@@ -19,10 +19,10 @@ export interface IdFormat<Part extends string = string> {
 
 /**
  * What no id of any type may hold, whatever its format allows: the gate checks it again after every parse, since ids end
- * up in URLs. `*` is a grant on every resource and never an id.
+ * up in URLs. Printable ASCII only, so no two spellings fold into one. `*` is a grant on every resource and never an id.
  */
 export const isSafeId = ({ id, reach, parts }: ParsedId): boolean => {
-  const safeText = (text: string): boolean => text !== "" && text !== "*" && !/[\\%*?#\s\p{Cc}\p{Cf}]/u.test(text);
+  const safeText = (text: string): boolean => /^[\x21-\x7e]+$/.test(text) && !/[\\%*?#]/.test(text);
   const safeSegments = (text: string): boolean => text.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
   return safeText(id) && safeSegments(id) && safeText(reach) && safeSegments(reach) && Object.values(parts).every((part) => safeText(part) && !part.includes("/"));
 };
@@ -36,9 +36,13 @@ export const segmentedId = <const Part extends string>(format: {
   /** The part a connection's reach names. */
   readonly reach: Part;
 }): IdFormat<Part> => {
+  for (const { name, allowed } of format.parts) {
+    if (!allowed.source.startsWith("^") || !allowed.source.endsWith("$") || /[gymsuv]/.test(allowed.flags)) throw new Error(`the pattern of the id part "${name}" must be ^…$ and have no flag but i`);
+  }
   const ofParts = (parts: Readonly<Record<Part, string>>): ParsedId<Part> | null => {
     const texts = format.parts.map(({ name }) => parts[name]);
-    if (!format.parts.every(({ allowed }, index) => allowed.test(texts[index]!))) return null;
+    // The whole text is matched, whatever alternatives the pattern has.
+    if (!format.parts.every(({ allowed }, index) => allowed.exec(texts[index]!)?.[0] === texts[index])) return null;
     const written = texts.join("/");
     const parsed = { id: format.ignoresCase ? written.toLowerCase() : written, reach: parts[format.reach].toLowerCase(), parts };
     return isSafeId(parsed) ? parsed : null;

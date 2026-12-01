@@ -29,5 +29,7 @@ export const connectionTables = {
     instance: v.string(),
     permission: v.string(),
     immutableId: v.optional(v.string()),
+    /** Whether `instance` names a resource or the place one is created in, where a type's two differ; "every" for "*". */
+    names: v.union(v.literal("resource"), v.literal("createdIn"), v.literal("every")),
   }).index("by_connection_and_holder", ["connection", "holder"]),
 };

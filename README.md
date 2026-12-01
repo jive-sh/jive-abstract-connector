@@ -23,7 +23,7 @@ contract type a connector's generated API is checked against (`ProviderComponent
 // src/component/connector.ts
 export const connector = defineConnector({ providers: [gitHost], system });
 // src/component/connection.ts
-export const { connect, store, status, ofOrganization, types, disconnect, forget, allow, issue, authorized, sealedOf, beginRefresh, reseal } = connector.connection;
+export const { connect, store, status, ofOrganization, types, disconnect, forget, allow, issue, authorized, sealedOf, beginRefresh, reseal, releaseRefresh } = connector.connection;
 // src/component/repositories.ts
 export const { create, get, list, update, remove, archiveLink } = connector.resourceType("repository");
 // src/component/schema.ts
@@ -56,6 +56,22 @@ system's code compares, so a name that is reused isn't granted.
 What the system's code throws, fails with or answers is checked before it leaves: an answer must have its declared shape
 and hold none of the token's secrets (`secretsOf`), a call to the system has 30 seconds, and a refresh is followed by
 every check again.
+
+An id's format must rebuild the same id, reach and parts. After a create or list writes parsed parts back into its
+arguments, reading those arguments must identify the same place. Operation `idArguments` name a string argument,
+its resource type and its permission. A grant records whether it names a resource, a creation place or every resource;
+an ambiguous spelling is refused. A call's `immutableIds` contains every pin on its primary id, or null if any matching
+grant is unpinned. A pinned secondary id is refused because the system cannot compare it through this interface.
+
+Exchange and refresh failures use fixed words, optionally selected by a code in the system's static `refusals` map.
+Their raw messages and refusal-shaped success values are never forwarded. Credential expiry must be finite or null;
+a renewal that cannot be stored is ended, and a failed refresh releases its lock. Answers containing bytes are
+refused, including under an `any` validator. Encoded or split secrets are not detected: the containment check is a
+net, and each connector's `secretsOf` implementation and destinations still require review.
+
+The connector's code is trusted: its `ctx` can invoke its component's internal sealed-value functions. If a sealing key
+is lost, an owner can disconnect with `forgetUnreadable: true`; the `notEnded` answer warns that the credential may
+still be valid at the provider. Ordinary disconnect refuses instead of silently forgetting an unreadable credential.
 
 ## Connect code
 

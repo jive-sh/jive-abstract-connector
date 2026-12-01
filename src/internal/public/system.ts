@@ -8,6 +8,11 @@ import type { caller, grant, job, missing, personNeeded, refused } from "./valid
 export interface SystemFailure {
   readonly _tag: "SystemFailure";
   readonly message: string;
+  /**
+   * Why, as one of the connector's own `refusals`. Exchanging and refreshing answer only those words and never
+   * `message`: the component can't know the token a system just issued, so it can't look for it there.
+   */
+  readonly code?: string;
 }
 
 /** A credential as a system issues it; `blob` is only read by that connector's code. */
@@ -17,7 +22,10 @@ export interface SystemCredential {
   readonly refreshable: boolean;
 }
 
-/** What a connector's code may use of Convex: its own component's functions, and nothing of the app's. */
+/**
+ * What a connector's code may use of Convex: its own component's functions, and nothing of the app's. Those include the
+ * ones that read and store the sealed credential, so a connector is trusted with it.
+ */
 export type SystemCtx = Pick<GenericActionCtx<any>, "runQuery" | "runMutation" | "runAction">;
 
 /** What every call of a resource's code gets beside its own arguments. */
@@ -26,10 +34,11 @@ export interface SystemCall<Token> {
   readonly ctx: SystemCtx;
   readonly caller: Infer<typeof caller>;
   /**
-   * The system's own lasting id the grant pins, or null. Where it isn't null, the code answers `missing`, or `refused`
-   * where there is no such answer, for a resource of that name with another lasting id, before it changes anything.
+   * The lasting ids the holder's grants pin this name to, or null when one of them pins none. Where it isn't null, the
+   * code answers `missing`, or `refused` where there is no such answer, for a resource of that name whose own lasting
+   * id is none of these, before it changes anything.
    */
-  readonly immutableId: string | null;
+  readonly immutableIds: ReadonlyArray<string> | null;
 }
 
 type Refused = Infer<typeof refused>;
@@ -89,6 +98,8 @@ export interface ConnectorSystem<Providers extends ReadonlyArray<ProviderDefinit
   refresh(input: { readonly blob: string }): Effect.Effect<SystemCredential, SystemFailure>;
   /** The token the system's own calls use, out of the sealed credential's blob. */
   tokenOf(blob: string): Token;
+  /** The reasons connecting and refreshing may be refused for, by code, in words that hold nothing of anyone's. */
+  readonly refusals: Readonly<Record<string, string>>;
   /** Each secret text in the token: an answer that holds one is refused, whatever put it there. */
   secretsOf(token: Token): ReadonlyArray<string>;
   /**

@@ -3,7 +3,8 @@ import { convexTest, type TestConvex } from "convex-test";
 import { makeFunctionReference } from "convex/server";
 import { Effect } from "effect";
 import { v } from "convex/values";
-import { conforms } from "./answers";
+import { answered, conforms } from "./answers";
+import { segmentedId } from "./ids";
 import { defineConnector } from "./connector";
 import { calls, exchanges, overrides, sampleBlob, sampleHost, sampleSystem, sampleSecondToken, sampleToken } from "../../testing/sample/system";
 import * as connection from "../../testing/sample/connection";
@@ -197,7 +198,7 @@ describe("the sealed credential", () => {
 
   test("is refused, and nothing is stored, when the system refuses it or there is no key", async () => {
     const connectWith = (code: string) => t.action(action("connection:connect"), { organization: "org", reach: ["acme"], blob: JSON.stringify({ code }) });
-    expect(await connectWith("bad")).toMatchObject({ status: "refused", reason: "the account refused the credential" });
+    expect(await connectWith("bad")).toEqual({ status: "refused", reason: "connecting failed: the account refused the credential" });
     delete process.env["CONNECTION_KEY"];
     expect(await connectWith("lasting")).toMatchObject({ status: "refused" });
     expect(await t.run(async (ctx) => await ctx.db.query("connections").collect())).toEqual([]);
@@ -427,7 +428,7 @@ describe("a grant that pins the system's lasting id", () => {
     await get(id);
     await allow(id, READER.holder, reads("acme/site"));
     await get(id);
-    expect(calls).toMatchObject([{ input: { immutableId: "42" } }, { input: { immutableId: null } }]);
+    expect(calls).toMatchObject([{ input: { immutableIds: ["42"] } }, { input: { immutableIds: null } }]);
     expect(allow(id, READER.holder, [{ ...reads("*")[0]!, immutableId: "42" }])).rejects.toThrow("names no one of them");
   });
 });
@@ -450,6 +451,157 @@ test("an operation can't take the name of a function or an argument every call h
   });
   expect(withOperation("get", {})).toThrow("every type has");
   for (const argument of ["id", "caller", "connection", "token"]) expect(withOperation("copy", { [argument]: v.any() })).toThrow("every call has");
+});
+
+describe("the follow-up security review", () => {
+  const useType = (type: typeof sampleHost.resourceTypes.repository) => {
+    const connector = defineConnector({ providers: [{ ...sampleHost, resourceTypes: { repository: type } }], system: sampleSystem });
+    t = convexTest(schema, {
+      ...modules,
+      "/convex/connection.ts": async () => connector.connection,
+      "/convex/repositories.ts": async () => connector.resourceType("repository"),
+    });
+  };
+
+  test("a custom format cannot change id or reach when rebuilt from its parts", async () => {
+    const type = sampleHost.resourceTypes.repository;
+    useType({ ...type, id: { ...type.id, parse: (text) => {
+      const parsed = type.id.parse(text);
+      return parsed === null ? null : { ...parsed, reach: "other" };
+    } } });
+    const id = await connect("lasting", ["*"]);
+    await allow(id, READER.holder, reads("*"));
+    expect(await get(id)).toEqual({ status: "refused", reason: "that is no repository id" });
+    expect(calls).toEqual([]);
+  });
+
+  test("create and list refuse a writer that moves the checked resource", async () => {
+    const type = sampleHost.resourceTypes.repository;
+    useType({ ...type, createdIn: { ...type.createdIn, write: (spec) => ({ ...spec, name: "other" }) }, listedIn: { ...type.listedIn, write: () => ({ organization: "other" }) } });
+    const id = await connect("lasting", ["*"]);
+    await allow(id, READER.holder, [{ resourceType: "repository", instance: "*", permission: "provision" }, ...reads("*")]);
+    expect(await t.action(action("repositories:create"), { connection: id, caller: READER, spec: { organization: "acme", name: "site" } })).toEqual({ status: "refused", reason: "that is no repository id" });
+    expect(await t.action(action("repositories:list"), { connection: id, caller: READER, parent: { organization: "acme" } })).toEqual({ status: "refused", reason: "that is no repository id" });
+    expect(calls).toEqual([]);
+  });
+
+  test("an id argument must name a string and an existing type's permission", () => {
+    const type = sampleHost.resourceTypes.repository;
+    const build = (args: Record<string, any>, resourceType: string) => defineConnector({ providers: [{ ...sampleHost, resourceTypes: { repository: { ...type, operations: { copy: { args, returns: v.null(), requires: "read", idArguments: [{ argument: "source", resourceType, permission: "read" }] } } } } }], system: sampleSystem as any });
+    expect(() => build({ source: v.array(v.string()) }, "repository")).toThrow("no text argument");
+    expect(() => build({ source: v.string() }, "missing")).toThrow("no resource type");
+    expect(() => build({ source: v.optional(v.string()) }, "repository")).not.toThrow();
+  });
+
+  test("an operation cannot declare the same id argument twice", () => {
+    const type = sampleHost.resourceTypes.repository;
+    const operation = type.operations.archiveLink;
+    const declaration = operation.idArguments[0]!;
+    expect(() => defineConnector({ providers: [{ ...sampleHost, resourceTypes: { repository: { ...type, operations: { archiveLink: { ...operation, idArguments: [declaration, declaration] } } } } }], system: sampleSystem as any })).toThrow("more than once");
+  });
+
+  test("secondary aliases reach the system only as their checked canonical ids", async () => {
+    const type = sampleHost.resourceTypes.repository;
+    const idFormat = { ...type.id, parse: (text: string) => type.id.parse(text === "alias" ? "acme/other" : text) };
+    useType({ ...type, id: idFormat, createdIn: { ...type.createdIn, id: idFormat } });
+    const id = await connect();
+    await allow(id, READER.holder, [...reads("acme/site"), ...reads("acme/other")]);
+    const archive = (copiedFrom: string) => t.action(action("repositories:archiveLink"), { connection: id, caller: READER, id: "acme/site", ref: "main", copiedFrom });
+    expect((await archive("alias")).status).toBe("issued");
+    expect(calls.at(-1)?.input).toEqual({ id: "acme/site", ref: "main", copiedFrom: "acme/other" });
+    calls.length = 0;
+    expect((await archive("../outside")).status).toBe("refused");
+    expect(calls).toEqual([]);
+  });
+
+  test("ambiguous resource and creation-place spellings cannot become a grant", async () => {
+    const type = sampleHost.resourceTypes.repository;
+    useType({ ...type, createdIn: { ...type.createdIn, id: { ...type.id } } });
+    const id = await connect();
+    await expect(allow(id, READER.holder, reads("acme/site"))).rejects.toThrow("could be a repository");
+  });
+
+  test("ids refuse Unicode folding and patterns without a whole stable match", () => {
+    const format = (allowed: RegExp) => segmentedId({ parts: [{ name: "name", allowed }], ignoresCase: true, reach: "name" });
+    for (const pattern of [/[a-z]+/, /^[a-z]+$/g, /^[a-z]+$/y, /^[a-z]+$/m, /^[a-z]+$/iu]) expect(() => format(pattern)).toThrow();
+    expect(format(/^[A-Za-z]+$/).parse("Kube")).toBeNull();
+    expect(format(/^[A-Za-z]+$/).parse("Kube")?.id).toBe("kube");
+  });
+
+  test("all lasting ids reach the system, independent of grant order", async () => {
+    const id = await connect();
+    for (const pins of [["42", "43"], ["43", "42"]]) {
+      await allow(id, READER.holder, pins.map((immutableId) => ({ ...reads("acme/site")[0]!, immutableId })));
+      await get(id);
+      expect(calls.at(-1)?.input).toEqual({ id: "acme/site", immutableIds: pins });
+    }
+    await allow(id, READER.holder, [{ ...reads("acme/site")[0]!, immutableId: "42" }, ...reads("acme/site")]);
+    await get(id);
+    expect(calls.at(-1)?.input).toEqual({ id: "acme/site", immutableIds: null });
+  });
+
+  test("a secondary pinned id cannot pass by name alone", async () => {
+    const id = await connect();
+    await allow(id, READER.holder, [...reads("acme/site"), { ...reads("acme/other")[0]!, immutableId: "43" }]);
+    expect(await t.action(action("repositories:archiveLink"), { connection: id, caller: READER, id: "acme/site", ref: "main", copiedFrom: "acme/other" })).toMatchObject({ status: "refused" });
+    expect(calls).toEqual([]);
+  });
+
+  test("credential-producing failures and refusal-shaped successes disclose no new secret", async () => {
+    const hidden = "newly-issued-secret-not-in-the-code";
+    for (const make of [
+      () => Effect.fail({ _tag: "SystemFailure" as const, message: hidden }),
+      () => Effect.succeed({ status: "refused", reason: hidden, credentialLeak: hidden }),
+    ]) {
+      overrides.exchange = make;
+      const answer = await t.action(action("connection:connect"), { organization: "org", reach: ["acme"], blob: "code" });
+      expect(JSON.stringify(answer)).not.toContain(hidden);
+      expect(answer.status).toBe("refused");
+      delete overrides.exchange;
+      const id = await connect("expiring");
+      await allow(id, READER.holder, reads("*"));
+      overrides.refresh = make;
+      const refreshed = await get(id);
+      expect(JSON.stringify(refreshed)).not.toContain(hidden);
+      expect(refreshed.status).toBe("refused");
+    }
+  });
+
+  test("nonfinite credential expiry is refused before storage", async () => {
+    overrides.exchange = () => Effect.succeed({ credential: { blob: sampleBlob, expiresAt: NaN, refreshable: true }, account: { id: "a", name: "A" } });
+    expect(await t.action(action("connection:connect"), { organization: "org", reach: ["acme"], blob: "code" })).toEqual({ status: "refused", reason: "connecting gave no credential" });
+    expect(await t.run((ctx) => ctx.db.query("connections").collect())).toEqual([]);
+    expect(calls).toMatchObject([{ name: "end", token: sampleToken }]);
+  });
+
+  test("invalid renewal metadata ends the recoverable credential and unlocks refresh", async () => {
+    for (const expiresAt of [NaN, Infinity]) {
+      const id = await connect("expiring");
+      await allow(id, READER.holder, reads("*"));
+      overrides.refresh = () => Effect.succeed({ blob: JSON.stringify({ token: "invalid-renewal-token" }), expiresAt, refreshable: true });
+      expect((await get(id)).status).toBe("refused");
+      expect(calls.some((call) => call.name === "end" && call.token === "invalid-renewal-token")).toBe(true);
+      expect((await t.run((ctx) => ctx.db.query("connections").first()))?.refreshLockedUntil).toBe(0);
+      calls.length = 0;
+    }
+  });
+
+  test("a refreshed credential is ended when resealing throws, and releases its lock", async () => {
+    const functions = { ...connection, reseal: { ...connection.reseal, _handler: async () => { throw new Error("storage failed"); } } };
+    const broken = convexTest(schema, { ...modules, "/convex/connection.ts": async () => functions });
+    t = broken;
+    const brokenId = await connect("expiring");
+    await allow(brokenId, READER.holder, reads("*"));
+    expect(await get(brokenId)).toEqual({ status: "refused", reason: "the refreshed credential couldn't be stored" });
+    expect(calls.some((call) => call.name === "end" && call.token === sampleToken + "-renewed")).toBe(true);
+    expect((await t.run((ctx) => ctx.db.query("connections").first()))?.refreshLockedUntil).toBe(0);
+  });
+
+  test("bytes cannot leave even through an any validator", () => {
+    const secret = new TextEncoder().encode(sampleToken);
+    for (const bytes of [secret, secret.buffer]) expect(answered("reading", v.any(), [sampleToken], { bytes })).toEqual({ status: "refused", reason: "reading gave an answer that can't be returned" });
+    expect(answered("reading", v.any(), [sampleToken], { name: "safe" })).toEqual({ name: "safe" });
+  });
 });
 
 describe("a connection's life", () => {

@@ -26,7 +26,7 @@ export function providerAbstract(input: {
 
 const lines = (...text: ReadonlyArray<string>): string => `${text.join("\n")}\n`;
 
-const CONNECTION_FUNCTIONS = ["connect", "store", "status", "ofOrganization", "types", "disconnect", "forget", "allow", "issue", "authorized", "sealedOf", "beginRefresh", "reseal"];
+const CONNECTION_FUNCTIONS = ["connect", "store", "status", "ofOrganization", "types", "disconnect", "forget", "allow", "issue", "authorized", "sealedOf", "beginRefresh", "reseal", "releaseRefresh"];
 const TYPE_FUNCTIONS = ["create", "get", "list", "update", "remove"];
 
 /** A connector with every function of `provider`, over a system whose code is still to be written. */

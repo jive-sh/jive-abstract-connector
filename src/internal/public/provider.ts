@@ -23,15 +23,17 @@ export interface ResourceTypeDefinition<Spec extends Shape = Shape, Resource ext
   /**
    * What `create` is decided on: the id the resource will have, or the one it is made in where it has none before it
    * exists. `read` takes it from the spec's own fields, and `write` puts the parsed parts back, which is the spec the
-   * system gets. `parse` reads the same id from a grant's text.
+   * system gets. The gate checks both against `id`, the format that id has.
    */
   readonly createdIn: {
-    parse(text: string): ParsedId | null;
+    readonly id: IdFormat<any>;
     read(spec: Infer<Spec>): ParsedId | null;
     write(spec: Infer<Spec>, parsed: ParsedId<any>): Infer<Spec>;
   };
   /** The part of the reach a listing under a parent is in; "everything" for a listing of all the system shows. */
   readonly listedIn: {
+    /** Null where a listing is of everything. */
+    readonly id: IdFormat<any> | null;
     read(parent: Infer<Parent>): ParsedId | null | "everything";
     write(parent: Infer<Parent>, parsed: ParsedId<any>): Infer<Parent>;
   };
@@ -57,8 +59,8 @@ export interface OperationDefinition<Permission extends string = string> {
   readonly args: PropertyValidators;
   readonly returns: GenericValidator;
   readonly requires: Permission;
-  /** The arguments that are ids of the same type: each needs the permission and the reach as `id` does. */
-  readonly idArguments?: ReadonlyArray<string>;
+  /** The arguments that are ids, of this type or another: each needs its own permission, and the reach, as `id` does. */
+  readonly idArguments?: ReadonlyArray<{ readonly argument: string; readonly resourceType: string; readonly permission: string }>;
 }
 
 export interface ProviderDefinition {
@@ -71,9 +73,9 @@ export interface ProviderDefinition {
 export const defineProvider = <const Definition extends ProviderDefinition>(definition: Definition): Definition => definition;
 
 /** Declares one of a provider's resource types, with its functions typed by its spec, parent and changes. */
-export const defineResourceType = <Spec extends Shape, Resource extends Shape, Changes extends Shape, Parent extends Shape, const Permission extends string, const Operations extends Readonly<Record<string, OperationDefinition<Permission>>>>(
-  type: ResourceTypeDefinition<Spec, Resource, Changes, Parent, Permission, Operations>,
-): ResourceTypeDefinition<Spec, Resource, Changes, Parent, Permission, Operations> => type;
+export const defineResourceType = <Spec extends Shape, Resource extends Shape, Changes extends Shape, Parent extends Shape, const Permission extends string, const Operations extends Readonly<Record<string, OperationDefinition<Permission>>>, const Module extends string>(
+  type: ResourceTypeDefinition<Spec, Resource, Changes, Parent, Permission, Operations> & { readonly module: Module },
+): ResourceTypeDefinition<Spec, Resource, Changes, Parent, Permission, Operations> & { readonly module: Module } => type;
 
 /** An operation's own arguments by name, as its handler gets them. */
 export type OperationArgs<Operation extends OperationDefinition<any>> = {
@@ -106,9 +108,9 @@ export type ResourceTypeApi<Type extends ResourceTypeDefinition<any, any, any, a
 export type ConnectionApi<Name extends string | undefined> = {
   connect: Action<Name, { organization: string; reach: Array<string>; blob: string }, Infer<typeof connected> | Infer<typeof refused>>;
   status: Query<Name, { connection: Connection; organization: string }, { status: "connected"; account: { id: string; name: string }; expiresAt: number | null } | Infer<typeof missing>>;
-  disconnect: Action<Name, { connection: Connection; organization: string }, { status: "disconnected" } | Infer<typeof refused> | Infer<typeof missing>>;
+  disconnect: Action<Name, { connection: Connection; organization: string; forgetUnreadable?: boolean }, { status: "disconnected"; notEnded?: string } | Infer<typeof refused> | Infer<typeof missing>>;
   ofOrganization: Query<Name, { organization: string }, { status: "connected"; connection: Connection } | Infer<typeof missing>>;
-  types: Query<Name, Record<string, never>, Array<{ provider: string; type: string; permissions: Array<string> }>>;
+  types: Query<Name, {}, Array<{ provider: string; type: string; permissions: Array<string> }>>;
   /** Replaces every grant of one holder. */
   allow: Mutation<Name, { connection: Connection; organization: string; holder: string; grants: Array<Infer<typeof grant>> }, null>;
   /** Makes a credential for one job and one grant, or refuses; the token itself never leaves. */
