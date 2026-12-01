@@ -28,5 +28,6 @@ export const connectionTables = {
     resourceType: v.string(),
     instance: v.string(),
     permission: v.string(),
+    immutableId: v.optional(v.string()),
   }).index("by_connection_and_holder", ["connection", "holder"]),
 };

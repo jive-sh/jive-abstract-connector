@@ -23,7 +23,7 @@ contract type a connector's generated API is checked against (`ProviderComponent
 // src/component/connector.ts
 export const connector = defineConnector({ providers: [gitHost], system });
 // src/component/connection.ts
-export const { connect, store, status, types, disconnect, forget, allow, issue, authorized, sealedOf, beginRefresh, reseal } = connector.connection;
+export const { connect, store, status, ofOrganization, types, disconnect, forget, allow, issue, authorized, sealedOf, beginRefresh, reseal } = connector.connection;
 // src/component/repositories.ts
 export const { create, get, list, update, remove, archiveLink } = connector.resourceType("repository");
 // src/component/schema.ts
@@ -40,15 +40,22 @@ credential.
 A connection is kept sealed (AES-256-GCM under the component's `CONNECTION_KEY`), and no function answers with what it
 seals. Every function checks, before any of the system's code runs:
 
-1. the connection exists and belongs to the caller's organization;
-2. the resource is in the connection's reach (`reach`, the names the server set when the organization connected);
-3. the caller's holder has a grant of the permission the function declares, on that resource or on every one (`*`).
+1. the id parses: the type's format reads it into parts or refuses it, and the grant, the reach and the system's call all
+   use those parts (`create` gets the parsed spec, `update` needs the same for the id it results in);
+2. the connection exists and belongs to the caller's organization, in `allow`, `status` and `disconnect` too;
+3. the resource is in the connection's reach (`reach`, the names the server set when the organization connected);
+4. the caller's holder has a grant of the permission the function declares, on that resource or on every one (`*`).
 
 A sign-in that replaces another ends the one before it (`previousNotEnded` says when that failed), and `list` drops what
 is outside the reach. Only then is the credential opened, refreshed if it is about to end, and given to the system's code as `token`. `list`
 needs the grant on `*`. `issue` refuses `*`: it makes a credential for one resource. A grant is
 `{ resourceType, instance, permission }` and belongs to a holder (a code repository's deploy job, a workflow, an
-account); the server writes them with `allow`. The system's own ids are compared in one spelling (`canonicalId`).
+account); the server writes them with `allow`. A grant may pin the system's own lasting id (`immutableId`), which the
+system's code compares, so a name that is reused isn't granted.
+
+What the system's code throws, fails with or answers is checked before it leaves: an answer must have its declared shape
+and hold none of the token's secrets (`secretsOf`), a call to the system has 30 seconds, and a refresh is followed by
+every check again.
 
 ## Connect code
 

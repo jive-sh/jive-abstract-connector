@@ -13,9 +13,10 @@ export const caller = v.object({ holder: v.string(), organization: v.string() })
 
 /**
  * What a holder may do: one permission on one resource of a type, or on every resource of that type the connection
- * reaches (`instance: "*"`).
+ * reaches (`instance: "*"`). `immutableId` is the system's own lasting id of that resource, where it has one: the
+ * grant then holds for that resource only, and not for another that later has its name.
  */
-export const grant = v.object({ resourceType: v.string(), instance: v.string(), permission: v.string() });
+export const grant = v.object({ resourceType: v.string(), instance: v.string(), permission: v.string(), immutableId: v.optional(v.string()) });
 
 /** The pipeline job a credential is made for. */
 export const job = v.object({

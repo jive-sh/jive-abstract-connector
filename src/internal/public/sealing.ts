@@ -37,23 +37,23 @@ function parsedKey(value: string | undefined): { readonly version: number; reado
 const importKey = (key: Uint8Array<ArrayBuffer>, usage: "encrypt" | "decrypt"): Promise<CryptoKey> =>
   crypto.subtle.importKey("raw", key, { name: "AES-GCM" }, false, [usage]);
 
-/** Seals under the component's `CONNECTION_KEY`, or says the key is unusable: nothing is stored in the clear. */
-export async function seal(connectionKey: string | undefined, plaintext: string): Promise<SealedCredential | SealingFailure> {
+/** Seals under the component's `CONNECTION_KEY`, bound to `binding` (moved to another row, it doesn't open), or says the key is unusable: nothing is stored in the clear. */
+export async function seal(connectionKey: string | undefined, plaintext: string, binding: string): Promise<SealedCredential | SealingFailure> {
   const key = parsedKey(connectionKey);
   if (key === null) return "keyUnusable";
   const nonce = crypto.getRandomValues(new Uint8Array(NONCE_BYTES));
-  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, await importKey(key.key, "encrypt"), new TextEncoder().encode(plaintext));
+  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: new TextEncoder().encode(binding) }, await importKey(key.key, "encrypt"), new TextEncoder().encode(plaintext));
   return { sealed: `${toBase64Url(nonce)}.${toBase64Url(new Uint8Array(ciphertext))}`, keyVersion: key.version };
 }
 
-export async function open(connectionKey: string | undefined, value: SealedCredential): Promise<{ readonly plaintext: string } | SealingFailure> {
+export async function open(connectionKey: string | undefined, value: SealedCredential, binding: string): Promise<{ readonly plaintext: string } | SealingFailure> {
   const key = parsedKey(connectionKey);
   if (key === null) return "keyUnusable";
   if (key.version !== value.keyVersion) return "keyVersionDiffers";
   const [nonce, ciphertext, ...rest] = value.sealed.split(".");
   if (nonce === undefined || ciphertext === undefined || rest.length > 0) return "unreadable";
   try {
-    const plaintext = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromBase64Url(nonce) }, await importKey(key.key, "decrypt"), fromBase64Url(ciphertext));
+    const plaintext = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromBase64Url(nonce), additionalData: new TextEncoder().encode(binding) }, await importKey(key.key, "decrypt"), fromBase64Url(ciphertext));
     return { plaintext: new TextDecoder().decode(plaintext) };
   } catch {
     return "unreadable";

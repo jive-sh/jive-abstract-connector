@@ -1,5 +1,6 @@
 import type { FunctionReference } from "convex/server";
 import type { GenericValidator, Infer, PropertyValidators, Validator, VObject } from "convex/values";
+import type { IdFormat, ParsedId } from "./ids";
 import type { caller, connected, connection, ensuredOf, grant, issued, job, listedOf, missing, personNeeded, refused, unavailable } from "./validators";
 
 /**
@@ -17,13 +18,25 @@ export interface ResourceTypeDefinition<Spec extends Shape = Shape, Resource ext
   readonly resource: Resource;
   readonly changes: Changes;
   readonly parent: Parent;
-  /** The id a resource with this spec has, as a grant and every later call name it: "acme/site" for a repository. */
-  readonly instanceOf: (spec: Infer<Spec>) => string;
-  /** The one spelling of an id (GitHub's names ignore case), which grants are stored and compared by. */
-  readonly canonicalId: (id: string) => string;
-  /** The part of the connection's reach an id, or a listing under a parent, belongs to: an organization's name. */
-  readonly reachOf: (id: string) => string;
-  readonly reachOfParent: (parent: Infer<Parent>) => string;
+  /** How an id is written, as a grant and every call name it: "acme/site" for a repository. */
+  readonly id: IdFormat<any>;
+  /**
+   * What `create` is decided on: the id the resource will have, or the one it is made in where it has none before it
+   * exists. `read` takes it from the spec's own fields, and `write` puts the parsed parts back, which is the spec the
+   * system gets. `parse` reads the same id from a grant's text.
+   */
+  readonly createdIn: {
+    parse(text: string): ParsedId | null;
+    read(spec: Infer<Spec>): ParsedId | null;
+    write(spec: Infer<Spec>, parsed: ParsedId<any>): Infer<Spec>;
+  };
+  /** The part of the reach a listing under a parent is in; "everything" for a listing of all the system shows. */
+  readonly listedIn: {
+    read(parent: Infer<Parent>): ParsedId | null | "everything";
+    write(parent: Infer<Parent>, parsed: ParsedId<any>): Infer<Parent>;
+  };
+  /** The id the resource has once changed: `update` needs its permission and reach for that one too. */
+  idAfter(parsed: ParsedId<any>, changes: Infer<Changes>): ParsedId | null | "unchanged";
   /** The permissions a grant may name. */
   readonly permissions: ReadonlyArray<Permission>;
   /** Which permission each function needs: the grant the component checks before any call to the system. */
@@ -44,6 +57,8 @@ export interface OperationDefinition<Permission extends string = string> {
   readonly args: PropertyValidators;
   readonly returns: GenericValidator;
   readonly requires: Permission;
+  /** The arguments that are ids of the same type: each needs the permission and the reach as `id` does. */
+  readonly idArguments?: ReadonlyArray<string>;
 }
 
 export interface ProviderDefinition {
@@ -55,7 +70,7 @@ export interface ProviderDefinition {
 /** Declares a provider, keeping the exact validators so the contract types come out of them. */
 export const defineProvider = <const Definition extends ProviderDefinition>(definition: Definition): Definition => definition;
 
-/** Declares one of a provider's resource types, with `instanceOf` typed by its spec. */
+/** Declares one of a provider's resource types, with its functions typed by its spec, parent and changes. */
 export const defineResourceType = <Spec extends Shape, Resource extends Shape, Changes extends Shape, Parent extends Shape, const Permission extends string, const Operations extends Readonly<Record<string, OperationDefinition<Permission>>>>(
   type: ResourceTypeDefinition<Spec, Resource, Changes, Parent, Permission, Operations>,
 ): ResourceTypeDefinition<Spec, Resource, Changes, Parent, Permission, Operations> => type;
@@ -80,7 +95,7 @@ export type ResourceTypeApi<Type extends ResourceTypeDefinition<any, any, any, a
   update: Action<Name, { connection: Connection; caller: Caller; id: string; changes: Infer<Type["changes"]> }, Infer<ReturnType<typeof ensuredOf<Type["resource"]>>> | Infer<typeof missing>>;
   remove: Action<Name, { connection: Connection; caller: Caller; id: string }, { status: "removed" } | Infer<typeof missing> | Infer<typeof personNeeded> | Infer<typeof refused>>;
 } & {
-  [Operation in keyof Type["operations"]]: Action<Name, { connection: Connection; caller: Caller; id: string } & OperationArgs<Type["operations"][Operation]>, Infer<Type["operations"][Operation]["returns"]>>;
+  [Operation in keyof Type["operations"]]: Action<Name, { connection: Connection; caller: Caller; id: string } & OperationArgs<Type["operations"][Operation]>, Infer<Type["operations"][Operation]["returns"]> | Infer<typeof refused>>;
 };
 
 /**
@@ -90,11 +105,12 @@ export type ResourceTypeApi<Type extends ResourceTypeDefinition<any, any, any, a
  */
 export type ConnectionApi<Name extends string | undefined> = {
   connect: Action<Name, { organization: string; reach: Array<string>; blob: string }, Infer<typeof connected> | Infer<typeof refused>>;
-  status: Query<Name, { connection: Connection }, { status: "connected"; account: { id: string; name: string }; expiresAt: number | null } | Infer<typeof missing>>;
-  disconnect: Action<Name, { connection: Connection }, { status: "disconnected" } | Infer<typeof refused> | Infer<typeof missing>>;
+  status: Query<Name, { connection: Connection; organization: string }, { status: "connected"; account: { id: string; name: string }; expiresAt: number | null } | Infer<typeof missing>>;
+  disconnect: Action<Name, { connection: Connection; organization: string }, { status: "disconnected" } | Infer<typeof refused> | Infer<typeof missing>>;
+  ofOrganization: Query<Name, { organization: string }, { status: "connected"; connection: Connection } | Infer<typeof missing>>;
   types: Query<Name, Record<string, never>, Array<{ provider: string; type: string; permissions: Array<string> }>>;
   /** Replaces every grant of one holder. */
-  allow: Mutation<Name, { connection: Connection; holder: string; grants: Array<Infer<typeof grant>> }, null>;
+  allow: Mutation<Name, { connection: Connection; organization: string; holder: string; grants: Array<Infer<typeof grant>> }, null>;
   /** Makes a credential for one job and one grant, or refuses; the token itself never leaves. */
   issue: Action<Name, { connection: Connection; caller: Caller; grant: Infer<typeof grant>; job: Infer<typeof job> }, Infer<typeof issued> | Infer<typeof unavailable> | Infer<typeof refused>>;
 };

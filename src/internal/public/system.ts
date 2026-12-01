@@ -25,6 +25,11 @@ export interface SystemCall<Token> {
   readonly token: Token;
   readonly ctx: SystemCtx;
   readonly caller: Infer<typeof caller>;
+  /**
+   * The system's own lasting id the grant pins, or null. Where it isn't null, the code answers `missing`, or `refused`
+   * where there is no such answer, for a resource of that name with another lasting id, before it changes anything.
+   */
+  readonly immutableId: string | null;
 }
 
 type Refused = Infer<typeof refused>;
@@ -40,19 +45,25 @@ export type SystemEnsured<Resource> =
 /**
  * One resource type on one system. Each call is already allowed by a grant and inside the connection's reach: the
  * component decides both before this code runs, so it has no check to forget and no way to hand the credential back.
- * Ids are the type's canonical ones.
+ * Ids are the type's one spelling, with their parts as they were written, and a spec holds the parsed parts.
  */
 export type SystemResource<Type extends ResourceTypeDefinition<any, any, any, any, any, any>, Token> = {
   create(input: SystemCall<Token> & { readonly spec: Infer<Type["spec"]> }): Effect.Effect<SystemEnsured<Infer<Type["resource"]>>, SystemFailure>;
-  get(input: SystemCall<Token> & { readonly id: string }): Effect.Effect<{ readonly status: "found"; readonly resource: Infer<Type["resource"]> } | Missing, SystemFailure>;
+  get(input: SystemCall<Token> & OnId): Effect.Effect<{ readonly status: "found"; readonly resource: Infer<Type["resource"]> } | Missing, SystemFailure>;
   list(input: SystemCall<Token> & { readonly parent: Infer<Type["parent"]> }): Effect.Effect<ReadonlyArray<Infer<Type["resource"]>>, SystemFailure>;
-  update(input: SystemCall<Token> & { readonly id: string; readonly changes: Infer<Type["changes"]> }): Effect.Effect<SystemEnsured<Infer<Type["resource"]>> | Missing, SystemFailure>;
-  remove(input: SystemCall<Token> & { readonly id: string }): Effect.Effect<{ readonly status: "removed" } | Missing | PersonNeeded | Refused, SystemFailure>;
+  update(input: SystemCall<Token> & OnId & { readonly changes: Infer<Type["changes"]> }): Effect.Effect<SystemEnsured<Infer<Type["resource"]>> | Missing, SystemFailure>;
+  remove(input: SystemCall<Token> & OnId): Effect.Effect<{ readonly status: "removed" } | Missing | PersonNeeded | Refused, SystemFailure>;
 } & {
   [Operation in keyof Type["operations"]]: (
-    input: SystemCall<Token> & { readonly id: string } & OperationArgs<Type["operations"][Operation]>,
+    input: SystemCall<Token> & OnId & OperationArgs<Type["operations"][Operation]>,
   ) => Effect.Effect<Infer<Type["operations"][Operation] extends OperationDefinition<any> ? Type["operations"][Operation]["returns"] : never>, SystemFailure>;
 };
+
+/** The parsed id a call is on. */
+interface OnId {
+  readonly id: string;
+  readonly parts: Readonly<Record<string, string>>;
+}
 
 type UnionToIntersection<U> = (U extends unknown ? (value: U) => void : never) extends (value: infer I) => void ? I : never;
 
@@ -78,6 +89,8 @@ export interface ConnectorSystem<Providers extends ReadonlyArray<ProviderDefinit
   refresh(input: { readonly blob: string }): Effect.Effect<SystemCredential, SystemFailure>;
   /** The token the system's own calls use, out of the sealed credential's blob. */
   tokenOf(blob: string): Token;
+  /** Each secret text in the token: an answer that holds one is refused, whatever put it there. */
+  secretsOf(token: Token): ReadonlyArray<string>;
   /**
    * The narrowest credential the system can make for one job and grant, as short-lived as it allows. `unavailable`:
    * the job may hold it, but the system can't make it yet. The connection's own token is never returned.
