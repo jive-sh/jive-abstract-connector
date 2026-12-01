@@ -86,6 +86,8 @@ connect code approves nothing for them.
   that records every call that reached it. Every check in the gate has a test that fails without it.
 - `tools/provider-abstract.ts` builds a provider abstract's CLI. It ships as source and is imported from a provider
   abstract's entrypoint; the library code a component bundles never imports it.
+- The audit emits declarations from a generated connection against the pinned published 0.5.0 connector, so its
+  exported function types remain portable when a connector builds from installed dependencies.
 
 ## Decisions
 

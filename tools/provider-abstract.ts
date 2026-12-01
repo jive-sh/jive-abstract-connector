@@ -27,6 +27,7 @@ export function providerAbstract(input: {
 const lines = (...text: ReadonlyArray<string>): string => `${text.join("\n")}\n`;
 
 const CONNECTION_FUNCTIONS = ["connect", "store", "status", "ofOrganization", "types", "disconnect", "forget", "allow", "issue", "authorized", "sealedOf", "beginRefresh", "reseal", "releaseRefresh"];
+const TYPED_CONNECTION_FUNCTIONS = ["connect", "disconnect", "authorized"];
 const TYPE_FUNCTIONS = ["create", "get", "list", "update", "remove"];
 
 /** A connector with every function of `provider`, over a system whose code is still to be written. */
@@ -46,12 +47,14 @@ const connectorScaffold = (input: { readonly provider: ProviderDefinition; reado
       `import { system } from "./system";`,
       "",
       "/** The system's code is in system.ts; the functions are in connection.ts and one file per resource type. */",
-      `export const connector = defineConnector({ providers: [${exportName}], system });`,
+      `export const connector: ReturnType<typeof defineConnector<readonly [typeof ${exportName}], ReturnType<typeof system.tokenOf>>> =`,
+      `  defineConnector({ providers: [${exportName}], system });`,
     ),
     "src/component/connection.ts": lines(
       `import { connector } from "./connector";`,
       "",
-      `export const { ${CONNECTION_FUNCTIONS.join(", ")} } = connector.connection;`,
+      `export const { ${CONNECTION_FUNCTIONS.filter((name) => !TYPED_CONNECTION_FUNCTIONS.includes(name)).join(", ")} } = connector.connection;`,
+      ...TYPED_CONNECTION_FUNCTIONS.map((name) => `export const ${name}: typeof connector.connection.${name} = connector.connection.${name};`),
     ),
     ...Object.fromEntries(Object.entries(provider.resourceTypes).map(([name, type]) => [`src/component/${type.module}.ts`, lines(
       `import { connector } from "./connector";`,
