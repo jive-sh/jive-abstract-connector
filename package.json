@@ -21,7 +21,7 @@
   "scripts": {
     "jive:cicd:get-config": "jive-library cicd get-config",
     "jive:cicd:build": "jive-library cicd build",
-    "jive:cicd:audit": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.tools.json && bun test",
+    "jive:cicd:audit": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.tools.json && bun test src tools test",
     "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-library cicd upload-artifacts",
     "jive:cicd:deploy": "jive-library cicd deploy",

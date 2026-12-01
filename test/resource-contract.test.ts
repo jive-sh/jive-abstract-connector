@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { contractCheckSource } from "./check-source";
+import { contractCheckSource } from "../tools/resource-cli/modules/contract/check-source";
 
 /**
  * Compiles the generated check against hand-written `ComponentApi` types, so what the check accepts is pinned
@@ -12,7 +12,7 @@ import { contractCheckSource } from "./check-source";
 const dir = mkdtempSync(join(tmpdir(), "jive-resource-contract-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 mkdirSync(join(dir, "node_modules/contract-abstract"), { recursive: true });
-symlinkSync(resolve(import.meta.dir, "../../../../node_modules/typescript"), join(dir, "node_modules/typescript"));
+symlinkSync(resolve(import.meta.dir, "../node_modules/typescript"), join(dir, "node_modules/typescript"));
 
 const REF = (kind: string, args: string, returns: string) =>
   `{ _type: ${JSON.stringify(kind)}; _visibility: "internal"; _args: ${args}; _returnType: ${returns}; _componentPath: Name }`;

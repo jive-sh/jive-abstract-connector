@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { Schema } from "effect";
-import { defineProvider } from "../../../src/index";
-import { providerAbstract } from "../../provider-abstract";
-import { PackageJsonSchema } from "./manifest";
-import { commonScaffoldFiles, defaultComponentName } from "./scaffold";
+import { defineProvider } from "../src/index";
+import { providerAbstract } from "../tools/provider-abstract";
+import { PackageJsonSchema } from "../tools/resource-cli/public/manifest";
+import { commonScaffoldFiles, defaultComponentName } from "../tools/resource-cli/public/scaffold";
 
 const exampleProvider = providerAbstract({
   provider: defineProvider({ kind: "example", resourceTypes: {} }),
