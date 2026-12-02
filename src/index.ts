@@ -33,3 +33,4 @@ export { defineConnector } from "./internal/public/connector";
 export { connectionTables } from "./internal/public/tables";
 export type { ConnectorSystem, SystemCall, SystemCredential, SystemCtx, SystemEnsured, SystemFailure, SystemResource, TypesOf } from "./internal/public/system";
 export { open, seal, type SealedCredential, type SealingFailure } from "./internal/public/sealing";
+export { defineDeviceSignIn, deviceSignInTable, type DeviceCodeGrant, type DeviceSignInAttempt, type DeviceSignInOptions } from "./internal/public/device-sign-in";
