@@ -5,6 +5,17 @@
  */
 export type { Connect, ConnectFailed, ConnectHost, ConnectPage, Credential } from "./internal/public/connect";
 export {
+  CONNECTOR_OAUTH_CALLBACK_PATH,
+  type ConnectorConnectDeclaration,
+  type ConnectorDeclaration,
+  type ConnectorIdentity,
+  type ConnectorInput,
+  type ConnectorSignInResult,
+  type ConnectorSignInStep,
+  type ConnectorSignInSteps,
+  type InteractiveSignInKind,
+} from "./internal/public/declaration";
+export {
   defineProvider,
   defineResourceType,
   resourceTypeNamed,
