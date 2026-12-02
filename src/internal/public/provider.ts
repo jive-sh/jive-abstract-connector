@@ -64,7 +64,7 @@ export interface OperationDefinition<Permission extends string = string> {
 }
 
 export interface ProviderDefinition {
-  /** The provider's name, e.g. "git-host": a connector is `jive-connector-<kind>-<system>`. */
+  /** The provider's name, e.g. "git-host", which a workflow names its resources by (`{ provider, type }`). */
   readonly kind: string;
   readonly resourceTypes: Readonly<Record<string, ResourceTypeDefinition<any, any, any, any, any, any>>>;
 }
