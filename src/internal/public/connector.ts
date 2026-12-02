@@ -459,6 +459,17 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         return found === null || found.shared === true ? { status: "missing" as const } : { status: "connected" as const, connection: found._id };
       },
     }),
+    /** Lists the current account without opening the credential. The installing app checks membership before exposing it. */
+    forOrganization: query({
+      args: { organization: v.string() },
+      returns: v.array(v.object({ connection, account: v.object({ id: v.string(), name: v.string() }), expiresAt: v.union(v.number(), v.null()) })),
+      handler: async (ctx, { organization }) => {
+        const use = await useOfOrganization(ctx, organization);
+        const found = use === null ? await directConnection(ctx, organization) : await ctx.db.get(use.connection);
+        if (found === null || found.system !== system.system || (found.shared === true) !== (use !== null)) return [];
+        return [{ connection: found._id, account: found.account, expiresAt: found.expiresAt }];
+      },
+    }),
     /** The resource types the connector has, with their provider: what a binding may name. */
     types: query({
       args: {},

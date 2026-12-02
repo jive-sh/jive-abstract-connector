@@ -19,6 +19,8 @@ contract type a connector's generated API is checked against (`ProviderComponent
 
 ## A connector
 
+Components on 0.6.2 can export `connection.forOrganization` for account metadata. It returns an array with zero or one entry under the singleton storage contract. An installing server checks organization membership before exposing the list.
+
 ```ts
 // src/component/connector.ts
 export const connector = defineConnector({ providers: [gitHost], system });
