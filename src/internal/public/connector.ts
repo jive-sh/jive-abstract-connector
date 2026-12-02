@@ -20,7 +20,7 @@ import { caller, connected, connection, disconnected, ensuredOf, grant, issued, 
  * // src/component/schema.ts
  * export default defineSchema({ ...connectionTables });
  * // src/component/connection.ts
- * export const { connect, store, status, ofOrganization, types, disconnect, forget, allow, issue, authorized, sealedOf, beginRefresh, reseal, releaseRefresh } = connector.connection;
+ * export const { connect, store, status, ofOrganization, forOrganization, types, disconnect, forget, allow, issue, authorized, sealedOf, beginRefresh, reseal, releaseRefresh } = connector.connection;
  * // src/component/repositories.ts
  * export const { create, get, list, update, remove, archiveLink } = connector.resourceType("repository");
  * ```
@@ -75,6 +75,7 @@ const REACH_EVERYTHING = "*";
 const EVERY_INSTANCE = "*";
 
 const NO_CONNECTION = "the connection doesn't exist";
+const ACCOUNT_ADMISSION_CLOSED = "additional accounts are unavailable until activated for this organization";
 
 const SEALING_REASONS: Readonly<Record<SealingFailure, string>> = {
   keyUnusable: "CONNECTION_KEY isn't a usable key on this component",
@@ -141,6 +142,8 @@ interface Asked {
 export function defineConnector<const Providers extends ReadonlyArray<ProviderDefinition>, Token>(input: {
   readonly providers: Providers;
   readonly system: ConnectorSystem<Providers, Token>;
+  /** Keeps each organization at its incumbent connection until the installing app activates additional accounts. */
+  readonly requireAccountActivation?: () => boolean;
 }) {
   const { providers, system } = input;
   const types = new Map<string, AnyType>();
@@ -246,7 +249,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
 
   /**
    * Opens the credential of a connection for a caller allowed all of `asked`. Whatever it waited for, a refresh of its
-   * own included, it asks again before opening: a connection may have become another account's meanwhile.
+   * own included, it asks again before opening: the account may have been disconnected or its grants changed.
    */
   async function allowedOpened(
     ctx: ActionCtx,
@@ -307,18 +310,45 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     }
   }
 
-  const useOfOrganization = (ctx: Pick<GenericQueryCtx<DataModel>, "db">, organization: string) =>
-    ctx.db.query("connectionUses").withIndex("by_organization_and_system", (q) =>
-      q.eq("organization", organization).eq("system", system.system)).unique();
+  const useOfConnection = (ctx: Pick<GenericQueryCtx<DataModel>, "db">, organization: string, connectionId: DataModel["connections"]["document"]["_id"]) =>
+    ctx.db.query("connectionUses").withIndex("by_organization_system_and_connection", (q) =>
+      q.eq("organization", organization).eq("system", system.system).eq("connection", connectionId)).unique();
 
-  const directConnection = (ctx: Pick<GenericQueryCtx<DataModel>, "db">, organization: string) =>
-    ctx.db.query("connections").withIndex("by_organization_and_system", (q) =>
-      q.eq("organization", organization).eq("system", system.system)).unique();
+  async function connectionsOf(ctx: Pick<GenericQueryCtx<DataModel>, "db">, organization: string) {
+    const [direct, uses] = await Promise.all([
+      ctx.db.query("connections").withIndex("by_organization_and_system", (q) =>
+        q.eq("organization", organization).eq("system", system.system)).collect(),
+      ctx.db.query("connectionUses").withIndex("by_organization_and_system", (q) =>
+        q.eq("organization", organization).eq("system", system.system)).collect(),
+    ]);
+    const shared = await Promise.all(uses.map(({ connection }) => ctx.db.get(connection)));
+    return [
+      ...direct.filter((found) => found.shared !== true),
+      ...shared.filter((found): found is NonNullable<typeof found> => found?.shared === true && found.system === system.system),
+    ];
+  }
 
   async function reachOf(ctx: Pick<GenericQueryCtx<DataModel>, "db">, found: DataModel["connections"]["document"], organization: string) {
     if (found.shared !== true) return found.organization === organization ? found.reach : null;
-    const use = await useOfOrganization(ctx, organization);
-    return use?.connection === found._id ? use.reach : null;
+    return (await useOfConnection(ctx, organization, found._id))?.reach ?? null;
+  }
+
+  const admissionOf = (ctx: Pick<GenericQueryCtx<DataModel>, "db">, organization: string) =>
+    ctx.db.query("accountAdmission").withIndex("by_organization_and_system", (q) =>
+      q.eq("organization", organization).eq("system", system.system)).unique();
+
+  async function rememberIncumbent(ctx: GenericMutationCtx<DataModel>, organization: string, incumbent: DataModel["connections"]["document"]["_id"]) {
+    if (await admissionOf(ctx, organization) === null) {
+      await ctx.db.insert("accountAdmission", { organization, system: system.system, incumbent, active: false });
+    }
+  }
+
+  async function mayAttach(ctx: GenericMutationCtx<DataModel>, organization: string, current: DataModel["connections"]["document"] | null) {
+    const admission = await admissionOf(ctx, organization);
+    if (admission?.active === true) return true;
+    const attached = await connectionsOf(ctx, organization);
+    if (current !== null && attached.some(({ _id }) => _id === current._id)) return true;
+    return attached.length === 0 && (admission === null || (current !== null && admission.incumbent === current._id));
   }
 
   async function removeGrants(ctx: GenericMutationCtx<DataModel>, id: DataModel["connections"]["document"]["_id"], organization?: string) {
@@ -354,6 +384,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
       sealed: sealed.sealed, keyVersion: sealed.keyVersion, expiresAt: exchanged.credential.expiresAt, refreshable: exchanged.credential.refreshable,
     }).catch(() => null);
     if (stored === null) return await abandon("the connection couldn't be stored");
+    if (isRefused(stored)) return await abandon(stored.reason);
     const answer = { status: "connected" as const, connection: stored.connection, account };
     if (stored.replaced === null) return answer;
     const previous = await openedOf(stored.replaced);
@@ -401,32 +432,32 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         sealed: v.string(), keyVersion: v.number(), expiresAt: v.union(v.number(), v.null()), refreshable: v.boolean(),
         uses: v.optional(v.array(connectionUse)),
       },
-      returns: v.object({ connection, replaced: v.union(sealedConnection, v.null()) }),
+      returns: v.union(v.object({ connection, replaced: v.union(sealedConnection, v.null()) }), refused),
       handler: async (ctx, args) => {
         const { organization, account, uses, ...held } = args;
+        if (args.system !== system.system) return refusedBecause("the connection belongs to another system");
         const shared = uses !== undefined;
-        const existing = await directConnection(ctx, organization);
+        const existing = await ctx.db.query("connections").withIndex("by_owner_system_and_account", (q) =>
+          q.eq("organization", organization).eq("system", args.system).eq("account.id", account.id)).unique();
         if (existing !== null && (existing.shared === true) !== shared) throw new Error("a different sign-in uses that name");
-        if (uses === undefined) {
-          if (await useOfOrganization(ctx, organization) !== null) throw new Error("the organization already uses a shared sign-in");
-        } else {
-          for (const use of uses) {
-            const [direct, attached] = await Promise.all([directConnection(ctx, use.organization), useOfOrganization(ctx, use.organization)]);
-            if ((direct !== null && direct.shared !== true) || (attached !== null && attached.connection !== existing?._id)) {
-              throw new Error("an organization already uses a different sign-in");
-            }
+        const requiresActivation = input.requireAccountActivation?.() === true;
+        const organizations = uses?.map((use) => use.organization) ?? [organization];
+        if (requiresActivation) {
+          for (const served of organizations) {
+            if (!await mayAttach(ctx, served, existing)) return refusedBecause(ACCOUNT_ADMISSION_CLOSED);
           }
         }
         const stored = { ...held, account, refreshLockedUntil: 0, connectedAt: Date.now() };
         const id = existing?._id ?? await ctx.db.insert("connections", { ...stored, organization, ...(shared ? { shared: true as const } : {}) });
-        if (existing !== null) {
-          await ctx.db.patch(id, stored);
-          if (existing.account.id !== account.id) await removeGrants(ctx, id);
+        if (existing !== null) await ctx.db.patch(id, stored);
+        if (requiresActivation) {
+          for (const served of organizations) await rememberIncumbent(ctx, served, id);
         }
         if (uses !== undefined) {
           const previous = await ctx.db.query("connectionUses").withIndex("by_connection", (q) => q.eq("connection", id)).collect();
           for (const old of previous) {
             if (uses.some((use) => use.organization === old.organization)) continue;
+            if (requiresActivation) await rememberIncumbent(ctx, old.organization, id);
             await ctx.db.delete(old._id);
             await removeGrants(ctx, id, old.organization);
           }
@@ -439,6 +470,25 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         return { connection: id, replaced: existing === null ? null : sealedFields(existing) };
       },
     }),
+    /** The installing app opens admission after reconciling its legacy resource pins. */
+    activateAdditionalAccounts: mutation({
+      args: { organization: v.string() },
+      returns: v.null(),
+      handler: async (ctx, { organization }) => {
+        const admission = await admissionOf(ctx, organization);
+        if (admission === null) {
+          await ctx.db.insert("accountAdmission", { organization, system: system.system, active: true });
+        } else if (!admission.active) {
+          await ctx.db.patch(admission._id, { active: true });
+        }
+        return null;
+      },
+    }),
+    additionalAccountsActive: query({
+      args: { organization: v.string() },
+      returns: v.boolean(),
+      handler: async (ctx, { organization }) => (await admissionOf(ctx, organization))?.active === true,
+    }),
     status: query({
       args: { connection, organization: v.string() },
       returns: v.union(v.object({ status: v.literal("connected"), account: v.object({ id: v.string(), name: v.string() }), expiresAt: v.union(v.number(), v.null()) }), missing),
@@ -448,27 +498,22 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         return found === null || await reachOf(ctx, found, args.organization) === null ? { status: "missing" as const } : { status: "connected" as const, account: found.account, expiresAt: found.expiresAt };
       },
     }),
-    /** The organization's connection, which `status` and every call name by its id. */
+    /** Only callers that can identify one connection may continue without an explicit connection id. */
     ofOrganization: query({
       args: { organization: v.string() },
-      returns: v.union(v.object({ status: v.literal("connected"), connection }), missing),
-      handler: async (ctx, args) => {
-        const use = await useOfOrganization(ctx, args.organization);
-        if (use !== null) return { status: "connected" as const, connection: use.connection };
-        const found = await directConnection(ctx, args.organization);
-        return found === null || found.shared === true ? { status: "missing" as const } : { status: "connected" as const, connection: found._id };
+      returns: v.union(v.object({ status: v.literal("connected"), connection }), missing, refused),
+      handler: async (ctx, { organization }) => {
+        const found = await connectionsOf(ctx, organization);
+        if (found.length > 1) return refusedBecause("more than one connection is available; select a connection");
+        const only = found[0];
+        return only === undefined ? { status: "missing" as const } : { status: "connected" as const, connection: only._id };
       },
     }),
-    /** Lists the current account without opening the credential. The installing app checks membership before exposing it. */
+    /** Accounts the organization may use, without opening the credential or collecting grants. */
     forOrganization: query({
       args: { organization: v.string() },
       returns: v.array(v.object({ connection, account: v.object({ id: v.string(), name: v.string() }), expiresAt: v.union(v.number(), v.null()) })),
-      handler: async (ctx, { organization }) => {
-        const use = await useOfOrganization(ctx, organization);
-        const found = use === null ? await directConnection(ctx, organization) : await ctx.db.get(use.connection);
-        if (found === null || found.system !== system.system || (found.shared === true) !== (use !== null)) return [];
-        return [{ connection: found._id, account: found.account, expiresAt: found.expiresAt }];
-      },
+      handler: async (ctx, { organization }) => (await connectionsOf(ctx, organization)).map(({ _id, account, expiresAt }) => ({ connection: _id, account, expiresAt })),
     }),
     /** The resource types the connector has, with their provider: what a binding may name. */
     types: query({
@@ -514,13 +559,15 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         if (found.sealed !== args.was) return "replaced" as const;
         if (found.shared === true) {
           if (args.organization === undefined) return "replaced" as const;
-          const use = await useOfOrganization(ctx, args.organization);
+          const use = await useOfConnection(ctx, args.organization, id);
           if (use?.connection === id) {
+            if (input.requireAccountActivation?.() === true) await rememberIncumbent(ctx, args.organization, id);
             await ctx.db.delete(use._id);
             await removeGrants(ctx, id, args.organization);
           }
           return "forgotten" as const;
         }
+        if (input.requireAccountActivation?.() === true) await rememberIncumbent(ctx, found.organization, id);
         await removeGrants(ctx, id);
         await ctx.db.delete(id);
         return "forgotten" as const;

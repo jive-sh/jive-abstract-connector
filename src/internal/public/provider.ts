@@ -111,7 +111,8 @@ export type ConnectionApi<Name extends string | undefined> = {
   connect: Action<Name, { organization: string; reach: Array<string>; blob: string }, Infer<typeof connected> | Infer<typeof refused>>;
   status: Query<Name, { connection: Connection; organization: string }, { status: "connected"; account: { id: string; name: string }; expiresAt: number | null } | Infer<typeof missing>>;
   disconnect: Action<Name, { connection: Connection; organization: string; forgetUnreadable?: boolean }, { status: "disconnected"; notEnded?: string } | Infer<typeof refused> | Infer<typeof missing>>;
-  ofOrganization: Query<Name, { organization: string }, { status: "connected"; connection: Connection } | Infer<typeof missing>>;
+  ofOrganization: Query<Name, { organization: string }, { status: "connected"; connection: Connection } | Infer<typeof missing> | Infer<typeof refused>>;
+  forOrganization: Query<Name, { organization: string }, Array<{ connection: Connection; account: { id: string; name: string }; expiresAt: number | null }>>;
   types: Query<Name, {}, Array<{ provider: string; type: string; permissions: Array<string> }>>;
   /** Replaces every grant of one holder. */
   allow: Mutation<Name, { connection: Connection; organization: string; holder: string; grants: Array<Infer<typeof grant>> }, null>;

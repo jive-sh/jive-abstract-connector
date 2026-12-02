@@ -5,7 +5,7 @@ import ts from "typescript";
 import { defineProvider } from "../src/index";
 import { providerAbstract } from "./provider-abstract";
 
-test("a generated connection emits declarations against the published connector", () => {
+test("a generated connection emits declarations against the candidate connector contract", () => {
   const scratch = resolve(".scratch");
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(join(scratch, "provider-declarations-"));
@@ -39,7 +39,7 @@ test("a generated connection emits declarations against the published connector"
     emitDeclarationOnly: true,
     outDir: join(root, "declarations"),
     paths: {
-      "jive-abstract-connector": [resolve("node_modules/jive-abstract-connector-published/src/index.ts")],
+      "jive-abstract-connector": [resolve("src/index.ts")],
       "jive-abstract-connector-sample-host": [join(root, "provider.ts")],
     },
   });

@@ -6,6 +6,13 @@ import { v } from "convex/values";
  * read them. A credential is stored only as `sealed`.
  */
 export const connectionTables = {
+  accountAdmission: defineTable({
+    organization: v.string(),
+    system: v.string(),
+    incumbent: v.optional(v.id("connections")),
+    active: v.boolean(),
+  }).index("by_organization_and_system", ["organization", "system"]),
+
   connections: defineTable({
     organization: v.string(),
     shared: v.optional(v.literal(true)),
@@ -20,7 +27,8 @@ export const connectionTables = {
     refreshable: v.boolean(),
     refreshLockedUntil: v.number(),
     connectedAt: v.number(),
-  }).index("by_organization_and_system", ["organization", "system"]),
+  }).index("by_organization_and_system", ["organization", "system"])
+    .index("by_owner_system_and_account", ["organization", "system", "account.id"]),
 
   connectionUses: defineTable({
     connection: v.id("connections"),
@@ -28,7 +36,8 @@ export const connectionTables = {
     organization: v.string(),
     reach: v.array(v.string()),
   }).index("by_organization_and_system", ["organization", "system"])
-    .index("by_connection", ["connection"]),
+    .index("by_connection", ["connection"])
+    .index("by_organization_system_and_connection", ["organization", "system", "connection"]),
 
   /** What a holder may do with a connection: one permission on one resource of a type, or on every one (`instance: "*"`). */
   grants: defineTable({

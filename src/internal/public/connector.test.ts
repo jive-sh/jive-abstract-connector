@@ -53,19 +53,6 @@ const allow = (id: string, holder: string, grants: Array<{ resourceType: string;
 const reads = (instance: string) => [{ resourceType: "repository", instance, permission: "read" }];
 const get = (id: string, repository = "acme/site", caller = READER) => t.action(action("repositories:get"), { connection: id, caller, id: repository });
 
-test("lists only the organization's current account metadata and still replaces a singleton sign-in", async () => {
-  const list = (organization: string) => t.query(query("connection:forOrganization"), { organization });
-  expect(await list("org")).toEqual([]);
-  const id = await connect();
-  await allow(id, READER.holder, reads("*"));
-  expect(await list("org")).toEqual([{ connection: id, account: { id: "account-of-lasting", name: "Sample" }, expiresAt: null }]);
-  expect(await list("other-org")).toEqual([]);
-  expect(await connect("second")).toBe(id);
-  expect(await list("org")).toEqual([{ connection: id, account: { id: "account-of-second", name: "Sample" }, expiresAt: null }]);
-  expect(await get(id)).toMatchObject({ status: "refused" });
-  expect(calls.map(({ name }) => name)).toEqual(["end"]);
-});
-
 test("one sign-in serves two organizations, with grants and disconnect local to each", async () => {
   const uses = [{ organization: "org", reach: ["Acme"] }, { organization: "other-org", reach: ["Other"] }];
   const result = await t.action(action("connection:connectShared"), { owner: "account", uses, blob: JSON.stringify({ code: "lasting" }) });
@@ -74,7 +61,6 @@ test("one sign-in serves two organizations, with grants and disconnect local to 
   expect(exchanges).toEqual(["lasting"]);
   for (const { organization } of uses) {
     expect(await t.query(query("connection:ofOrganization"), { organization })).toEqual({ status: "connected", connection: id });
-    expect(await t.query(query("connection:forOrganization"), { organization })).toEqual([{ connection: id, account: result.account, expiresAt: null }]);
   }
   const other = { ...READER, organization: "other-org" };
   await allow(id, READER.holder, reads("*"));
@@ -86,7 +72,6 @@ test("one sign-in serves two organizations, with grants and disconnect local to 
   expect(await get(id, "other/site")).toMatchObject({ status: "refused" });
   expect(await t.action(action("connection:disconnect"), { organization: "org", connection: id })).toEqual({ status: "disconnected" });
   expect(await t.query(query("connection:ofOrganization"), { organization: "org" })).toEqual({ status: "missing" });
-  expect(await t.query(query("connection:forOrganization"), { organization: "org" })).toEqual([]);
   expect(await get(id, "acme/site")).toMatchObject({ status: "refused" });
   expect(await get(id, "other/site", other)).toMatchObject({ status: "found" });
   expect(calls.map(({ name }) => name)).toEqual(["get", "get", "get"]);
@@ -369,27 +354,39 @@ describe("another organization", () => {
   });
 });
 
-describe("a connection replaced while a call is under way", () => {
-  test("a disconnect ends the sign-in that replaced the one it ended, before it forgets either", async () => {
+describe("a connection changed while a call is under way", () => {
+  test("a disconnect also ends a new sign-in for the same account", async () => {
     const id = await connect();
     const ended: Array<string> = [];
     overrides.end = ({ token }) => Effect.promise(async () => {
-      if (ended.push(token) === 1) { const keep = overrides.end!; delete overrides.end; await connect("second"); overrides.end = keep; }
+      if (ended.push(token) === 1) {
+        const keep = overrides.end!;
+        delete overrides.end;
+        overrides.exchange = () => Effect.succeed({
+          account: { id: "account-of-lasting", name: "Sample" },
+          credential: { blob: JSON.stringify({ token: sampleSecondToken }), expiresAt: null, refreshable: false },
+        });
+        expect(await connect("second")).toBe(id);
+        overrides.end = keep;
+      }
     });
     expect(await t.action(action("connection:disconnect"), { connection: id, organization: "org" })).toEqual({ status: "disconnected" });
     expect(ended).toEqual([sampleToken, sampleSecondToken]);
   });
 
-  test("a call that waited for a refresh is refused on the account that replaced its own", async () => {
+  test("a call waiting for refresh is refused when its account is disconnected", async () => {
     const id = await connect("expiring");
     await allow(id, READER.holder, reads("*"));
     const stored = await t.run(async (ctx) => await ctx.db.query("connections").first());
     await t.mutation(mutation("connection:beginRefresh"), { connection: id, sealed: stored!.sealed, now: Date.now() });
     const waiting = get(id);
     await new Promise((resolve) => setTimeout(resolve, 100));
-    await connect("second");
-    expect(await waiting).toMatchObject({ status: "refused", reason: expect.stringContaining("has no grant") });
+    const other = await connect("second");
+    await allow(other, READER.holder, reads("*"));
+    expect(await t.action(action("connection:disconnect"), { connection: id, organization: "org" })).toEqual({ status: "disconnected" });
+    expect(await waiting).toMatchObject({ status: "refused" });
     expect(calls.filter(({ name }) => name === "get")).toEqual([]);
+    expect(await get(other)).toMatchObject({ status: "found" });
   });
 
   test("a refresh that can't be sealed is ended", async () => {
@@ -644,13 +641,121 @@ describe("the follow-up security review", () => {
 });
 
 describe("a connection's life", () => {
-  test("another account's connection keeps none of the grants; the same account's keeps them", async () => {
-    const id = await connect();
-    await allow(id, READER.holder, reads("*"));
-    expect(await connect("lasting")).toBe(id);
-    expect(await get(id)).toMatchObject({ status: "found" });
-    expect(await connect("lasting-other")).toBe(id);
-    expect(await get(id)).toMatchObject({ status: "refused" });
+  test("a closed organization keeps its legacy connection until explicit account activation", async () => {
+    let selected = connection;
+    t = convexTest(schema, { ...modules, "/convex/connection.ts": async () => selected });
+    const original = await connect();
+    await allow(original, READER.holder, [{ ...reads("acme/site")[0]!, immutableId: "legacy-repository" }]);
+    const gated = defineConnector({ providers: [sampleHost], system: sampleSystem, requireAccountActivation: () => true });
+    selected = gated.connection;
+    const openAnother = () => t.action(action("connection:connect"), {
+      organization: "org", reach: ["acme"], blob: JSON.stringify({ code: "second" }),
+    });
+    const list = () => t.query(query("connection:forOrganization"), { organization: "org" });
+    expect(await openAnother()).toMatchObject({ status: "refused" });
+    expect(calls).toContainEqual(expect.objectContaining({ name: "end", token: sampleSecondToken }));
+    expect(await list()).toMatchObject([{ connection: original }]);
+    expect(await connect()).toBe(original);
+    expect(await get(original)).toMatchObject({ status: "found" });
+    expect(calls.at(-1)?.input).toEqual({ id: "acme/site", immutableIds: ["legacy-repository"] });
+    await t.mutation(mutation("connection:activateAdditionalAccounts"), { organization: "org" });
+    await t.mutation(mutation("connection:activateAdditionalAccounts"), { organization: "org" });
+    expect(await t.query(query("connection:additionalAccountsActive"), { organization: "org" })).toBe(true);
+    expect(await t.query(query("connection:additionalAccountsActive"), { organization: "other-org" })).toBe(false);
+    const second = await openAnother();
+    expect(second).toMatchObject({ status: "connected" });
+    expect(second.connection).not.toBe(original);
+    expect(await get(second.connection)).toMatchObject({ status: "refused" });
+    expect(await get(original)).toMatchObject({ status: "found" });
+  });
+
+  test("a detached legacy shared connection can reattach under its exact ID without admitting a replacement", async () => {
+    let selected = connection;
+    t = convexTest(schema, { ...modules, "/convex/connection.ts": async () => selected });
+    const connectShared = (owner: string, code: string, organizations: string[]) => t.action(action("connection:connectShared"), {
+      owner, blob: JSON.stringify({ code }), uses: organizations.map((organization) => ({ organization, reach: ["acme"] })),
+    });
+    const first = await connectShared("legacy", "lasting", ["org"]);
+    expect(first).toMatchObject({ status: "connected" });
+
+    selected = defineConnector({ providers: [sampleHost], system: sampleSystem, requireAccountActivation: () => true }).connection;
+    const blocked = { status: "refused", reason: "additional accounts are unavailable until activated for this organization" };
+    expect(await connectShared("another-owner", "second", ["unconnected-org", "org"])).toEqual(blocked);
+    expect(await t.query(query("connection:forOrganization"), { organization: "unconnected-org" })).toEqual([]);
+    expect(await t.action(action("connection:disconnect"), { organization: "org", connection: first.connection })).toEqual({ status: "disconnected" });
+    expect(await connectShared("another-owner", "second", ["org"])).toEqual(blocked);
+    expect(await connectShared("legacy", "lasting", ["org"])).toMatchObject({ status: "connected", connection: first.connection });
+  });
+
+  test("account selection refuses ambiguity and disconnect never moves grants or bindings", async () => {
+    const first = await connect();
+    await allow(first, READER.holder, reads("*"));
+    expect(await connect("lasting")).toBe(first);
+    const second = await connect("second");
+    expect(second).not.toBe(first);
+    expect(await t.query(query("connection:ofOrganization"), { organization: "org" })).toMatchObject({ status: "refused" });
+    const listed = await t.query(query("connection:forOrganization"), { organization: "org" });
+    expect(listed.map((entry: { connection: string }) => entry.connection).sort()).toEqual([first, second].sort());
+    expect(await get(first)).toMatchObject({ status: "found" });
+    expect(await get(second)).toMatchObject({ status: "refused" });
+    expect(await t.action(action("connection:disconnect"), { connection: first, organization: "org" })).toEqual({ status: "disconnected" });
+    expect(await t.query(query("connection:ofOrganization"), { organization: "org" })).toEqual({ status: "connected", connection: second });
+    expect(await get(first)).toMatchObject({ status: "refused" });
+    expect(await get(second)).toMatchObject({ status: "refused" });
+  });
+
+  test("distinct credentials for the same provider account retain separate grants and resource pins", async () => {
+    overrides.exchange = () => Effect.succeed({
+      account: { id: "42", name: "Same account" },
+      credential: { blob: JSON.stringify({ token: sampleToken }), expiresAt: null, refreshable: false },
+    });
+    const first = await connect();
+    overrides.exchange = () => Effect.succeed({
+      account: { id: "42", name: "Same account" },
+      credential: { blob: JSON.stringify({ token: sampleSecondToken }), expiresAt: null, refreshable: false },
+    });
+    const shared = await t.action(action("connection:connectShared"), {
+      owner: "different-owner", uses: [{ organization: "org", reach: ["acme"] }], blob: JSON.stringify({ code: "second" }),
+    });
+    expect(shared).toMatchObject({ status: "connected", account: { id: "42" } });
+    const second = shared.connection;
+    expect(second).not.toBe(first);
+
+    const listed = await t.query(query("connection:forOrganization"), { organization: "org" });
+    expect(listed.map(({ connection, account }: { connection: string; account: { id: string } }) => ({
+      connection, accountId: account.id,
+    })).sort((left: { connection: string }, right: { connection: string }) => left.connection.localeCompare(right.connection))).toEqual(
+      [first, second].sort().map((connection) => ({ connection, accountId: "42" })),
+    );
+
+    await allow(first, READER.holder, [{ ...reads("acme/site")[0]!, immutableId: "first-repository" }]);
+    await allow(second, READER.holder, [{ ...reads("acme/other")[0]!, immutableId: "second-repository" }]);
+    expect(await get(first)).toMatchObject({ status: "found" });
+    expect(await get(second)).toMatchObject({ status: "refused" });
+
+    expect(await t.action(action("connection:disconnect"), { organization: "org", connection: first })).toEqual({ status: "disconnected" });
+    expect(await t.query(query("connection:forOrganization"), { organization: "org" })).toEqual([
+      { connection: second, account: { id: "42", name: "Same account" }, expiresAt: null },
+    ]);
+    expect(await get(first)).toMatchObject({ status: "refused" });
+    expect(await get(second)).toMatchObject({ status: "refused" });
+    expect(await get(second, "acme/other")).toMatchObject({ status: "found" });
+    expect(calls.at(-1)?.input).toEqual({ id: "acme/other", immutableIds: ["second-repository"] });
+  });
+
+  test("disconnect removes only the selected shared account use", async () => {
+    const open = (owner: string, code: string) => t.action(action("connection:connectShared"), {
+      owner, uses: [{ organization: "org", reach: ["acme"] }], blob: JSON.stringify({ code }),
+    });
+    const first = (await open("owner", "lasting")).connection;
+    const second = (await open("owner", "second")).connection;
+    expect(first).not.toBe(second);
+    await allow(first, READER.holder, reads("*"));
+    expect(await t.query(query("connection:ofOrganization"), { organization: "org" })).toMatchObject({ status: "refused" });
+    expect(await t.action(action("connection:disconnect"), { connection: first, organization: "org" })).toEqual({ status: "disconnected" });
+    expect(await get(first)).toMatchObject({ status: "refused" });
+    expect(await get(second)).toMatchObject({ status: "refused" });
+    expect(await t.query(query("connection:ofOrganization"), { organization: "org" })).toEqual({ status: "connected", connection: second });
   });
 
   test("with no usable key exchanges no code, so the system issues nothing that would be left open", async () => {
@@ -666,8 +771,9 @@ describe("a connection's life", () => {
     expect(await t.run(async (ctx) => await ctx.db.query("connections").collect())).toEqual([]);
   });
 
-  test("that replaces another ends the one before it, once the new one is stored", async () => {
+  test("reconnecting the same account ends its previous credential once the new one is stored", async () => {
     const id = await connect();
+    overrides.exchange = () => Effect.succeed({ account: { id: "account-of-lasting", name: "Sample" }, credential: { blob: JSON.stringify({ token: sampleSecondToken }), expiresAt: null, refreshable: false } });
     await connect("second");
     expect(calls).toMatchObject([{ name: "end", token: sampleToken }]);
     await allow(id, READER.holder, reads("*"));
@@ -678,6 +784,7 @@ describe("a connection's life", () => {
   test("isn't overwritten by a refresh of the one it replaced", async () => {
     const id = await connect("expiring");
     const old = (await t.run(async (ctx) => await ctx.db.query("connections").first()))!.sealed;
+    overrides.exchange = () => Effect.succeed({ account: { id: "account-of-expiring", name: "Sample" }, credential: { blob: JSON.stringify({ token: sampleSecondToken }), expiresAt: null, refreshable: false } });
     await connect("second");
     const replaced = (await t.run(async (ctx) => await ctx.db.query("connections").first()))!.sealed;
     expect(await t.mutation(mutation("connection:reseal"), { connection: id, was: old, sealed: "late-refresh", keyVersion: 1, expiresAt: null, refreshable: false })).toBe("gone");
