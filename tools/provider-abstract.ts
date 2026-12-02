@@ -7,21 +7,26 @@ import type { ProviderDefinition } from "../src/internal/public/provider";
  * `jive-abstract-connector/tools/provider-abstract.ts`. A connector component imports only the runtime library.
  */
 export function providerAbstract(input: {
+  /** The provider abstract's own npm name, from its package.json: "jive-abstract-connector-git-host". */
+  readonly packageName: string;
   readonly provider: ProviderDefinition;
   /** The provider's export name in its package: "gitHost". */
   readonly exportName: string;
   /** The contract type the provider's package exports: "GitHostComponentApi". */
   readonly componentApiType: string;
 }): ResourceAbstract {
-  const { provider, componentApiType } = input;
+  const { packageName, provider, componentApiType } = input;
   return {
-    cliName: `jive-connector-${provider.kind}`,
+    cliName: cliNameOf(packageName),
     description: `scaffold, build, audit and publish a Jive ${provider.kind} connector: a Convex component implementing ${componentApiType}`,
-    abstractPackageName: `jive-abstract-connector-${provider.kind}`,
+    abstractPackageName: packageName,
     contract: Option.some({ componentApiType }),
     scaffold: connectorScaffold(input),
   };
 }
+
+/** An abstract's CLI drops "abstract-" from its name: jive-abstract-connector-git-host ships jive-connector-git-host. */
+const cliNameOf = (packageName: string): string => packageName.replace(/^jive-abstract-/, "jive-");
 
 const lines = (...text: ReadonlyArray<string>): string => `${text.join("\n")}\n`;
 
@@ -30,8 +35,8 @@ const TYPED_CONNECTION_FUNCTIONS = ["connect", "disconnect", "authorized"];
 const TYPE_FUNCTIONS = ["create", "get", "list", "update", "remove"];
 
 /** A connector with every function of `provider`, over a system whose code is still to be written. */
-const connectorScaffold = (input: { readonly provider: ProviderDefinition; readonly exportName: string }) => (): ScaffoldFiles => {
-  const { provider, exportName } = input;
+const connectorScaffold = (input: { readonly packageName: string; readonly provider: ProviderDefinition; readonly exportName: string }) => (): ScaffoldFiles => {
+  const { packageName, provider, exportName } = input;
   return {
     "src/component/schema.ts": lines(
       `import { defineSchema } from "convex/server";`,
@@ -42,7 +47,7 @@ const connectorScaffold = (input: { readonly provider: ProviderDefinition; reado
     ),
     "src/component/connector.ts": lines(
       `import { defineConnector } from "jive-abstract-connector";`,
-      `import { ${exportName} } from "jive-abstract-connector-${provider.kind}";`,
+      `import { ${exportName} } from "${packageName}";`,
       `import { system } from "./system";`,
       "",
       "/** The system's code is in system.ts; the functions are in connection.ts and one file per resource type. */",

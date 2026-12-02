@@ -6,3 +6,4 @@ test/fixture/node_modules
 test/fixture/dist
 test/app/node_modules
 test/app/.env.local
+.scratch

@@ -29,9 +29,8 @@ export interface ResourceContract {
 }
 
 /**
- * One kind of resource: this abstract (`jive-resource`), or an abstract extending it that adds a contract
- * and scaffolds that contract's functions, such as `jive-abstract-connector-package-registry`. Everything
- * else (the hooks, the package layout, the build, the audit and the release) is shared.
+ * A provider abstract, such as `jive-abstract-connector-package-registry`, which adds a contract and scaffolds that
+ * contract's functions. Everything else (the hooks, the package layout, the build, the audit and the release) is shared.
  */
 export interface ResourceAbstract {
   /** The abstract's CLI, which scaffolded packages call from their `jive:cicd:*` scripts. */

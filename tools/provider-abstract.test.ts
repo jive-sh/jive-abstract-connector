@@ -10,6 +10,7 @@ test("a generated connection emits declarations against the published connector"
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(join(scratch, "provider-declarations-"));
   const files = providerAbstract({
+    packageName: "jive-abstract-connector-sample-host",
     provider: defineProvider({ kind: "sample-host", resourceTypes: {} }),
     exportName: "sampleHost",
     componentApiType: "SampleHostComponentApi",
