@@ -259,7 +259,7 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
 function validGrant(grant: DeviceCodeGrant, verificationUrl: string): boolean {
   try {
     const approved = new URL(verificationUrl);
-    return grant.deviceCode.length > 0 && grant.userCode.length > 0
+    return grant.deviceCode.length > 0 && (grant.userCode.length > 0 || grant.verificationUrlComplete !== undefined)
       && Number.isSafeInteger(grant.intervalMs) && grant.intervalMs >= 1000
       && Number.isSafeInteger(grant.expiresAt) && grant.expiresAt > Date.now()
       && approved.protocol === "https:" && approved.username === "" && approved.password === ""

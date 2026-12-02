@@ -35,6 +35,7 @@ export type ConnectorSignInStep =
       readonly kind: "device-code";
       readonly verificationUrl: string;
       readonly verificationUrlComplete?: string;
+      /** Empty when the provider gives a complete browser link and asks for no separate code. */
       readonly userCode: string;
       readonly expiresAt: number;
       readonly pollAfterMs: number;
