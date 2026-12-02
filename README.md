@@ -7,8 +7,11 @@ makes the sign-in. Jive's server (`@jive-sh/server`) installs the component and 
 | Package | Is |
 | --- | --- |
 | `jive-abstract-connector` | This: the provider declaration, the shared functions, sealing, the connect types |
-| `jive-abstract-connector-<provider>` | One kind of outside system (`git-host`): its resource types, each with its functions and permissions. Its CLI is `jive-connector-<provider>` |
-| `jive-connector-<provider>-<system>` | An implementation (`jive-connector-git-host-github`) |
+| A provider abstract, such as `jive-abstract-connector-git-host` | One kind of outside system: its resource types, each with its functions and permissions. It depends on this package, and its CLI drops "abstract" (`jive-connector-git-host`) |
+| A connector, such as `jive-connector-git-host-github` | An implementation of one provider for one system. It depends on its provider abstract |
+
+Package names follow Jive's conventions (`jive-abstract-*` for abstractions, `jive-connector-*` for connectors; Alex,
+2026-12-02). Which provider a connector implements is its dependency, never read from its name.
 
 ## A provider
 
@@ -93,9 +96,7 @@ connect code approves nothing for them.
 
 ## Decisions
 
-- **The name and its history**: this package was 0.1.0 to 0.2.1 as a connector kind, renamed `jive-abstract-resource-connector`
-  on 2026-11-01. Alex set the convention above on 2026-11-30 ("abstract-connector", "abstract-connector-<resource
-  provider name>", "connector-<resource provider name>-<impl name>"), so the package is this name again from 0.3.0.
+- **The name**: an abstraction, so `jive-abstract-*` (Alex, 2026-12-02). From 0.3.0 the package has carried this name.
 - **The sealed sign-in never leaves the component** (Alex, 2026-11-30: the connector acts "as an authorized github
   CLI", "made secure by having granular access implemented in jive that gates its usage"). So a connector's code gets a
   token only after the gate, and a job gets the narrowest credential the system can make, or none.

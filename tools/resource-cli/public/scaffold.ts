@@ -251,12 +251,12 @@ export function resourceScaffold(input: ScaffoldInput): ScaffoldFiles {
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 /**
- * The component name a package gets unless one is given: its name without a scope or the `jive-resource-`
- * prefix, in camelCase, e.g. `jive-resource-connector-package-registry-npm` → `connectorPackageRegistryNpm`. Fails when that is
+ * The component name a package gets unless one is given: its name without a scope or the `jive-connector-`
+ * prefix, in camelCase, e.g. `jive-connector-package-registry-npm` → `packageRegistryNpm`. Fails when that is
  * not a JavaScript identifier, since an app reaches the component as `components.<name>`.
  */
 export function defaultComponentName(packageName: string): string | undefined {
-  const words = packageName.replace(/^@[^/]+\//, "").replace(/^jive-resource-/, "").split(/[-_.]+/).filter((word) => word.length > 0);
+  const words = packageName.replace(/^@[^/]+\//, "").replace(/^jive-connector-/, "").split(/[-_.]+/).filter((word) => word.length > 0);
   const name = words.map((word, index) => (index === 0 ? word : `${word[0]!.toUpperCase()}${word.slice(1)}`)).join("");
   return IDENTIFIER.test(name) ? name : undefined;
 }

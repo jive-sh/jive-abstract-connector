@@ -12,14 +12,14 @@ const exampleProvider = providerAbstract({
 });
 
 describe("defaultComponentName", () => {
-  test("drops the scope and the jive-resource- prefix, then camelCases", () => {
-    expect(defaultComponentName("jive-resource-connector-package-registry-npm")).toBe("connectorPackageRegistryNpm");
-    expect(defaultComponentName("@acme/jive-resource-slack")).toBe("slack");
+  test("drops the scope and the jive-connector- prefix, then camelCases", () => {
+    expect(defaultComponentName("jive-connector-package-registry-npm")).toBe("packageRegistryNpm");
+    expect(defaultComponentName("@acme/jive-connector-chat-slack")).toBe("chatSlack");
     expect(defaultComponentName("my_resource.v2")).toBe("myResourceV2");
   });
 
   test("gives nothing when the result is not an identifier", () => {
-    expect(defaultComponentName("jive-resource-2fa")).toBeUndefined();
+    expect(defaultComponentName("jive-connector-2fa")).toBeUndefined();
   });
 });
 

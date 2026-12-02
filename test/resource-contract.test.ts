@@ -9,7 +9,7 @@ import { contractCheckSource } from "../tools/resource-cli/modules/contract/chec
  * by tsc itself rather than by reading the type.
  */
 
-const dir = mkdtempSync(join(tmpdir(), "jive-resource-contract-"));
+const dir = mkdtempSync(join(tmpdir(), "jive-connector-contract-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 mkdirSync(join(dir, "node_modules/contract-abstract"), { recursive: true });
 symlinkSync(resolve(import.meta.dir, "../node_modules/typescript"), join(dir, "node_modules/typescript"));

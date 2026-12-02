@@ -2,7 +2,7 @@ import type { Option } from "effect";
 
 /** What a scaffold is generated for. */
 export interface ScaffoldInput {
-  /** The new package's npm name, e.g. "jive-resource-connector-package-registry-npm". */
+  /** The new package's npm name, e.g. "jive-connector-package-registry-npm". */
   readonly packageName: string;
   /**
    * The component's name: what `defineComponent` is given and what an installing app reaches it under
