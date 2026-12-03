@@ -1,5 +1,5 @@
 import type { FunctionReference } from "convex/server";
-import type { GenericValidator, Infer, PropertyValidators, Validator, VObject } from "convex/values";
+import type { GenericValidator, Infer, ObjectType, PropertyValidators, VObject } from "convex/values";
 import type { IdFormat, ParsedId } from "./ids";
 import type { caller, connected, connection, ensuredOf, grant, issued, job, listedOf, missing, personNeeded, refused, unavailable } from "./validators";
 
@@ -78,9 +78,7 @@ export const defineResourceType = <Spec extends Shape, Resource extends Shape, C
 ): ResourceTypeDefinition<Spec, Resource, Changes, Parent, Permission, Operations> & { readonly module: Module } => type;
 
 /** An operation's own arguments by name, as its handler gets them. */
-export type OperationArgs<Operation extends OperationDefinition<any>> = {
-  [Field in keyof Operation["args"]]: Operation["args"][Field] extends Validator<any, any, any> ? Infer<Operation["args"][Field]> : never;
-};
+export type OperationArgs<Operation extends OperationDefinition<any>> = ObjectType<Operation["args"]>;
 
 type Args = Record<string, any>;
 type Action<Name extends string | undefined, TArgs extends Args, Returns> = FunctionReference<"action", "internal", TArgs, Returns, Name>;

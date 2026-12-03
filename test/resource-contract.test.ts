@@ -1,7 +1,9 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, expectTypeOf, test } from "bun:test";
+import { v } from "convex/values";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import type { OperationArgs } from "../src/internal/public/provider";
 import { contractCheckSource } from "../tools/resource-cli/modules/contract/check-source";
 
 /**
@@ -36,6 +38,11 @@ function check(componentApi: string): { exitCode: number; output: string } {
 }
 
 describe("the contract check", () => {
+  test("preserves optional operation arguments in the provider contract", () => {
+    const operation = { args: { revision: v.string(), pin: v.optional(v.object({ id: v.string() })) }, returns: v.null(), requires: "read" };
+    expectTypeOf<OperationArgs<typeof operation>>().toEqualTypeOf<{ revision: string; pin?: { id: string } }>();
+  });
+
   test("accepts exactly the contract's function, alongside others", () => {
     expect(check(`{ registry: { exists: ${REF("action", "{ name: string }", "boolean")}; extra: ${REF("query", "{}", "null")} } }`).exitCode).toBe(0);
   });
