@@ -2,7 +2,7 @@ import type { GenericActionCtx } from "convex/server";
 import type { Infer } from "convex/values";
 import type { Effect } from "effect";
 import type { OperationArgs, OperationDefinition, ProviderDefinition, ResourceTypeDefinition } from "./provider";
-import type { caller, grant, job, missing, personNeeded, refused } from "./validators";
+import type { caller, grant, job, missing, passkeyApproval, personNeeded, refused } from "./validators";
 
 /** The outside system failed or refused. `message` says what, and never carries a credential. */
 export interface SystemFailure {
@@ -43,12 +43,14 @@ export interface SystemCall<Token> {
 
 type Refused = Infer<typeof refused>;
 type PersonNeeded = Infer<typeof personNeeded>;
+type PasskeyApproval = Infer<typeof passkeyApproval>;
 type Missing = Infer<typeof missing>;
 
 export type SystemEnsured<Resource> =
   | { readonly status: "ready"; readonly resource: Resource }
   | { readonly status: "inProgress"; readonly retryAfterSeconds: number }
   | PersonNeeded
+  | PasskeyApproval
   | Refused;
 
 /**
