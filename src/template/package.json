@@ -1,0 +1,47 @@
+{
+  "$schema": "./package.schema.json",
+  "name": "jive-connector-example",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "jive:cicd:get-config": "jive-connector cicd get-config",
+    "jive:cicd:build": "jive-connector cicd build",
+    "jive:cicd:audit": "jive-connector cicd audit",
+    "jive:cicd:deploy:plan": "jive-connector cicd deploy-plan",
+    "jive:cicd:upload-artifacts": "jive-connector cicd upload-artifacts",
+    "jive:cicd:deploy": "jive-connector cicd deploy",
+    "codegen": "jive-connector codegen",
+    "dev": "jive-connector dev"
+  },
+  "peerDependencies": {
+    "convex": "^1.48.0"
+  },
+  "dependencies": {
+    "effect": "^4.0.0",
+    "jive-abstract-connector": "0.10.0"
+  },
+  "devDependencies": {
+    "convex": "1.51.0",
+    "typescript": "^5.9.3"
+  },
+  "jive": {
+    "cicd": {
+      "deploy": {
+        "verb": "Publish Tag",
+        "branches": {
+          "main": [
+            "latest"
+          ]
+        },
+        "previews": false,
+        "sequentially": true
+      },
+      "runsOnPullRequests": true,
+      "runsOn": "ubuntu-latest",
+      "requiredSecrets": [
+        "NPM_TOKEN"
+      ]
+    }
+  }
+}

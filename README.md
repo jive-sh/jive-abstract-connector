@@ -1,24 +1,23 @@
 # jive-abstract-connector
 
-What every Jive **connector** is written against. A connector links an organization to one outside system (GitHub, npm,
-Jira): a Convex component that holds the organization's sign-in to that system and acts with it, and the code that
-makes the sign-in. Jive's server (`@jive-sh/server`) installs the component and decides who is asking.
+What every Jive **connector** is written against. A connector links an organization to one outside system, such as
+GitHub, npm or Jira. Its Convex component keeps one sign-in sealed and uses it to serve the resources that account
+offers. This package supplies the provider contract, sign-in and permission checks, and the CLI that builds and
+publishes connectors. The organization server installs the component and checks who is asking.
 
 | Package | Is |
 | --- | --- |
-| `jive-abstract-connector` | This: the provider declaration, the shared functions, sealing, the connect types |
-| A provider abstract, such as `jive-abstract-connector-git-host` | One kind of outside system: its resource types, each with its functions and permissions. It depends on this package, and its CLI drops "abstract" (`jive-connector-git-host`) |
-| A connector, such as `jive-connector-git-host-github` | An implementation of one provider for one system. It depends on its provider abstract |
-
-Package names follow Jive's conventions (`jive-abstract-*` for abstractions, `jive-connector-*` for connectors; Alex,
-2026-12-02). Which provider a connector implements is its dependency, never read from its name.
+| `jive-abstract-connector` | The shared library and `jive-connector` CLI |
+| `jive-abstract-resource-provider-<kind>` | The resource types, functions and permissions for a kind of system, such as `jive-abstract-resource-provider-git-host` |
+| `jive-connector-<system>` | The component implementing every provider its account offers. For example, `jive-connector-github` implements the git-host and static-site-host providers with one sign-in |
 
 ## A provider
 
 `defineProvider` declares the resource types, each from Convex validators: what `create` is asked for (`spec`), what the
 system has (`resource`), what `update` may change, what `list` is limited to, the permissions an organization may
-grant, the permission each function needs, and the type's own operations. The provider is the single source of the
-contract type a connector's generated API is checked against (`ProviderComponentApi`).
+grant, the permission each function needs, and the type's own operations. Each type also requires a plural `label`,
+such as “Repositories”, and a one-line `description`. `connection.offers` returns those fields with the provider,
+resource type and permissions for each type the connector implements.
 
 ## A connector
 
@@ -28,9 +27,16 @@ connection is available and the caller must choose a connection ID.
 
 ```ts
 // src/component/connector.ts
-export const connector = defineConnector({ providers: [gitHost], system });
+export const connector = defineConnector({ providers: [gitHost, staticSiteHost], system });
 // src/component/connection.ts
-export const { connect, store, status, ofOrganization, forOrganization, types, disconnect, forget, allow, issue, authorized, sealedOf, beginRefresh, reseal, releaseRefresh } = connector.connection;
+export const { offers, status, forOrganization, types, forget, allow, issue, sealedOf, exportSealed, beginRefresh, reseal, releaseRefresh } = connector.connection;
+export const connect: typeof connector.connection.connect = connector.connection.connect;
+export const request: typeof connector.connection.request = connector.connection.request;
+export const importSealed: typeof connector.connection.importSealed = connector.connection.importSealed;
+export const store: typeof connector.connection.store = connector.connection.store;
+export const ofOrganization: typeof connector.connection.ofOrganization = connector.connection.ofOrganization;
+export const disconnect: typeof connector.connection.disconnect = connector.connection.disconnect;
+export const authorized: typeof connector.connection.authorized = connector.connection.authorized;
 // src/component/repositories.ts
 export const { create, get, list, update, remove, archiveLink } = connector.resourceType("repository");
 // src/component/schema.ts
@@ -39,8 +45,26 @@ export default defineSchema({ ...connectionTables });
 
 `system` is a `ConnectorSystem`: how the sign-in is exchanged, refreshed and ended, the narrowest credential it can make
 for one job (`issue`), and the functions of each resource type. One system may implement several providers, so they
-share one sign-in. Each function is an Effect that fails with a `SystemFailure`, whose message never carries a
-credential.
+share one sign-in. System operations use Effect and report failures as `SystemFailure`. Keep credentials out of
+failure messages.
+
+### Requested resources
+
+A sign-in requests a list of `{ provider, resourceType }` pairs from `connection.offers`. Each selected type requests
+all the permissions it declares. The system's `credentialFor({ requested })` specifies what to ask the outside system
+for and explains what the resulting credential can do. Call `connection.request({ requested })` to preview that warning.
+When the user is replacing a sign-in for the same account, pass `replacing: { connection, organization }` with the
+existing connection ID. The warning also names every enabled resource type the new selection omits.
+
+Pass `requested` through the device or redirect sign-in to `connection.connect` or `connection.connectShared`. The
+exchange reports the resource types the outside system actually granted. The component checks that the credential
+covers the selection and stores the selection as the connection's `resources`. `connection.forOrganization` returns
+those enabled resource types with the account metadata.
+
+Connections saved by 0.9.0 have no `resources` field. They are read as having every resource type covered by
+that system's old fixed sign-in, as declared by `system.legacyResources`. When migrating between components on the
+same server, the installing app passes the sealed credential and the types it already covers to
+`connection.importSealed`. The destination re-seals the credential for its own system inside the component.
 
 ### The gate
 
@@ -51,7 +75,8 @@ seals. Every function checks, before any of the system's code runs:
    use those parts (`create` gets the parsed spec, `update` needs the same for the id it results in);
 2. the connection exists and belongs to the caller's organization, in `allow`, `status` and `disconnect` too;
 3. the resource is in the connection's reach (`reach`, the names the server set when the organization connected);
-4. the caller's holder has a grant of the permission the function declares, on that resource or on every one (`*`).
+4. the caller's holder has a grant of the permission the function declares, on that resource or on every one (`*`);
+5. the connection enables the function's resource type.
 
 A sign-in that replaces another ends the one before it (`previousNotEnded` says when that failed), and `list` drops what
 is outside the reach. Only then is the credential opened, refreshed if it is about to end, and given to the system's code as `token`. `list`
@@ -91,10 +116,13 @@ connect code approves nothing for them.
 
 - `bun run jive:cicd:audit` type-checks and runs the tests, on an in-memory Convex (convex-test) with a sample system
   that records every call that reached it. Every check in the gate has a test that fails without it.
-- `tools/provider-abstract.ts` builds a provider abstract's CLI. It ships as source and is imported from a provider
-  abstract's entrypoint; the library code a component bundles never imports it.
-- The audit emits declarations from a generated connection against the pinned published 0.5.0 connector, so its
-  exported function types remain portable when a connector builds from installed dependencies.
+- Run `jive create connector` to start from the sample connector. Connector packages call `jive-connector cicd <hook>`
+  from their six Jive CI/CD scripts, and use `jive-connector codegen` and `jive-connector dev` locally.
+- The build checks the generated `ComponentApi` against all providers declared by the `connector` export of
+  `src/component/connector.ts`. Existing packages that call a per-kind CLI such as `jive-connector-git-host` get that
+  command from the existing version of their provider package.
+- The audit emits declarations for a generated connection against the candidate library API to check that a connector
+  can build with installed dependencies.
 
 ## Decisions
 

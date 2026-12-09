@@ -1,9 +1,28 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import ts from "typescript";
 import { defineProvider } from "../src/index";
 import { providerAbstract } from "./provider-abstract";
+import { contractCheckSource } from "./resource-cli/modules/contract/check-source";
+
+function emitDeclarations(root: string, paths: ts.CompilerOptions["paths"] = {}, checkFiles: ReadonlyArray<string> = []) {
+  const program = ts.createProgram(["src/component/connection.ts", ...checkFiles].map((file) => join(root, file)), {
+    target: ts.ScriptTarget.ESNext,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    strict: true,
+    skipLibCheck: true,
+    declaration: true,
+    emitDeclarationOnly: true,
+    outDir: join(root, "declarations"),
+    paths,
+  });
+  const emitted = program.emit();
+  return [...ts.getPreEmitDiagnostics(program), ...emitted.diagnostics]
+    .filter(({ category }) => category === ts.DiagnosticCategory.Error)
+    .map(({ code, messageText }) => ({ code, message: ts.flattenDiagnosticMessageText(messageText, "\n") }));
+}
 
 test("a generated connection emits declarations against the candidate connector contract", () => {
   const scratch = resolve(".scratch");
@@ -29,23 +48,34 @@ test("a generated connection emits declarations against the candidate connector 
     'import type { sampleHost } from "jive-abstract-connector-sample-host";',
     'export declare const system: ConnectorSystem<readonly [typeof sampleHost], string>;',
   ].join("\n"));
-  const program = ts.createProgram([join(root, "src/component/connection.ts")], {
-    target: ts.ScriptTarget.ESNext,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
-    skipLibCheck: true,
-    declaration: true,
-    emitDeclarationOnly: true,
-    outDir: join(root, "declarations"),
-    paths: {
-      "jive-abstract-connector": [resolve("src/index.ts")],
-      "jive-abstract-connector-sample-host": [join(root, "provider.ts")],
-    },
-  });
-  const emitted = program.emit();
-  const errors = [...ts.getPreEmitDiagnostics(program), ...emitted.diagnostics]
-    .filter(({ category }) => category === ts.DiagnosticCategory.Error)
-    .map(({ code, messageText }) => ({ code, message: ts.flattenDiagnosticMessageText(messageText, "\n") }));
-  expect(errors).toEqual([]);
+  expect(emitDeclarations(root, {
+    "jive-abstract-connector": [resolve("src/index.ts")],
+    "jive-abstract-connector-sample-host": [join(root, "provider.ts")],
+  })).toEqual([]);
+}, 30_000);
+
+test("the connector template emits declarations against the installed connector library", () => {
+  const scratch = resolve(".scratch");
+  mkdirSync(scratch, { recursive: true });
+  const root = mkdtempSync(join(scratch, "connector-declarations-"));
+  try {
+    const installed = join(root, "node_modules/jive-abstract-connector");
+    mkdirSync(join(installed, "src/internal"), { recursive: true });
+    writeFileSync(join(installed, "package.json"), JSON.stringify({
+      name: "jive-abstract-connector",
+      exports: { ".": { types: "./src/index.ts" } },
+    }));
+    cpSync(resolve("src/index.ts"), join(installed, "src/index.ts"));
+    cpSync(resolve("src/internal/public"), join(installed, "src/internal/public"), { recursive: true });
+    cpSync(resolve("src/template/src"), join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "contract-check.ts"), contractCheckSource({
+      abstractPackageName: "jive-abstract-connector",
+      contract: { componentApiType: "ConnectorComponentApi" },
+      componentApiImport: "./src/component/_generated/component.js",
+      connectorImport: "./src/component/connector.js",
+    }));
+    expect(emitDeclarations(root, {}, ["contract-check.ts"])).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }, 30_000);

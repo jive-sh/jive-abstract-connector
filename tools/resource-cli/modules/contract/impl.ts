@@ -16,7 +16,10 @@ export class ContractImpl extends implementing(resourceModules.Contract)
     const componentApiImport = `./${relative(resolve(OUTDIR), resolve(COMPONENT_GENERATED_DIR, "component.js"))}`;
 
     yield* pipe(fs.makeDirectory(OUTDIR, { recursive: true }), Effect.mapError((e) => e.message));
-    yield* write(CONTRACT_CHECK_FILE, contractCheckSource({ ...input, componentApiImport }));
+    const connectorImport = input.contract.connectorSource === undefined
+      ? undefined
+      : `./${relative(resolve(OUTDIR), resolve(input.contract.connectorSource))}`;
+    yield* write(CONTRACT_CHECK_FILE, contractCheckSource({ ...input, componentApiImport, connectorImport }));
     yield* write(CONTRACT_TSCONFIG_FILE, `${JSON.stringify({
       compilerOptions: {
         target: "ESNext",

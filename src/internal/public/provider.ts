@@ -1,7 +1,8 @@
 import type { FunctionReference } from "convex/server";
 import type { GenericValidator, Infer, ObjectType, PropertyValidators, VObject } from "convex/values";
 import type { IdFormat, ParsedId } from "./ids";
-import type { caller, connected, connection, ensuredOf, grant, issued, job, listedOf, missing, personNeeded, refused, unavailable } from "./validators";
+import type { TypesOf } from "./system";
+import type { caller, connected, connection, credentialRequest, ensuredOf, exportedConnection, grant, importedConnection, issued, job, listedOf, missing, offer, personNeeded, refused, resourceTypeRef, unavailable } from "./validators";
 
 /**
  * A provider: one kind of outside system (a git host), with its resource types (an organization, a repository). A
@@ -14,6 +15,10 @@ export type Shape = VObject<any, any, any, any>;
 export interface ResourceTypeDefinition<Spec extends Shape = Shape, Resource extends Shape = Shape, Changes extends Shape = Shape, Parent extends Shape = Shape, Permission extends string = string, Operations extends Readonly<Record<string, OperationDefinition<Permission>>> = Readonly<Record<string, OperationDefinition<Permission>>>> {
   /** The component's module for the type, plural: "repositories". A module is a file, so it is a JavaScript identifier. */
   readonly module: string;
+  /** What a person sees the type called, plural, on a connector's page: "Repositories". */
+  readonly label: string;
+  /** One line under the label saying what the type is: "Git repositories in the account's organizations". */
+  readonly description: string;
   readonly spec: Spec;
   readonly resource: Resource;
   readonly changes: Changes;
@@ -85,6 +90,8 @@ type Action<Name extends string | undefined, TArgs extends Args, Returns> = Func
 type Mutation<Name extends string | undefined, TArgs extends Args, Returns> = FunctionReference<"mutation", "internal", TArgs, Returns, Name>;
 type Query<Name extends string | undefined, TArgs extends Args, Returns> = FunctionReference<"query", "internal", TArgs, Returns, Name>;
 type Connection = Infer<typeof connection>;
+/** One resource type of one provider, as a sign-in requests it and a connection enables it. */
+export type ResourceTypeRef = Infer<typeof resourceTypeRef>;
 type Caller = Infer<typeof caller>;
 
 type WireArgs<T> = { -readonly [Field in keyof T]: T[Field] };
@@ -106,24 +113,41 @@ export type ResourceTypeApi<Type extends ResourceTypeDefinition<any, any, any, a
  * way of the server), and leaves it only for the outside system the connector acts on.
  */
 export type ConnectionApi<Name extends string | undefined> = {
-  connect: Action<Name, { organization: string; reach: Array<string>; blob: string }, Infer<typeof connected> | Infer<typeof refused>>;
+  /** Exchanges a sign-in that asked the system for `requested`, and refuses one whose credential doesn't cover it. */
+  connect: Action<Name, { organization: string; reach: Array<string>; blob: string; requested: Array<ResourceTypeRef> }, Infer<typeof connected> | Infer<typeof refused>>;
+  /** What the system is asked for to cover `requested`, and what the credential it issues can do, before any sign-in. */
+  request: Query<Name, { requested: Array<ResourceTypeRef>; replacing?: { connection: Connection; organization: string } }, Infer<typeof credentialRequest> | Infer<typeof refused>>;
+  /** Every resource type a sign-in may request, with the words a connector's page shows for it. */
+  offers: Query<Name, {}, Array<Infer<typeof offer>>>;
   status: Query<Name, { connection: Connection; organization: string }, { status: "connected"; account: { id: string; name: string }; expiresAt: number | null } | Infer<typeof missing>>;
   disconnect: Action<Name, { connection: Connection; organization: string; forgetUnreadable?: boolean }, { status: "disconnected"; notEnded?: string } | Infer<typeof refused> | Infer<typeof missing>>;
   ofOrganization: Query<Name, { organization: string }, { status: "connected"; connection: Connection } | Infer<typeof missing> | Infer<typeof refused>>;
-  forOrganization: Query<Name, { organization: string }, Array<{ connection: Connection; account: { id: string; name: string }; expiresAt: number | null }>>;
+  /** `resources`: the resource types the connection's sign-in requested, which are the only ones its functions serve. */
+  forOrganization: Query<Name, { organization: string }, Array<{ connection: Connection; account: { id: string; name: string }; expiresAt: number | null; resources: Array<ResourceTypeRef> }>>;
   types: Query<Name, {}, Array<{ provider: string; type: string; permissions: Array<string> }>>;
+  /** A connection as it is sealed, for `importSealed` into another connector component of the same server. */
+  exportSealed: Query<Name, { connection: Connection; organization: string }, Infer<typeof exportedConnection> | null>;
+  /** Stores a connection another connector component sealed, re-sealed for this one; the credential stays in component code. */
+  importSealed: Action<Name, Infer<typeof importedConnection>, Infer<typeof connected> | Infer<typeof refused>>;
   /** Replaces every grant of one holder. */
   allow: Mutation<Name, { connection: Connection; organization: string; holder: string; grants: Array<Infer<typeof grant>> }, null>;
   /** Makes a credential for one job and one grant, or refuses; the token itself never leaves. */
   issue: Action<Name, { connection: Connection; caller: Caller; grant: Infer<typeof grant>; job: Infer<typeof job> }, Infer<typeof issued> | Infer<typeof unavailable> | Infer<typeof refused>>;
 };
 
-/** A provider's contract: what the build checks a connector's generated `ComponentApi` against. */
-export type ProviderComponentApi<Provider extends ProviderDefinition, Name extends string | undefined = string | undefined> = {
-  connection: ConnectionApi<Name>;
-} & {
-  [Type in keyof Provider["resourceTypes"] as Provider["resourceTypes"][Type]["module"]]: ResourceTypeApi<Provider["resourceTypes"][Type], Name>;
+type AnyResourceType = ProviderDefinition["resourceTypes"][string];
+type ResourceModules<Types, Name extends string | undefined> = {
+  [Type in keyof Types as Types[Type] extends AnyResourceType ? Types[Type]["module"] : never]:
+    Types[Type] extends AnyResourceType ? ResourceTypeApi<Types[Type], Name> : never;
 };
+
+/** A provider's contract: what the build checks a connector's generated `ComponentApi` against. */
+export type ProviderComponentApi<Provider extends ProviderDefinition, Name extends string | undefined = string | undefined> =
+  { connection: ConnectionApi<Name> } & ResourceModules<Provider["resourceTypes"], Name>;
+
+/** The generated component API must implement the contract of each provider the connector declares. */
+export type ConnectorComponentApi<Providers extends ReadonlyArray<ProviderDefinition>, Name extends string | undefined = string | undefined> =
+  { connection: ConnectionApi<Name> } & ResourceModules<TypesOf<Providers>, Name>;
 
 /** The resource type of that name, or null. */
 export const resourceTypeNamed = (provider: ProviderDefinition, name: string): ResourceTypeDefinition<any, any, any, any, any, any> | null => provider.resourceTypes[name] ?? null;

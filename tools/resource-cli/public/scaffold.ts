@@ -38,6 +38,7 @@ function packageJson(abstract: ResourceAbstract, input: ScaffoldInput): string {
       dev: `${cliName} dev`,
     },
     peerDependencies: { convex: CONVEX_VERSION_RANGE },
+    ...(abstract.runtimeDependency === true ? { dependencies: { effect: "^4.0.0" } } : {}),
     devDependencies: {
       convex: CONVEX_VERSION_RANGE,
       typescript: TYPESCRIPT_VERSION_RANGE,

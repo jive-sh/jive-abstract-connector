@@ -1,7 +1,7 @@
 import type { FunctionReference } from "convex/server";
 import type { v } from "convex/values";
 import type { sampleHost } from "../../testing/sample/system";
-import type { ResourceTypeApi } from "./provider";
+import type { ConnectorComponentApi, ResourceTypeApi } from "./provider";
 
 type Repository = typeof sampleHost.resourceTypes.repository;
 type Archive = Repository["operations"]["archiveLink"];
@@ -17,3 +17,11 @@ type Expected = FunctionReference<"action", "internal", {
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 type Check<T extends true> = T;
 export type ArchiveLinkMatchesCodegen = Check<Equal<ResourceTypeApi<WithArchive, "resource">["archiveLink"], Expected>>;
+
+type TwoProviders = readonly [
+  { kind: "git-host"; resourceTypes: Pick<typeof sampleHost.resourceTypes, "repository"> },
+  { kind: "task-board"; resourceTypes: Pick<typeof sampleHost.resourceTypes, "issueTracker"> },
+];
+type Component = ConnectorComponentApi<TwoProviders, "resource">;
+export type ConnectorChecksEveryProvider = Check<Equal<keyof Component, "connection" | "repositories" | "issueTrackers">>;
+export type ConnectorChecksProviderFunctions = Check<Equal<Component["repositories"], ResourceTypeApi<Repository, "resource">>>;

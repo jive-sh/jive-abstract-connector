@@ -1,8 +1,11 @@
 import type { GenericActionCtx } from "convex/server";
 import type { Infer } from "convex/values";
 import type { Effect } from "effect";
-import type { OperationArgs, OperationDefinition, ProviderDefinition, ResourceTypeDefinition } from "./provider";
-import type { caller, grant, job, missing, passkeyApproval, personNeeded, refused } from "./validators";
+import type { OperationArgs, OperationDefinition, ProviderDefinition, ResourceTypeDefinition, ResourceTypeRef } from "./provider";
+import type { caller, grant, job, missing, passkeyApproval, personNeeded, refused, systemRequest } from "./validators";
+
+/** What a sign-in asks the outside system for, in its own terms. */
+export type SystemRequest = Infer<typeof systemRequest>;
 
 /** The outside system failed or refused. `message` says what, and never carries a credential. */
 export interface SystemFailure {
@@ -93,7 +96,26 @@ export interface ConnectorSystem<Providers extends ReadonlyArray<ProviderDefinit
    * component seals, and whose account it is. A one-time code is exchanged here, so a token first exists inside the
    * component.
    */
-  exchange(input: { readonly blob: string }): Effect.Effect<{ readonly credential: SystemCredential; readonly account: { readonly id: string; readonly name: string } }, SystemFailure>;
+  exchange(input: { readonly blob: string; readonly requested: ReadonlyArray<ResourceTypeRef> }): Effect.Effect<{
+    readonly credential: SystemCredential;
+    readonly account: { readonly id: string; readonly name: string };
+    /**
+     * The resource types the issued credential covers, read from what the system says it granted (GitHub's `scope`
+     * answer), never copied from `requested`: a person can approve less than was asked. The component refuses a sign-in
+     * that covers less than `requested`.
+     */
+    readonly covers: ReadonlyArray<ResourceTypeRef>;
+  }, SystemFailure>;
+  /**
+   * What the system must be asked for so its credential covers `requested`, and a plain-language `warning` of what that
+   * credential can do. Pure: it runs before any sign-in starts, for the connector's page and for the sign-in itself.
+   */
+  credentialFor(input: { readonly requested: ReadonlyArray<ResourceTypeRef> }): { readonly request: SystemRequest; readonly warning: string };
+  /**
+   * The resource types a connection stored before requested resources (by a 0.9.0 connector) covers: every type the
+   * system's old fixed sign-in asked for. Such a connection serves exactly these.
+   */
+  readonly legacyResources: ReadonlyArray<ResourceTypeRef>;
   /** Ends the credential at the system, so a disconnected one is useless; never any other of the person's. */
   end(input: { readonly token: Token }): Effect.Effect<void, SystemFailure>;
   /** Renews a refreshable credential. Never called for one that isn't. The answer is stored before anyone uses it. */

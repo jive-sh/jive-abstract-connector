@@ -9,11 +9,15 @@ export function contractCheckSource(input: {
   readonly contract: ResourceContract;
   readonly abstractPackageName: string;
   readonly componentApiImport: string;
+  readonly connectorImport?: string | undefined;
 }): string {
   const { componentApiType } = input.contract;
+  const providerArgument = input.connectorImport === undefined ? "" : "typeof connector.providers, ";
+  const contractType = `${componentApiType}<${providerArgument}"resource">`;
   return [
     `import type { ComponentApi } from ${JSON.stringify(input.componentApiImport)};`,
     `import type { ${componentApiType} } from ${JSON.stringify(input.abstractPackageName)};`,
+    ...(input.connectorImport === undefined ? [] : [`import type { connector } from ${JSON.stringify(input.connectorImport)};`]),
     ``,
     `type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;`,
     ``,
@@ -29,9 +33,9 @@ export function contractCheckSource(input: {
     `    : \`the module \${Module} is missing\``,
     `}[keyof Contract & string];`,
     ``,
-    `type Result = [Problems<ComponentApi<"resource">, ${componentApiType}<"resource">>] extends [never]`,
+    `type Result = [Problems<ComponentApi<"resource">, ${contractType}>] extends [never]`,
     `  ? true`,
-    `  : Problems<ComponentApi<"resource">, ${componentApiType}<"resource">>;`,
+    `  : Problems<ComponentApi<"resource">, ${contractType}>;`,
     ``,
     `export const satisfiesContract: Result = true;`,
     ``,
