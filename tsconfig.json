@@ -1,1 +1,7 @@
-{ "extends": "jive-abstract-library/tsconfig.json" }
+{
+  "extends": "jive-abstract-library/tsconfig.json",
+  "compilerOptions": {
+    "paths": { "jive-abstract-connector": ["./src/index.ts"] }
+  },
+  "exclude": ["dist", "node_modules", "src/entrypoints", "src/internal/cli", "src/template/example"]
+}

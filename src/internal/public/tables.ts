@@ -1,5 +1,6 @@
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
+import { resourceTypeRef } from "./validators";
 
 /**
  * A component's own tables for connections and grants, which a connector's schema spreads in. The installing app can't
@@ -27,6 +28,11 @@ export const connectionTables = {
     refreshable: v.boolean(),
     refreshLockedUntil: v.number(),
     connectedAt: v.number(),
+    /**
+     * The resource types the sign-in requested, and so the only ones the connection's functions serve. A connection
+     * stored before 0.10.0 has none, and is read as having its system's `legacyResources`.
+     */
+    resources: v.optional(v.array(resourceTypeRef)),
   }).index("by_organization_and_system", ["organization", "system"])
     .index("by_owner_system_and_account", ["organization", "system", "account.id"]),
 

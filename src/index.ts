@@ -20,17 +20,19 @@ export {
   defineResourceType,
   resourceTypeNamed,
   type ConnectionApi,
+  type ConnectorComponentApi,
   type OperationArgs,
   type OperationDefinition,
   type ProviderComponentApi,
   type ProviderDefinition,
   type ResourceTypeApi,
   type ResourceTypeDefinition,
+  type ResourceTypeRef,
 } from "./internal/public/provider";
 export { isSafeId, segmentedId, type IdFormat, type ParsedId } from "./internal/public/ids";
 export { caller, connected, connection, ensuredOf, grant, issued, job, listedOf, missing, passkeyApproval, personNeeded, refused, unavailable } from "./internal/public/validators";
 export { defineConnector } from "./internal/public/connector";
 export { connectionTables } from "./internal/public/tables";
-export type { ConnectorSystem, SystemCall, SystemCredential, SystemCtx, SystemEnsured, SystemFailure, SystemResource, TypesOf } from "./internal/public/system";
+export type { ConnectorSystem, SystemCall, SystemCredential, SystemCtx, SystemEnsured, SystemFailure, SystemRequest, SystemResource, TypesOf } from "./internal/public/system";
 export { open, seal, type SealedCredential, type SealingFailure } from "./internal/public/sealing";
 export { defineDeviceSignIn, deviceSignInTable, type DeviceCodeGrant, type DeviceSignInAttempt, type DeviceSignInOptions } from "./internal/public/device-sign-in";

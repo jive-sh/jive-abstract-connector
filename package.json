@@ -3,7 +3,7 @@
   "license": "MIT",
   "name": "jive-abstract-connector",
   "description": "The Jive abstract every connector extends: what a connection is (connect code, credential, refresh, issuing a job's credential), how a provider declares its resource types and their CRUD interfaces, and the Convex component shape a connector implements.",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "type": "module",
   "peerDependencies": {
     "convex": "^1.48.0",
@@ -15,17 +15,18 @@
     "convex": "^1.48.0",
     "convex-test": "0.0.75",
     "effect": "^4.0.0",
+    "jive-abstract-abstraction": "0.4.0",
     "typescript": "^5.9.3",
     "jive-abstract-connector-published": "npm:jive-abstract-connector@0.5.0"
   },
   "scripts": {
     "jive:cicd:get-config": "jive-library cicd get-config",
-    "jive:cicd:build": "jive-library cicd build",
+    "jive:cicd:build": "jive-abstraction cicd build",
     "jive:cicd:audit": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.tools.json && bun test src tools test",
     "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-library cicd upload-artifacts",
     "jive:cicd:deploy": "jive-library cicd deploy",
-    "dev": "jive-library dev"
+    "dev": "jive-abstraction dev"
   },
   "jive": {
     "cicd": {
@@ -44,6 +45,12 @@
       "requiredSecrets": [
         "NPM_TOKEN"
       ]
+    },
+    "abstract": {
+      "replacements": {
+        "jive-connector-example": "packageName",
+        "exampleConnector": "componentName"
+      }
     },
     "library": {
       "daemons": [],

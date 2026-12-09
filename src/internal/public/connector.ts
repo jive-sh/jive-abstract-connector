@@ -1,13 +1,13 @@
 import { actionGeneric, defineSchema, internalMutationGeneric, internalQueryGeneric, makeFunctionReference, mutationGeneric, queryGeneric, type ActionBuilder, type DataModelFromSchemaDefinition, type GenericActionCtx, type GenericMutationCtx, type GenericQueryCtx, type MutationBuilder, type QueryBuilder, type RegisteredAction } from "convex/server";
 import { v, type GenericValidator, type Infer } from "convex/values";
 import type { Effect } from "effect";
-import { answered, inDeclaredWords, inItsWords, isRefused, refusedBecause, runSystem, type Refused } from "./answers";
+import { answered, conforms, inDeclaredWords, inItsWords, isRefused, refusedBecause, runSystem, type Refused } from "./answers";
 import { isSafeId, type IdFormat, type ParsedId } from "./ids";
-import type { OperationDefinition, ProviderDefinition, ResourceTypeDefinition } from "./provider";
+import type { OperationDefinition, ProviderDefinition, ResourceTypeDefinition, ResourceTypeRef } from "./provider";
 import { open, seal, type SealingFailure } from "./sealing";
 import { connectionTables } from "./tables";
 import type { ConnectorSystem, SystemCall, SystemCredential, SystemFailure, TypesOf } from "./system";
-import { caller, connected, connection, disconnected, ensuredOf, grant, issued, job, listedOf, missing, personNeeded, refused, unavailable } from "./validators";
+import { caller, connected, connection, credentialRequest, disconnected, ensuredOf, exportedConnection, grant, importedConnection, issued, job, listedOf, missing, offer, personNeeded, refused, resourceTypeRef, unavailable } from "./validators";
 
 /**
  * A connector's Convex functions. The component keeps every connection sealed under `CONNECTION_KEY` and every grant.
@@ -20,7 +20,7 @@ import { caller, connected, connection, disconnected, ensuredOf, grant, issued, 
  * // src/component/schema.ts
  * export default defineSchema({ ...connectionTables });
  * // src/component/connection.ts
- * export const { connect, store, status, ofOrganization, forOrganization, types, disconnect, forget, allow, issue, authorized, sealedOf, beginRefresh, reseal, releaseRefresh } = connector.connection;
+ * export const { connect, request, offers, store, status, ofOrganization, forOrganization, types, disconnect, forget, allow, issue, authorized, sealedOf, exportSealed, importSealed, beginRefresh, reseal, releaseRefresh } = connector.connection;
  * // src/component/repositories.ts
  * export const { create, get, list, update, remove, archiveLink } = connector.resourceType("repository");
  * ```
@@ -75,6 +75,7 @@ const REACH_EVERYTHING = "*";
 const EVERY_INSTANCE = "*";
 
 const NO_CONNECTION = "the connection doesn't exist";
+const NOTHING_REQUESTED = "a sign-in requests at least one resource type";
 const ACCOUNT_ADMISSION_CLOSED = "additional accounts are unavailable until activated for this organization";
 
 const SEALING_REASONS: Readonly<Record<SealingFailure, string>> = {
@@ -170,6 +171,44 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
       }
     }
   }
+  /** Each resource type a sign-in may request, in the providers' order: the single list every other list here follows. */
+  const offers: ReadonlyArray<Infer<typeof offer>> = providers.flatMap((provider) => Object.entries(provider.resourceTypes).map(([resourceType, type]) => ({
+    provider: provider.kind, resourceType, label: type.label, description: type.description, permissions: [...type.permissions],
+  })));
+  const offerOf = (asked: ResourceTypeRef): Infer<typeof offer> | undefined =>
+    offers.find((one) => one.provider === asked.provider && one.resourceType === asked.resourceType);
+  /** The provider each resource type belongs to; names are unique across providers. */
+  const providerOf = new Map(offers.map((one) => [one.resourceType, one.provider]));
+
+  /** The requested types, in offers order: refused when empty, when one isn't offered, or when one is asked twice. */
+  const requestedOf = (requested: ReadonlyArray<ResourceTypeRef>): Array<ResourceTypeRef> | Refused => {
+    if (requested.length === 0) return refusedBecause(NOTHING_REQUESTED);
+    const unknown = requested.find((asked) => offerOf(asked) === undefined);
+    if (unknown !== undefined) return refusedBecause(`${system.system} offers no resource type "${unknown.resourceType}" of "${unknown.provider}"`);
+    const chosen = offers.filter((one) => requested.some((asked) => asked.provider === one.provider && asked.resourceType === one.resourceType));
+    if (chosen.length !== requested.length) return refusedBecause("a resource type is requested more than once");
+    return chosen.map(({ provider, resourceType }) => ({ provider, resourceType }));
+  };
+
+  const legacyResources = requestedOf(system.legacyResources);
+  if (isRefused(legacyResources)) throw new Error(`the system's legacyResources aren't resource types its connector offers: ${legacyResources.reason}`);
+
+  /** The resource types a stored connection serves. */
+  const enabledOf = (found: { readonly resources?: ReadonlyArray<ResourceTypeRef> }): ReadonlyArray<ResourceTypeRef> => found.resources ?? legacyResources;
+
+  /** What the system is asked for to cover `requested`, checked: the system's code is a connector's, so its answer is checked before use. */
+  const request = (requested: ReadonlyArray<ResourceTypeRef>): Infer<typeof credentialRequest> | Refused => {
+    const chosen = requestedOf(requested);
+    if (isRefused(chosen)) return chosen;
+    try {
+      const { request: asked, warning } = system.credentialFor({ requested: chosen });
+      const answer = { status: "ready" as const, request: asked, warning };
+      return conforms(credentialRequest, answer) ? answer : refusedBecause(`${system.system} gave no request for those resource types`);
+    } catch {
+      return refusedBecause(`${system.system} gave no request for those resource types`);
+    }
+  };
+
   /** A type whose two formats are one has one kind of id, so a grant on it covers creating it. */
   const createdNames = (type: AnyType): "resource" | "createdIn" => type.createdIn.id === type.id ? "resource" : "createdIn";
 
@@ -356,11 +395,13 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     for (const grant of grants) if (organization === undefined || grant.organization === organization) await ctx.db.delete(grant._id);
   }
 
-  async function connect(ctx: ActionCtx, args: { organization: string; reach: string[]; blob: string; uses?: ConnectionUse[] }) {
+  async function connect(ctx: ActionCtx, args: { organization: string; reach: string[]; blob: string; requested: ReadonlyArray<ResourceTypeRef>; uses?: ConnectionUse[] }) {
+    const requested = requestedOf(args.requested);
+    if (isRefused(requested)) return requested;
     // The key is tried first: a credential issued and then not sealed would stay valid with nothing holding it.
     const tried = await sealedFor(args.organization, "");
     if (typeof tried === "string") return refusedBecause(SEALING_REASONS[tried]);
-    const ran = await runSystem("connecting", inDeclaredWords("connecting", system.refusals), () => system.exchange({ blob: args.blob }));
+    const ran = await runSystem("connecting", inDeclaredWords("connecting", system.refusals), () => system.exchange({ blob: args.blob, requested }));
     if (!ran.ok) return ran.refusal;
     const exchanged = ran.value;
     if (typeof exchanged !== "object" || exchanged === null) return refusedBecause("connecting gave no credential");
@@ -376,30 +417,67 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     };
     const account = answered("connecting", connected.fields.account, [args.blob, ...issuedNow.secrets], exchanged.account);
     if (isRefused(account)) return await abandon(account.reason);
-    const sealed = await sealedFor(args.organization, issuedNow.blob);
+    const covers = answered("connecting", v.array(resourceTypeRef), [args.blob, ...issuedNow.secrets], exchanged.covers);
+    if (isRefused(covers)) return await abandon(covers.reason);
+    const uncovered = requested.filter((asked) => !covers.some((one) => one.provider === asked.provider && one.resourceType === asked.resourceType));
+    if (uncovered.length > 0) {
+      return await abandon(`the credential ${system.system} issued doesn't cover ${uncovered.map((asked) => offerOf(asked)!.label).join(", ")}`);
+    }
+    return await keep(ctx, {
+      organization: args.organization, reach: args.reach, uses: args.uses, account, resources: requested, opened: issuedNow,
+      expiresAt: exchanged.credential.expiresAt, refreshable: exchanged.credential.refreshable, abandon,
+    });
+  }
+
+  /**
+   * Seals and stores an opened credential, then ends the one it replaced. `abandon` is what a failure does with the
+   * credential: a sign-in ends the one the system just issued, and an import leaves it to the connector it came from.
+   */
+  async function keep(ctx: ActionCtx, args: {
+    readonly organization: string; readonly reach: ReadonlyArray<string>; readonly uses: ReadonlyArray<ConnectionUse> | undefined;
+    readonly account: { readonly id: string; readonly name: string }; readonly resources: ReadonlyArray<ResourceTypeRef>; readonly opened: Opened;
+    readonly expiresAt: number | null; readonly refreshable: boolean; readonly abandon: (reason: string) => Promise<Refused>;
+  }) {
+    const { abandon, opened } = args;
+    const sealed = await sealedFor(args.organization, opened.blob);
     if (typeof sealed === "string") return await abandon(SEALING_REASONS[sealed]);
     const stored = await ctx.runMutation(ownFunction<"mutation">("store"), {
-      organization: args.organization, system: system.system, account, reach: args.reach,
-      ...(args.uses === undefined ? {} : { uses: args.uses }),
-      sealed: sealed.sealed, keyVersion: sealed.keyVersion, expiresAt: exchanged.credential.expiresAt, refreshable: exchanged.credential.refreshable,
+      organization: args.organization, system: system.system, account: args.account, reach: [...args.reach], resources: [...args.resources],
+      ...(args.uses === undefined ? {} : { uses: [...args.uses] }),
+      sealed: sealed.sealed, keyVersion: sealed.keyVersion, expiresAt: args.expiresAt, refreshable: args.refreshable,
     }).catch(() => null);
     if (stored === null) return await abandon("the connection couldn't be stored");
     if (isRefused(stored)) return await abandon(stored.reason);
-    const answer = { status: "connected" as const, connection: stored.connection, account };
+    const answer = { status: "connected" as const, connection: stored.connection, account: args.account };
     if (stored.replaced === null) return answer;
     const previous = await openedOf(stored.replaced);
     if (isRefused(previous)) return { ...answer, previousNotEnded: previous.reason };
     // The same token stored again is the one now in use.
-    if (JSON.stringify(previous.token) === JSON.stringify(issuedNow.token)) return answer;
+    if (JSON.stringify(previous.token) === JSON.stringify(opened.token)) return answer;
     const ended = await end(previous);
     return ended !== null ? { ...answer, previousNotEnded: ended.reason } : answer;
   }
+
+  /** Reads a list of organizations a shared sign-in serves, or refuses it. */
+  const usesOf = (asked: ReadonlyArray<ConnectionUse>): Array<ConnectionUse> | Refused => {
+    const uses: ConnectionUse[] = [];
+    const seen = new Set<string>();
+    for (const use of asked) {
+      const reach = parsedReach(use.reach);
+      if (!use.organization || seen.has(use.organization) || reach === null || reach.includes(REACH_EVERYTHING)) {
+        return refusedBecause("the sign-in needs distinct organizations with a named reach");
+      }
+      seen.add(use.organization);
+      uses.push({ organization: use.organization, reach });
+    }
+    return uses.length === 0 ? refusedBecause("the sign-in needs an owner and at least one organization") : uses;
+  };
 
   /** The `connection.ts` module every connector has. */
   const connectionFunctions = {
     /** Exchanges and seals the sign-in for one organization. */
     connect: action({
-      args: { organization: v.string(), reach: v.array(v.string()), blob: v.string() },
+      args: { organization: v.string(), reach: v.array(v.string()), blob: v.string(), requested: v.array(resourceTypeRef) },
       returns: v.union(connected, refused),
       handler: async (ctx, args) => {
         const reach = parsedReach(args.reach);
@@ -409,28 +487,52 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     }),
     /** One sign-in for an account, serving only the organizations and reach the installing app authorizes. */
     connectShared: action({
-      args: { owner: v.string(), uses: v.array(connectionUse), blob: v.string() },
+      args: { owner: v.string(), uses: v.array(connectionUse), blob: v.string(), requested: v.array(resourceTypeRef) },
       returns: v.union(connected, refused),
       handler: async (ctx, args) => {
-        const uses: ConnectionUse[] = [];
-        const seen = new Set<string>();
-        for (const use of args.uses) {
-          const reach = parsedReach(use.reach);
-          if (!use.organization || seen.has(use.organization) || reach === null || reach.includes(REACH_EVERYTHING)) {
-            return refusedBecause("the sign-in needs distinct organizations with a named reach");
-          }
-          seen.add(use.organization);
-          uses.push({ organization: use.organization, reach });
-        }
-        if (!args.owner || uses.length === 0) return refusedBecause("the sign-in needs an owner and at least one organization");
-        return await connect(ctx, { organization: `account:${args.owner}`, reach: [], blob: args.blob, uses });
+        const uses = usesOf(args.uses);
+        if (isRefused(uses)) return uses;
+        if (!args.owner) return refusedBecause("the sign-in needs an owner and at least one organization");
+        return await connect(ctx, { organization: `account:${args.owner}`, reach: [], blob: args.blob, requested: args.requested, uses });
       },
+    }),
+    /**
+     * What a new sign-in for `requested` asks the system for, and its warning. With `replacing`, the connection a new
+     * sign-in of the same account replaces, the warning also names each resource type that connection enables and
+     * `requested` leaves out, which stops working once the new credential is stored.
+     */
+    request: query({
+      args: { requested: v.array(resourceTypeRef), replacing: v.optional(v.object({ connection, organization: v.string() })) },
+      returns: v.union(credentialRequest, refused),
+      handler: async (ctx, { requested, replacing }) => {
+        const asked = request(requested);
+        if (isRefused(asked) || replacing === undefined) return asked;
+        const id = ctx.db.normalizeId("connections", replacing.connection);
+        const found = id === null ? null : await ctx.db.get(id);
+        if (found === null || await reachOf(ctx, found, replacing.organization) === null) return refusedBecause(NO_CONNECTION);
+
+        const enabled = enabledOf(found);
+        const dropped = offers
+          .filter(({ provider, resourceType }) =>
+            enabled.some((one) => one.provider === provider && one.resourceType === resourceType) &&
+            !requested.some((one) => one.provider === provider && one.resourceType === resourceType))
+          .map(({ label }) => label);
+        if (dropped.length === 0) return asked;
+
+        const labels = new Intl.ListFormat("en", { type: "conjunction" }).format(dropped);
+        return { ...asked, warning: `${asked.warning} If you replace this sign-in, you’ll lose access to ${labels}.` };
+      },
+    }),
+    offers: query({
+      args: {},
+      returns: v.array(offer),
+      handler: async () => offers.map((one) => ({ ...one, permissions: [...one.permissions] })),
     }),
     store: internalMutation({
       args: {
         organization: v.string(), system: v.string(), account: v.object({ id: v.string(), name: v.string() }), reach: v.array(v.string()),
         sealed: v.string(), keyVersion: v.number(), expiresAt: v.union(v.number(), v.null()), refreshable: v.boolean(),
-        uses: v.optional(v.array(connectionUse)),
+        uses: v.optional(v.array(connectionUse)), resources: v.array(resourceTypeRef),
       },
       returns: v.union(v.object({ connection, replaced: v.union(sealedConnection, v.null()) }), refused),
       handler: async (ctx, args) => {
@@ -512,14 +614,16 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     /** Accounts the organization may use, without opening the credential or collecting grants. */
     forOrganization: query({
       args: { organization: v.string() },
-      returns: v.array(v.object({ connection, account: v.object({ id: v.string(), name: v.string() }), expiresAt: v.union(v.number(), v.null()) })),
-      handler: async (ctx, { organization }) => (await connectionsOf(ctx, organization)).map(({ _id, account, expiresAt }) => ({ connection: _id, account, expiresAt })),
+      returns: v.array(v.object({ connection, account: v.object({ id: v.string(), name: v.string() }), expiresAt: v.union(v.number(), v.null()), resources: v.array(resourceTypeRef) })),
+      handler: async (ctx, { organization }) => (await connectionsOf(ctx, organization)).map((found) => ({
+        connection: found._id, account: found.account, expiresAt: found.expiresAt, resources: [...enabledOf(found)],
+      })),
     }),
     /** The resource types the connector has, with their provider: what a binding may name. */
     types: query({
       args: {},
       returns: v.array(v.object({ provider: v.string(), type: v.string(), permissions: v.array(v.string()) })),
-      handler: async () => providers.flatMap((provider) => Object.entries(provider.resourceTypes).map(([type, definition]) => ({ provider: provider.kind, type, permissions: [...definition.permissions] }))),
+      handler: async () => offers.map(({ provider, resourceType, permissions }) => ({ provider, type: resourceType, permissions: [...permissions] })),
     }),
     /** Ends the credential at the system, then forgets it and every grant on it. Failing to end it keeps the connection, to be tried again. */
     disconnect: action({
@@ -635,6 +739,10 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         const held = await ctx.db.query("grants").withIndex("by_connection_and_holder", (q) => q.eq("connection", id).eq("holder", holder)).collect();
         const granted = held.filter((one) => one.organization === (found.shared === true ? organization : undefined) && one.resourceType === asked.resourceType && one.permission === asked.permission && (one.names === "every" || (one.names === names && one.instance === asked.instance)));
         if (granted.length === 0) return refusedBecause(`${holder} has no grant of "${asked.permission}" on the ${asked.resourceType} "${asked.instance}"`);
+        const provider = providerOf.get(asked.resourceType);
+        if (!enabledOf(found).some((one) => one.provider === provider && one.resourceType === asked.resourceType)) {
+          return refusedBecause(`${offerOf({ provider: provider ?? "", resourceType: asked.resourceType })?.label ?? asked.resourceType} isn't enabled on this connection`);
+        }
         // A grant that pins the system's own id holds for that resource only; one that doesn't holds for whatever has the name.
         const unpinned = granted.some((one) => one.immutableId === undefined);
         return { status: "allowed" as const, connection: sealedFields(found), reach: permittedReach, immutableIds: unpinned ? null : granted.flatMap((one) => one.immutableId ?? []) };
@@ -647,6 +755,55 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         const id = ctx.db.normalizeId("connections", args.connection);
         const found = id === null ? null : await ctx.db.get(id);
         return found === null || await reachOf(ctx, found, args.organization) === null ? null : sealedFields(found);
+      },
+    }),
+    /**
+     * A connection as it is sealed, for the installing app to import into another connector component of the same
+     * server (`importSealed`). The value stays sealed under CONNECTION_KEY and bound to this system: no plaintext leaves.
+     */
+    exportSealed: query({
+      args: { connection, organization: v.string() },
+      returns: v.union(exportedConnection, v.null()),
+      handler: async (ctx, args) => {
+        const id = ctx.db.normalizeId("connections", args.connection);
+        const found = id === null ? null : await ctx.db.get(id);
+        if (id === null || found === null || await reachOf(ctx, found, args.organization) === null) return null;
+        const uses = found.shared === true
+          ? (await ctx.db.query("connectionUses").withIndex("by_connection", (q) => q.eq("connection", id)).collect()).map(({ organization, reach }) => ({ organization, reach }))
+          : undefined;
+        return {
+          organization: found.organization, system: found.system, sealed: found.sealed, keyVersion: found.keyVersion,
+          expiresAt: found.expiresAt, refreshable: found.refreshable, account: found.account, reach: found.reach,
+          ...(uses === undefined ? {} : { uses }), resources: [...enabledOf(found)],
+        };
+      },
+    }),
+    /**
+     * Stores a connection `fromSystem`'s component sealed under the same CONNECTION_KEY, re-sealed bound to this system,
+     * serving `resources`. The credential is opened only here. A failure leaves it valid, since the other component
+     * still holds it; storing it over this account's earlier connection ends that one, as a sign-in does.
+     */
+    importSealed: action({
+      args: importedConnection.fields,
+      returns: v.union(connected, refused),
+      handler: async (ctx, args) => {
+        const resources = requestedOf(args.resources);
+        if (isRefused(resources)) return resources;
+        const uses = args.uses === undefined ? undefined : usesOf(args.uses);
+        if (uses !== undefined && isRefused(uses)) return uses;
+        const reach = uses === undefined ? parsedReach(args.reach) : [];
+        if (reach === null) return refusedBecause("the connection's reach is empty or isn't a list of names");
+        const opened = await open(process.env["CONNECTION_KEY"], { sealed: args.sealed, keyVersion: args.keyVersion }, JSON.stringify([args.organization, args.fromSystem]));
+        if (typeof opened === "string") return refusedBecause(SEALING_REASONS[opened]);
+        const credential = openedBlob(opened.plaintext);
+        if (isRefused(credential)) return credential;
+        const account = answered("importing", connected.fields.account, credential.secrets, args.account);
+        if (isRefused(account)) return account;
+        if (args.expiresAt !== null && !Number.isFinite(args.expiresAt)) return refusedBecause("the credential's expiry isn't a time");
+        return await keep(ctx, {
+          organization: args.organization, reach, uses, account, resources, opened: credential,
+          expiresAt: args.expiresAt, refreshable: args.refreshable, abandon: async (reason) => refusedBecause(reason),
+        });
       },
     }),
     /** Whose turn it is to refresh: one caller's until its lock ends, and only if the credential is still the one it read. */
@@ -793,5 +950,13 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     };
   }
 
-  return { connection: connectionFunctions, resourceType };
+  return {
+    /** The providers the connector implements: what the build checks the component's functions against. */
+    providers,
+    offers,
+    /** What the system is asked for to cover `requested`, as `connection.request` answers it; for a connector's own sign-in code. */
+    request,
+    connection: connectionFunctions,
+    resourceType,
+  };
 }

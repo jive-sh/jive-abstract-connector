@@ -28,7 +28,7 @@ export class ScaffoldImpl extends implementing(resourceModules.Scaffold)
     if (install) {
       yield* this.dependencies.Process.run({
         command: "bun",
-        args: ["add", "--dev", abstract.abstractPackageName],
+        args: ["add", ...(abstract.runtimeDependency === true ? [] : ["--dev"]), abstract.abstractPackageName],
         cwd: directory,
         env: {},
         purpose: `install ${abstract.abstractPackageName} and the new package's other dependencies`,

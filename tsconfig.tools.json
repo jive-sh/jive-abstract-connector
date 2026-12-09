@@ -1,1 +1,1 @@
-{ "extends": "./tsconfig.json", "include": ["tools/**/*.ts"] }
+{ "extends": "./tsconfig.json", "include": ["src/entrypoints/**/*.ts", "tools/**/*.ts"], "exclude": ["dist", "node_modules"] }
