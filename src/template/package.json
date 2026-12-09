@@ -22,7 +22,7 @@
     "jive-abstract-connector": "0.10.0"
   },
   "devDependencies": {
-    "convex": "^1.48.0",
+    "convex": "1.51.0",
     "typescript": "^5.9.3"
   },
   "jive": {
