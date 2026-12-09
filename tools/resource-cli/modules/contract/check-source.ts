@@ -35,7 +35,7 @@ export function contractCheckSource(input: {
     ``,
     `type Result = [Problems<ComponentApi<"resource">, ${contractType}>] extends [never]`,
     `  ? true`,
-    `  : Problems<ComponentApi<"resource">, ${componentApiType}<"resource">>;`,
+    `  : Problems<ComponentApi<"resource">, ${contractType}>;`,
     ``,
     `export const satisfiesContract: Result = true;`,
     ``,

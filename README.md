@@ -29,7 +29,14 @@ connection is available and the caller must choose a connection ID.
 // src/component/connector.ts
 export const connector = defineConnector({ providers: [gitHost, staticSiteHost], system });
 // src/component/connection.ts
-export const { connect, request, offers, store, status, ofOrganization, forOrganization, types, disconnect, forget, allow, issue, authorized, sealedOf, exportSealed, importSealed, beginRefresh, reseal, releaseRefresh } = connector.connection;
+export const { offers, status, forOrganization, types, forget, allow, issue, sealedOf, exportSealed, beginRefresh, reseal, releaseRefresh } = connector.connection;
+export const connect: typeof connector.connection.connect = connector.connection.connect;
+export const request: typeof connector.connection.request = connector.connection.request;
+export const importSealed: typeof connector.connection.importSealed = connector.connection.importSealed;
+export const store: typeof connector.connection.store = connector.connection.store;
+export const ofOrganization: typeof connector.connection.ofOrganization = connector.connection.ofOrganization;
+export const disconnect: typeof connector.connection.disconnect = connector.connection.disconnect;
+export const authorized: typeof connector.connection.authorized = connector.connection.authorized;
 // src/component/repositories.ts
 export const { create, get, list, update, remove, archiveLink } = connector.resourceType("repository");
 // src/component/schema.ts

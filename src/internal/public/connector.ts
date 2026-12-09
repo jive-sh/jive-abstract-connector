@@ -11,16 +11,17 @@ import { caller, connected, connection, credentialRequest, disconnected, ensured
 
 /**
  * A connector's Convex functions. The component keeps every connection sealed under `CONNECTION_KEY` and every grant.
- * Each function checks the caller's organization, the connection's reach and the caller's grant, and only then opens the
- * credential and runs the system's code, so no connector can skip a check. Ids are parsed or refused, and the system
- * gets the parsed ones (ids.ts). Nothing here returns, logs or throws a credential (answers.ts).
+ * The gate checks the caller's organization, the connection's reach, the caller's grant and the enabled resource type
+ * before opening the credential and running the system's code. Ids are parsed or refused, and the system gets the
+ * parsed ones (ids.ts). Nothing here returns, logs or throws a credential (answers.ts).
  *
  * The connector's files, each function exported under its own name because the functions call one another by it:
  * ```ts
  * // src/component/schema.ts
  * export default defineSchema({ ...connectionTables });
  * // src/component/connection.ts
- * export const { connect, request, offers, store, status, ofOrganization, forOrganization, types, disconnect, forget, allow, issue, authorized, sealedOf, exportSealed, importSealed, beginRefresh, reseal, releaseRefresh } = connector.connection;
+ * export const request: typeof connector.connection.request = connector.connection.request;
+ * export const offers = connector.connection.offers;
  * // src/component/repositories.ts
  * export const { create, get, list, update, remove, archiveLink } = connector.resourceType("repository");
  * ```
