@@ -36,6 +36,7 @@ test("the schema refuses a manifest without convex as a peer dependency, or with
   expect(() => Schema.decodeUnknownSync(PackageJsonSchema)({ ...packageJson, peerDependencies: {} }))
     .toThrow(`"convex" must be in peerDependencies`);
   expect(() => Schema.decodeUnknownSync(PackageJsonSchema)({ ...packageJson, exports: { ".": "./x.js" } })).toThrow();
+  expect(() => Schema.decodeUnknownSync(PackageJsonSchema)({ ...packageJson, sideEffects: true })).toThrow();
 });
 
 describe("providerAbstract", () => {

@@ -9,9 +9,9 @@ import { GENERATED_PACKAGE_JSON_FIELDS, makeJivePackageJsonSchema } from "jive-a
 
 /**
  * Fields the build writes into the published manifest from the files it finds (`exports` lists the component's
- * entry points), so a source package.json must not set them.
+ * entry points, and `sideEffects` is always false), so a source package.json must not set them.
  */
-export const GENERATED_FIELDS = [...GENERATED_PACKAGE_JSON_FIELDS, "main", "module", "types"] as const;
+export const GENERATED_FIELDS = [...GENERATED_PACKAGE_JSON_FIELDS, "main", "module", "types", "sideEffects"] as const;
 
 const generatedFields = Object.fromEntries(
   GENERATED_FIELDS.map((field) => [field, Schema.optionalKey(Schema.Never)]),

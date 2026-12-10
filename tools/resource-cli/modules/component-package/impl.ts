@@ -84,6 +84,10 @@ export class ComponentPackageImpl extends implementing(resourceModules.Component
       license: packageJson.license,
       ...optional("description", packageJson.description),
       type: "module",
+      // An organization's `installed.ts` imports only a connector's identity from its main entry, and its
+      // `convex.config.ts` imports `installed.ts`; Convex evaluates that config within one second. Without this, a
+      // bundler keeps every module the entry re-exports, the component code behind them included.
+      sideEffects: false,
       files: ["dist", "src", ...rootFiles],
       ...(hasClient ? { main: "./dist/client/index.js", types: "./dist/client/index.d.ts" } : {}),
       exports: {

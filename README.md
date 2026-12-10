@@ -118,6 +118,9 @@ connect code approves nothing for them.
   that records every call that reached it. Every check in the gate has a test that fails without it.
 - Run `jive create connector` to start from the sample connector. Connector packages call `jive-connector cicd <hook>`
   from their six Jive CI/CD scripts, and use `jive-connector codegen` and `jive-connector dev` locally.
+- The build publishes every connector with `"sideEffects": false`, so an app that imports only a connector's identity
+  from its main entry bundles that identity and none of the component code behind the entry's other exports. A
+  connector's modules must have no import-time side effects: a module imported only for its side effects is dropped.
 - The build checks the generated `ComponentApi` against all providers declared by the `connector` export of
   `src/component/connector.ts`. Existing packages that call a per-kind CLI such as `jive-connector-git-host` get that
   command from the existing version of their provider package.
