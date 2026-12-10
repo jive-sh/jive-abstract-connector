@@ -20,6 +20,9 @@ The app then calls its functions through `components.exampleConnector`. `example
 
 - `src/component/` is the component. After changing its functions, run `bun run codegen`, which regenerates
   `src/component/_generated` against a local Convex backend (no Convex account needed). Commit the result.
+- `src/client/index.ts` is the package's main entry. It exports the connector's identity, `exampleConnectorIdentity`.
+  The build records that export's name, the component's name and its environment variables in the published
+  package.json's `jive.connector`, which an organization reads to install the connector.
 - `bun run jive:cicd:build` emits the package into `dist/package`; `bun run jive:cicd:audit` checks the
   committed generated code is current and pushes `example/convex`, with the built package installed, to a local backend.
 - A push to `main` publishes the version in package.json to npm, so bump it with every change meant for `main`.

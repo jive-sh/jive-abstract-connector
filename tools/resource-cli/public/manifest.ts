@@ -1,10 +1,12 @@
 import { Option, Schema } from "effect";
 import { GENERATED_PACKAGE_JSON_FIELDS, makeJivePackageJsonSchema } from "jive-abstract-library";
+import { CONNECTOR_MANIFEST_KEY } from "./connector-manifest";
 
 /**
  * The shape a resource package's package.json must have: the fields every Jive package has, with no block of
  * this abstract's own under `jive`. A resource's configuration lives where Convex reads it: its name and
- * environment variables in `src/component/convex.config.ts`, the values in the installing app's `app.use`.
+ * environment variables in `src/component/convex.config.ts`, the values in the installing app's `app.use`. The build
+ * writes `jive.connector` into the published manifest from those files, so a source package.json must not set it.
  */
 
 /**
@@ -25,7 +27,10 @@ function hasConvex(dependencies: Option.Option<Readonly<Record<string, string>>>
  * A resource's package.json. `convex` must be a peer dependency, because the installing app's copy is the one
  * that runs the component, and a dev dependency, because building and auditing the package run it.
  */
-export const PackageJsonSchema = Schema.Struct({ ...makeJivePackageJsonSchema({}).fields, ...generatedFields }).check(
+export const PackageJsonSchema = Schema.Struct({
+  ...makeJivePackageJsonSchema({ [CONNECTOR_MANIFEST_KEY]: Schema.optionalKey(Schema.Never) }).fields,
+  ...generatedFields,
+}).check(
   Schema.makeFilter((packageJson) => {
     const problems = [
       ...(hasConvex(packageJson.peerDependencies) ? [] : [`"convex" must be in peerDependencies: the installing app's copy runs the component`]),

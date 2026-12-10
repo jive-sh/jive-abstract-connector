@@ -1,5 +1,6 @@
 import { interfaces } from "effective-modules";
 import type { IComponentPackage } from "./component-package/interface";
+import type { IConnectorManifest } from "./connector-manifest/interface";
 import type { IContract } from "./contract/interface";
 import type { IConvexCli } from "./convex-cli/interface";
 import type { IExampleApp } from "./example-app/interface";
@@ -15,6 +16,7 @@ export enum ResourceModules {
   TypeScript = "TypeScript",
   ConvexCli = "ConvexCli",
   ComponentPackage = "ComponentPackage",
+  ConnectorManifest = "ConnectorManifest",
   Contract = "Contract",
   ExampleApp = "ExampleApp",
   Release = "Release",
@@ -27,6 +29,7 @@ export const resourceModules = interfaces<ResourceModules, {
   TypeScript: ITypeScript;
   ConvexCli: IConvexCli;
   ComponentPackage: IComponentPackage;
+  ConnectorManifest: IConnectorManifest;
   Contract: IContract;
   ExampleApp: IExampleApp;
   Release: IRelease;

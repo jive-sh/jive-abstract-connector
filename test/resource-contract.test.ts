@@ -60,5 +60,6 @@ describe("the contract check", () => {
     ]) {
       expect(check(`{ registry: { exists: ${ref} } }`).output).toContain(`"registry.exists does not have the contract's kind, arguments or return type"`);
     }
-  });
+    // Three TypeScript runs, as tools/provider-abstract.test.ts allows for its own.
+  }, 30_000);
 });

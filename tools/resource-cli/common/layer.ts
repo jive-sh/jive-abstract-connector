@@ -1,6 +1,7 @@
 import { Layer, pipe } from "effect";
 import { BunChildProcessSpawner, BunFileSystem, BunPath } from "@effect/platform-bun";
 import { ComponentPackageImpl } from "../modules/component-package/impl";
+import { ConnectorManifestImpl } from "../modules/connector-manifest/impl";
 import { ContractImpl } from "../modules/contract/impl";
 import { ConvexCliImpl } from "../modules/convex-cli/impl";
 import { ExampleAppImpl } from "../modules/example-app/impl";
@@ -17,6 +18,7 @@ export const layerLive = pipe(
   Layer.provideMerge(ExampleAppImpl.Layer),
   Layer.provideMerge(ContractImpl.Layer),
   Layer.provideMerge(ComponentPackageImpl.Layer),
+  Layer.provideMerge(ConnectorManifestImpl.Layer),
   Layer.provideMerge(ConvexCliImpl.Layer),
   Layer.provideMerge(TypeScriptImpl.Layer),
   Layer.provideMerge(ProcessImpl.Layer),

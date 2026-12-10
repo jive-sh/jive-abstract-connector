@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Option, pipe } from "effect";
+import { Effect, FileSystem, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { relative, resolve } from "node:path";
 import { LOCAL_ENVIRONMENT, releaseVersion } from "jive-abstract-library";
@@ -14,6 +14,7 @@ import {
 import type { PackageJson } from "../../public/manifest";
 import { resourceModules } from "../index";
 import type { IComponentPackage } from "./interface";
+import { publishedManifestOf } from "./published-manifest";
 
 /** Files copied into the published package when the source package has them. */
 const ROOT_FILES = ["README.md", "LICENSE"] as const;
@@ -42,12 +43,12 @@ function emitTsconfig(): string {
   }, null, 2)}\n`;
 }
 
-function entry(path: string) {
-  return { types: `./dist/${path}.d.ts`, default: `./dist/${path}.js` };
-}
+/** Where the build emits the main entry and the component's config, which it loads to read `jive.connector`. */
+const BUILT_ENTRY = `${PACKAGE_OUTDIR}/dist/client/index.js`;
+const BUILT_COMPONENT_CONFIG = `${PACKAGE_OUTDIR}/dist/component/convex.config.js`;
 
 export class ComponentPackageImpl extends implementing(resourceModules.ComponentPackage)
-  .uses(FileSystem.FileSystem, resourceModules.TypeScript, resourceModules.ConvexCli)
+  .uses(FileSystem.FileSystem, resourceModules.TypeScript, resourceModules.ConvexCli, resourceModules.ConnectorManifest)
   implements IComponentPackage {
   *build(packageJson: PackageJson): EffectGen<void, string> {
     const fs = this.getDependency(FileSystem.FileSystem);
@@ -57,7 +58,9 @@ export class ComponentPackageImpl extends implementing(resourceModules.Component
     if (!(yield* this.exists(`${COMPONENT_GENERATED_DIR}/component.ts`))) {
       return yield* Effect.fail(`${COMPONENT_GENERATED_DIR} is missing: run the package's "codegen" script and commit what it writes`);
     }
-    const hasClient = yield* this.exists(CLIENT_ENTRYPOINT);
+    if (!(yield* this.exists(CLIENT_ENTRYPOINT))) {
+      return yield* Effect.fail(`${CLIENT_ENTRYPOINT} is missing: a connector's main entry exports its identity, which its published manifest names`);
+    }
     const hasConnect = yield* this.exists(CONNECT_ENTRYPOINT);
 
     yield* this.fsOp(fs.remove(PACKAGE_OUTDIR, { recursive: true, force: true }));
@@ -76,37 +79,10 @@ export class ComponentPackageImpl extends implementing(resourceModules.Component
     }
 
     const version = releaseVersion(packageJson.version, LOCAL_ENVIRONMENT, "");
-    const optional = <A>(field: string, value: Option.Option<A>) =>
-      Option.match(value, { onNone: () => ({}), onSome: (present) => ({ [field]: present }) });
-    const manifest = {
-      name: packageJson.name,
-      version,
-      license: packageJson.license,
-      ...optional("description", packageJson.description),
-      type: "module",
-      // An organization's `installed.ts` imports only a connector's identity from its main entry, and its
-      // `convex.config.ts` imports `installed.ts`; Convex evaluates that config within one second. Without this, a
-      // bundler keeps every module the entry re-exports, the component code behind them included.
-      sideEffects: false,
-      files: ["dist", "src", ...rootFiles],
-      ...(hasClient ? { main: "./dist/client/index.js", types: "./dist/client/index.d.ts" } : {}),
-      exports: {
-        "./package.json": "./package.json",
-        ...(hasClient ? { ".": entry("client/index") } : {}),
-        ...(hasConnect ? { "./connect": entry("connect/index") } : {}),
-        "./convex.config.js": entry("component/convex.config"),
-        "./convex.config": entry("component/convex.config"),
-        // Types only: an app references a component's functions through `components.<name>`, never by importing them.
-        "./_generated/component.js": { types: "./dist/component/_generated/component.d.ts" },
-        "./_generated/component": { types: "./dist/component/_generated/component.d.ts" },
-      },
-      ...optional("dependencies", packageJson.dependencies),
-      ...optional("peerDependencies", packageJson.peerDependencies),
-      ...optional("peerDependenciesMeta", packageJson.peerDependenciesMeta),
-      ...optional("publishConfig", packageJson.publishConfig),
-    };
+    const connector = yield* this.dependencies.ConnectorManifest.read({ entry: BUILT_ENTRY, componentConfig: BUILT_COMPONENT_CONFIG });
+    const manifest = publishedManifestOf({ packageJson, version, rootFiles, hasConnect, connector });
     yield* this.fsOp(fs.writeFileString(`${PACKAGE_OUTDIR}/package.json`, `${JSON.stringify(manifest, null, 2)}\n`));
-    yield* Effect.log(`Built ${packageJson.name}@${version}${hasClient ? " with its client" : ""}`);
+    yield* Effect.log(`Built ${packageJson.name}@${version}: identity ${connector.identity}, component ${connector.component}`);
   }
 
   *checkGeneratedCodeCurrent(): EffectGen<void, string> {

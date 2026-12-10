@@ -121,6 +121,18 @@ connect code approves nothing for them.
 - The build publishes every connector with `"sideEffects": false`, so an app that imports only a connector's identity
   from its main entry bundles that identity and none of the component code behind the entry's other exports. A
   connector's modules must have no import-time side effects: a module imported only for its side effects is dropped.
+- From 0.10.2 the build writes what an organization needs to install the connector into the published manifest, under
+  `jive.connector`:
+  - `identity`: the one export of the main entry, `src/client/index.ts`, that is a `ConnectorIdentity`, such as
+    `githubIdentity`;
+  - `component`: the name the component's `defineComponent` gives it, such as `github`, which an organization mounts
+    it under;
+  - `environment`: every variable the component declares, in order.
+
+  The build reads them by loading the built main entry and component config in Bun. It fails unless the main entry
+  exports exactly one `ConnectorIdentity`, so every connector needs `src/client/index.ts`. A source package.json may
+  not set `jive.connector`. An organization's Add connector reads this block from npm, so a connector published by an
+  earlier build can be added only after it is rebuilt.
 - The build checks the generated `ComponentApi` against all providers declared by the `connector` export of
   `src/component/connector.ts`. Existing packages that call a per-kind CLI such as `jive-connector-git-host` get that
   command from the existing version of their provider package.
