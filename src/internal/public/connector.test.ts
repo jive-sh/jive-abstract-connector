@@ -621,6 +621,26 @@ describe("the follow-up security review", () => {
     expect(calls.at(-1)?.input).toEqual({ id: "acme/site", immutableIds: null });
   });
 
+  test("rechecks both exact pins for this account and holder in one read", async () => {
+    const id = await connect();
+    const read = { ...reads("acme/site")[0]!, immutableId: "42" };
+    const write = { ...read, permission: "administer" };
+    const check = (accountId = "account-of-lasting") => t.query(query("connection:authorized"), {
+      connection: id, caller: READER, names: "resource", reach: "acme", grant: reads("acme/site")[0]!,
+      pins: { immutableId: "42", permission: "administer", accountId },
+    });
+    for (const grants of [[read], [read, { ...write, immutableId: "43" }], [read, { ...write, instance: "acme/other" }],
+      [read, { ...write, immutableId: undefined }], [...reads("acme/site"), write]]) {
+      await allow(id, READER.holder, grants);
+      expect((await check()).status).toBe("refused");
+    }
+    await allow(id, READER.holder, [read, write]);
+    expect((await check("other-account")).status).toBe("refused");
+    expect((await check()).status).toBe("allowed");
+    await allow(id, READER.holder, [read]);
+    expect((await check()).status).toBe("refused");
+  });
+
   test("a secondary pinned id cannot pass by name alone", async () => {
     const id = await connect();
     await allow(id, READER.holder, [...reads("acme/site"), { ...reads("acme/other")[0]!, immutableId: "43" }]);

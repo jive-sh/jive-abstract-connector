@@ -42,6 +42,8 @@ export interface SystemCall<Token> {
    * id is none of these, before it changes anything.
    */
   readonly immutableIds: ReadonlyArray<string> | null;
+  /** Proposal. Recheck two exact grants on this call's own resource without disclosing a credential. */
+  readonly currentPins?: (input: { permission: string; immutableId: string; accountId: string }) => Promise<boolean>;
 }
 
 type Refused = Infer<typeof refused>;

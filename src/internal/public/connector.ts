@@ -88,7 +88,7 @@ const SEALING_REASONS: Readonly<Record<SealingFailure, string>> = {
 
 /** The names every type's functions and calls already use, which an operation may not redefine. */
 const TYPE_FUNCTIONS = ["create", "get", "list", "update", "remove"];
-const CALL_ARGUMENTS = ["id", "parts", "connection", "caller", "token", "ctx", "immutableIds", "spec", "changes", "parent"];
+const CALL_ARGUMENTS = ["id", "parts", "connection", "caller", "token", "ctx", "immutableIds", "currentPins", "spec", "changes", "parent"];
 
 /** A function reference to a function of the connector's own `connection.ts`, by name. */
 const ownFunction = <Type extends "query" | "mutation" | "action">(name: string) => makeFunctionReference<Type>(`connection:${name}`);
@@ -295,7 +295,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
   async function allowedOpened(
     ctx: ActionCtx,
     asked: { readonly connection: Connection; readonly caller: Caller; readonly all: ReadonlyArray<Asked> },
-  ): Promise<{ readonly opened: Opened; readonly reach: ReadonlyArray<string>; readonly immutableIds: ReadonlyArray<string> | null } | Infer<typeof getRefusal>> {
+  ): Promise<{ readonly opened: Opened; readonly connection: Sealed; readonly reach: ReadonlyArray<string>; readonly immutableIds: ReadonlyArray<string> | null } | Infer<typeof getRefusal>> {
     let refreshedOnce = false;
     for (let waits = 0; ; waits += 1) {
       let allowed: Extract<Infer<typeof authorizedResult>, { status: "allowed" }> | null = null;
@@ -314,7 +314,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
       const { expiresAt, refreshable, sealed } = allowed.connection;
       if (refreshedOnce || !refreshable || expiresAt === null || expiresAt - Date.now() >= REFRESH_BEFORE_MS) {
         const opened = await openedOf(allowed.connection);
-        return isRefused(opened) ? opened : { opened, reach: allowed.reach, immutableIds: allowed.immutableIds };
+        return isRefused(opened) ? opened : { opened, connection: allowed.connection, reach: allowed.reach, immutableIds: allowed.immutableIds };
       }
       const claim = await ctx.runMutation(ownFunction<"mutation">("beginRefresh"), { connection: asked.connection, sealed, now: Date.now() });
       if (claim === "mine") {
@@ -340,7 +340,21 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     // Only get declares a coded refusal. Keep the other actions' strict return validators and wire shape.
     if (isRefused(allowed)) return asked.reportAccessDenied ? allowed : refusedBecause(allowed.reason);
     const { token, secrets } = allowed.opened;
-    const ran = await runSystem(doing, inItsWords(doing, secrets), () => run({ token, ctx, caller: asked.caller, immutableIds: allowed.immutableIds }));
+    const currentPins: NonNullable<SystemCall<Token>["currentPins"]> = async (pins) => {
+      const [one] = asked.all;
+      if (!one || one.names !== "resource" || !pins.immutableId || !pins.accountId ||
+          !allowed.immutableIds?.includes(pins.immutableId)) return false;
+      const live: Infer<typeof authorizedResult> = await ctx.runQuery(ownFunction<"query">("authorized"), {
+        connection: asked.connection, caller: asked.caller, names: one.names, reach: one.reach, pins,
+        grant: { resourceType: one.resourceType, instance: one.instance, permission: one.permission },
+      });
+      return live.status === "allowed" && live.connection.sealed === allowed.connection.sealed &&
+        live.connection.keyVersion === allowed.connection.keyVersion &&
+        (live.connection.expiresAt === null || live.connection.expiresAt > Date.now());
+    };
+    const ran = await runSystem(doing, inItsWords(doing, secrets), () => run({
+      token, ctx, caller: asked.caller, immutableIds: allowed.immutableIds, currentPins,
+    }));
     if (!ran.ok) return ran.refusal;
     try {
       // A refusal the system answers with is built anew, so nothing else it put there goes with it.
@@ -729,9 +743,12 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     }),
     /** What the functions here call on one another. Internal: no installing app can reach them, or the sealed value. */
     authorized: internalQuery({
-      args: { connection, caller, grant, names: v.union(v.literal("resource"), v.literal("createdIn"), v.literal("every")), reach: v.string() },
+      args: {
+        connection, caller, grant, names: v.union(v.literal("resource"), v.literal("createdIn"), v.literal("every")), reach: v.string(),
+        pins: v.optional(v.object({ permission: v.string(), immutableId: v.string(), accountId: v.string() })),
+      },
       returns: authorizedResult,
-      handler: async (ctx, { connection: connectionId, caller: { holder, organization }, grant: asked, names, reach }) => {
+      handler: async (ctx, { connection: connectionId, caller: { holder, organization }, grant: asked, names, reach, pins }) => {
         const id = ctx.db.normalizeId("connections", connectionId);
         const found = id === null ? null : await ctx.db.get(id);
         // The same words for another organization's connection as for none, so it says nothing about theirs.
@@ -740,7 +757,16 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         if (permittedReach === null) return refusedBecause(NO_CONNECTION);
         if (!reachIncludes(permittedReach, reach)) return accessDenied(`the connection doesn't reach "${reach}"`);
         const held = await ctx.db.query("grants").withIndex("by_connection_and_holder", (q) => q.eq("connection", id).eq("holder", holder)).collect();
-        const granted = held.filter((one) => one.organization === (found.shared === true ? organization : undefined) && one.resourceType === asked.resourceType && one.permission === asked.permission && (one.names === "every" || (one.names === names && one.instance === asked.instance)));
+        const matching = (permission: string) => held.filter((one) => one.organization === (found.shared === true ? organization : undefined) &&
+          one.resourceType === asked.resourceType && one.permission === permission &&
+          (one.names === "every" || (one.names === names && one.instance === asked.instance)));
+        const granted = matching(asked.permission);
+        if (pins) {
+          const exact = (grants: typeof granted) => grants.length === 1 && grants[0]?.names === "resource" &&
+            grants[0].immutableId === pins.immutableId;
+          if (names !== "resource" || !pins.immutableId || found.account.id !== pins.accountId ||
+              !exact(granted) || !exact(matching(pins.permission))) return accessDenied("The pinned grants are unavailable.");
+        }
         if (granted.length === 0) return accessDenied(`${holder} has no grant of "${asked.permission}" on the ${asked.resourceType} "${asked.instance}"`);
         const provider = providerOf.get(asked.resourceType);
         if (!enabledOf(found).some((one) => one.provider === provider && one.resourceType === asked.resourceType)) {

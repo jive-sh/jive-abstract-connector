@@ -79,7 +79,11 @@ export class ComponentPackageImpl extends implementing(resourceModules.Component
     }
 
     const version = releaseVersion(packageJson.version, LOCAL_ENVIRONMENT, "");
-    const connector = yield* this.dependencies.ConnectorManifest.read({ entry: BUILT_ENTRY, componentConfig: BUILT_COMPONENT_CONFIG });
+    const connectorModule = `${PACKAGE_OUTDIR}/dist/component/connector.js`;
+    const connector = yield* this.dependencies.ConnectorManifest.read({
+      entry: BUILT_ENTRY, componentConfig: BUILT_COMPONENT_CONFIG,
+      ...((yield* this.exists(connectorModule)) ? { connectorModule } : {}),
+    });
     const manifest = publishedManifestOf({ packageJson, version, rootFiles, hasConnect, connector });
     yield* this.fsOp(fs.writeFileString(`${PACKAGE_OUTDIR}/package.json`, `${JSON.stringify(manifest, null, 2)}\n`));
     yield* Effect.log(`Built ${packageJson.name}@${version}: identity ${connector.identity}, component ${connector.component}`);
