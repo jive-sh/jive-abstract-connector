@@ -7,7 +7,7 @@ import type { OperationDefinition, ProviderDefinition, ResourceTypeDefinition, R
 import { open, seal, type SealingFailure } from "./sealing";
 import { connectionTables } from "./tables";
 import type { ConnectorSystem, SystemCall, SystemCredential, SystemFailure, TypesOf } from "./system";
-import { caller, connected, connection, credentialRequest, disconnected, ensuredOf, exportedConnection, grant, importedConnection, issued, job, listedOf, missing, offer, personNeeded, refused, resourceTypeRef, unavailable } from "./validators";
+import { caller, connected, connection, credentialRequest, disconnected, ensuredOf, exportedConnection, getRefusal, grant, importedConnection, issued, job, listedOf, missing, offer, personNeeded, refused, resourceTypeRef, unavailable } from "./validators";
 
 /**
  * A connector's Convex functions. The component keeps every connection sealed under `CONNECTION_KEY` and every grant.
@@ -67,8 +67,9 @@ type Sealed = Infer<typeof sealedConnection>;
 
 const authorizedResult = v.union(
   v.object({ status: v.literal("allowed"), connection: sealedConnection, reach: v.array(v.string()), immutableIds: v.union(v.array(v.string()), v.null()) }),
-  refused,
+  getRefusal,
 );
+const accessDenied = (reason: string): Infer<typeof getRefusal> => ({ status: "refused", reason, code: "accessDenied" });
 
 /** A part of a connection's reach: an organization's name, or "*" for all of it. */
 const REACH_EVERYTHING = "*";
@@ -294,7 +295,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
   async function allowedOpened(
     ctx: ActionCtx,
     asked: { readonly connection: Connection; readonly caller: Caller; readonly all: ReadonlyArray<Asked> },
-  ): Promise<{ readonly opened: Opened; readonly reach: ReadonlyArray<string>; readonly immutableIds: ReadonlyArray<string> | null } | Refused> {
+  ): Promise<{ readonly opened: Opened; readonly reach: ReadonlyArray<string>; readonly immutableIds: ReadonlyArray<string> | null } | Infer<typeof getRefusal>> {
     let refreshedOnce = false;
     for (let waits = 0; ; waits += 1) {
       let allowed: Extract<Infer<typeof authorizedResult>, { status: "allowed" }> | null = null;
@@ -330,13 +331,14 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
   /** Checks every grant and reach of `asked`, then gives the opened token to `run`; what it refuses never reached the system. */
   async function withToken<A>(
     ctx: ActionCtx,
-    asked: { readonly connection: Connection; readonly caller: Caller; readonly all: ReadonlyArray<Asked> },
+    asked: { readonly connection: Connection; readonly caller: Caller; readonly all: ReadonlyArray<Asked>; readonly reportAccessDenied?: boolean },
     doing: string,
     run: (call: SystemCall<Token>) => Effect.Effect<A, SystemFailure>,
     finish: (answer: A, reach: ReadonlyArray<string>) => { readonly answer: unknown; readonly validator: GenericValidator },
   ): Promise<any> {
     const allowed = await allowedOpened(ctx, asked);
-    if (isRefused(allowed)) return allowed;
+    // Only get declares a coded refusal. Keep the other actions' strict return validators and wire shape.
+    if (isRefused(allowed)) return asked.reportAccessDenied ? allowed : refusedBecause(allowed.reason);
     const { token, secrets } = allowed.opened;
     const ran = await runSystem(doing, inItsWords(doing, secrets), () => run({ token, ctx, caller: asked.caller, immutableIds: allowed.immutableIds }));
     if (!ran.ok) return ran.refusal;
@@ -736,10 +738,10 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         if (id === null || found === null) return refusedBecause(NO_CONNECTION);
         const permittedReach = await reachOf(ctx, found, organization);
         if (permittedReach === null) return refusedBecause(NO_CONNECTION);
-        if (!reachIncludes(permittedReach, reach)) return refusedBecause(`the connection doesn't reach "${reach}"`);
+        if (!reachIncludes(permittedReach, reach)) return accessDenied(`the connection doesn't reach "${reach}"`);
         const held = await ctx.db.query("grants").withIndex("by_connection_and_holder", (q) => q.eq("connection", id).eq("holder", holder)).collect();
         const granted = held.filter((one) => one.organization === (found.shared === true ? organization : undefined) && one.resourceType === asked.resourceType && one.permission === asked.permission && (one.names === "every" || (one.names === names && one.instance === asked.instance)));
-        if (granted.length === 0) return refusedBecause(`${holder} has no grant of "${asked.permission}" on the ${asked.resourceType} "${asked.instance}"`);
+        if (granted.length === 0) return accessDenied(`${holder} has no grant of "${asked.permission}" on the ${asked.resourceType} "${asked.instance}"`);
         const provider = providerOf.get(asked.resourceType);
         if (!enabledOf(found).some((one) => one.provider === provider && one.resourceType === asked.resourceType)) {
           return refusedBecause(`${offerOf({ provider: provider ?? "", resourceType: asked.resourceType })?.label ?? asked.resourceType} isn't enabled on this connection`);
@@ -855,7 +857,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     const onResource = (resourceType: string, permission: string, parsed: ParsedId): Asked => ({ resourceType, permission, instance: parsed.id, names: "resource", reach: parsed.reach });
     /** The system's function of that name on one id, behind every check of `all`. */
     const call = (ctx: ActionCtx, args: { readonly connection: Connection; readonly caller: Caller }, functionName: string, all: ReadonlyArray<Asked>, own: object, validator: GenericValidator) =>
-      withToken(ctx, { connection: args.connection, caller: args.caller, all }, `${functionName} on the ${name}`,
+      withToken(ctx, { connection: args.connection, caller: args.caller, all, reportAccessDenied: functionName === "get" }, `${functionName} on the ${name}`,
         (systemCall) => implementation[functionName]!({ ...own, ...systemCall }),
         (answer) => ({ answer, validator }));
 
@@ -903,7 +905,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
       }),
       get: action({
         args: { ...common, id: v.string() },
-        returns: v.union(foundResult, missing, refused),
+        returns: v.union(foundResult, missing, getRefusal),
         handler: (ctx, args: any) => onId(ctx, args, "get", type.requires.get, {}, v.union(foundResult, missing)),
       }),
       list: action({

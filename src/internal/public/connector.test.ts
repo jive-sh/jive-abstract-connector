@@ -6,6 +6,7 @@ import { v } from "convex/values";
 import { answered, conforms } from "./answers";
 import { segmentedId } from "./ids";
 import { defineConnector } from "./connector";
+import { getRefusal, refused } from "./validators";
 import { ISSUE_TRACKERS, REPOSITORIES, calls, exchanges, overrides, sampleBlob, sampleHost, sampleSystem, sampleSecondToken, sampleToken } from "../../testing/sample/system";
 
 /** What a sign-in in these tests requests unless a test says otherwise. */
@@ -69,15 +70,15 @@ test("one sign-in serves two organizations, with grants and disconnect local to 
   }
   const other = { ...READER, organization: "other-org" };
   await allow(id, READER.holder, reads("*"));
-  expect(await get(id, "other/site", other)).toMatchObject({ status: "refused" });
+  expect(await get(id, "other/site", other)).toMatchObject({ status: "refused", code: "accessDenied" });
   await allow(id, other.holder, reads("*"), other.organization);
   expect(await get(id, "acme/site")).toMatchObject({ status: "found" });
   expect(await get(id, "other/site", other)).toMatchObject({ status: "found" });
-  expect(await get(id, "acme/site", other)).toMatchObject({ status: "refused" });
-  expect(await get(id, "other/site")).toMatchObject({ status: "refused" });
+  expect(await get(id, "acme/site", other)).toMatchObject({ status: "refused", code: "accessDenied" });
+  expect(await get(id, "other/site")).toMatchObject({ status: "refused", code: "accessDenied" });
   expect(await t.action(action("connection:disconnect"), { organization: "org", connection: id })).toEqual({ status: "disconnected" });
   expect(await t.query(query("connection:ofOrganization"), { organization: "org" })).toEqual({ status: "missing" });
-  expect(await get(id, "acme/site")).toMatchObject({ status: "refused" });
+  expect(await get(id, "acme/site")).toEqual({ status: "refused", reason: "the connection doesn't exist" });
   expect(await get(id, "other/site", other)).toMatchObject({ status: "found" });
   expect(calls.map(({ name }) => name)).toEqual(["get", "get", "get"]);
 });
@@ -85,7 +86,7 @@ test("one sign-in serves two organizations, with grants and disconnect local to 
 describe("a call without a grant", () => {
   test("is refused, and never reaches the system", async () => {
     const id = await connect();
-    expect(await get(id)).toMatchObject({ status: "refused", reason: expect.stringContaining("has no grant of \"read\"") });
+    expect(await get(id)).toEqual({ status: "refused", code: "accessDenied", reason: expect.stringContaining("has no grant of \"read\"") });
     expect(calls).toEqual([]);
   });
 
@@ -133,8 +134,10 @@ describe("a call with a grant", () => {
   test("is replaced whole by allow, so a grant taken away is gone", async () => {
     const id = await connect();
     await allow(id, READER.holder, reads("acme/site"));
+    expect(await get(id)).toMatchObject({ status: "found" });
     await allow(id, READER.holder, []);
-    expect(await get(id)).toMatchObject({ status: "refused" });
+    expect(await get(id)).toEqual({ status: "refused", code: "accessDenied", reason: expect.any(String) });
+    expect(calls.map(({ name }) => name)).toEqual(["get"]);
   });
 
   test("of a resource type or permission the connector doesn't have can't be made", async () => {
@@ -148,8 +151,8 @@ describe("a connection's reach", () => {
   test("refuses what is outside it, though the grant covers it", async () => {
     const id = await connect();
     await allow(id, READER.holder, reads("*"));
-    expect(await get(id, "other/site")).toMatchObject({ status: "refused", reason: expect.stringContaining("doesn't reach") });
-    expect(await t.action(action("repositories:list"), { connection: id, caller: READER, parent: { organization: "other" } })).toMatchObject({ status: "refused" });
+    expect(await get(id, "other/site")).toEqual({ status: "refused", code: "accessDenied", reason: expect.stringContaining("doesn't reach") });
+    expect(await t.action(action("repositories:list"), { connection: id, caller: READER, parent: { organization: "other" } })).toEqual({ status: "refused", reason: expect.any(String) });
     expect(calls).toEqual([]);
   });
 
@@ -261,7 +264,7 @@ describe("issue", () => {
   test("needs the grant, and gives what the system made for that job", async () => {
     const id = await connect();
     const grant = reads("acme/site")[0]!;
-    expect(await issue(id, grant)).toMatchObject({ status: "refused" });
+    expect(await issue(id, grant)).toEqual({ status: "refused", reason: expect.any(String) });
     await allow(id, READER.holder, [grant]);
     expect(await issue(id, grant)).toEqual({ status: "issued", variables: { SAMPLE_LINK: "link-for-site" }, expiresAt: 1_000 });
   });
@@ -389,9 +392,20 @@ describe("a connection changed while a call is under way", () => {
     const other = await connect("second");
     await allow(other, READER.holder, reads("*"));
     expect(await t.action(action("connection:disconnect"), { connection: id, organization: "org" })).toEqual({ status: "disconnected" });
-    expect(await waiting).toMatchObject({ status: "refused" });
+    expect(await waiting).toEqual({ status: "refused", reason: expect.any(String) });
     expect(calls.filter(({ name }) => name === "get")).toEqual([]);
     expect(await get(other)).toMatchObject({ status: "found" });
+  });
+
+  test("a grant revoked during refresh is checked again before the read", async () => {
+    const id = await connect("expiring");
+    await allow(id, READER.holder, reads("acme/site"));
+    overrides.refresh = () => Effect.promise(async () => {
+      await allow(id, READER.holder, []);
+      return { blob: JSON.stringify({ token: sampleSecondToken }), expiresAt: null, refreshable: false };
+    });
+    expect(await get(id)).toEqual({ status: "refused", code: "accessDenied", reason: expect.any(String) });
+    expect(calls.filter(({ name }) => name === "get")).toEqual([]);
   });
 
   test("a refresh that can't be sealed is ended", async () => {
@@ -406,7 +420,33 @@ describe("a connection changed while a call is under way", () => {
 describe("what a system throws, fails with or answers", () => {
   const thrown = () => { throw new Error(`boom ${sampleToken} ${sampleBlob}`); };
   const failed = () => Effect.fail({ _tag: "SystemFailure" as const, message: `GitHub said ${sampleToken}` });
-  const silent = (answer: unknown) => { expect(answer).toMatchObject({ status: "refused" }); expect(JSON.stringify(answer)).not.toContain(sampleToken); };
+  const silent = (answer: unknown) => { expect(answer).toEqual({ status: "refused", reason: expect.any(String) }); expect(JSON.stringify(answer)).not.toContain(sampleToken); };
+
+  test("only the gate can mark a denial, even when the system copies its exact reason and code", async () => {
+    const id = await connect();
+    const denied = await get(id);
+    expect(denied).toEqual({ status: "refused", code: "accessDenied", reason: expect.any(String) });
+    await allow(id, READER.holder, reads("*"));
+    overrides.get = () => Effect.fail({ _tag: "SystemFailure" as const, code: denied.code, message: denied.reason });
+    expect(await get(id)).toEqual({ status: "refused", reason: denied.reason });
+    overrides.get = () => Effect.succeed(denied);
+    expect(await get(id)).toEqual({ status: "refused", reason: denied.reason });
+    overrides.get = () => Effect.succeed({ ...denied, extra: sampleToken });
+    expect(await get(id)).toEqual({ status: "refused", reason: denied.reason });
+    overrides.get = () => Effect.succeed({ ...denied, reason: sampleToken });
+    silent(await get(id));
+  });
+
+  test("get accepts a legacy refusal or the single denial code and rejects unrelated fields", () => {
+    const legacy = { status: "refused", reason: "failed" };
+    const denied = { ...legacy, code: "accessDenied" };
+    expect(conforms(getRefusal, legacy)).toBe(true);
+    expect(conforms(getRefusal, denied)).toBe(true);
+    expect(conforms(refused, denied)).toBe(false);
+    for (const invalid of [{ ...legacy, code: "other" }, { ...legacy, code: null }, { ...denied, reason: 1 }, { ...denied, token: sampleToken }]) {
+      expect(conforms(getRefusal, invalid)).toBe(false);
+    }
+  });
 
   test("never carries the credential out of a call", async () => {
     const id = await connect();
@@ -451,7 +491,7 @@ describe("what a system throws, fails with or answers", () => {
     await allow(id, READER.holder, reads("*"));
     overrides.refresh = () => Effect.never;
     const started = Date.now();
-    expect(await get(id)).toMatchObject({ status: "refused", reason: expect.stringContaining("too long") });
+    expect(await get(id)).toEqual({ status: "refused", reason: expect.stringContaining("too long") });
     expect(Date.now() - started).toBeLessThan(45_000);
   }, 60_000);
 

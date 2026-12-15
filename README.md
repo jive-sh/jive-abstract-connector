@@ -78,6 +78,12 @@ seals. Every function checks, before any of the system's code runs:
 4. the caller's holder has a grant of the permission the function declares, on that resource or on every one (`*`);
 5. the connection enables the function's resource type.
 
+For a resource `get`, the connector returns `{ status: "refused", reason: string, code: "accessDenied" }`
+only when the caller has no matching grant or the resource is outside the connection's reach.
+The `getRefusal` validator also accepts older replies without a code. Treat any uncoded refusal as an
+incomplete read, even if the reason sounds like a denial. When choosing among accounts, stop on an
+incomplete read so a timeout cannot cause you to select another account.
+
 A sign-in that replaces another ends the one before it (`previousNotEnded` says when that failed), and `list` drops what
 is outside the reach. Only then is the credential opened, refreshed if it is about to end, and given to the system's code as `token`. `list`
 needs the grant on `*`. `issue` refuses `*`: it makes a credential for one resource. A grant is

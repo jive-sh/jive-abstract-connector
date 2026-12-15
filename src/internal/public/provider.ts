@@ -2,7 +2,7 @@ import type { FunctionReference } from "convex/server";
 import type { GenericValidator, Infer, ObjectType, PropertyValidators, VObject } from "convex/values";
 import type { IdFormat, ParsedId } from "./ids";
 import type { TypesOf } from "./system";
-import type { caller, connected, connection, credentialRequest, ensuredOf, exportedConnection, grant, importedConnection, issued, job, listedOf, missing, offer, personNeeded, refused, resourceTypeRef, unavailable } from "./validators";
+import type { caller, connected, connection, credentialRequest, ensuredOf, exportedConnection, getRefusal, grant, importedConnection, issued, job, listedOf, missing, offer, personNeeded, refused, resourceTypeRef, unavailable } from "./validators";
 
 /**
  * A provider: one kind of outside system (a git host), with its resource types (an organization, a repository). A
@@ -99,7 +99,7 @@ type WireArgs<T> = { -readonly [Field in keyof T]: T[Field] };
 /** What every function of a resource type takes and answers. `caller` is who asks: its grant is checked first. */
 export type ResourceTypeApi<Type extends ResourceTypeDefinition<any, any, any, any, any, any>, Name extends string | undefined> = {
   create: Action<Name, { connection: Connection; caller: Caller; spec: Infer<Type["spec"]> }, Infer<ReturnType<typeof ensuredOf<Type["resource"]>>>>;
-  get: Action<Name, { connection: Connection; caller: Caller; id: string }, { status: "found"; resource: Infer<Type["resource"]> } | Infer<typeof missing> | Infer<typeof refused>>;
+  get: Action<Name, { connection: Connection; caller: Caller; id: string }, { status: "found"; resource: Infer<Type["resource"]> } | Infer<typeof missing> | Infer<typeof getRefusal>>;
   list: Action<Name, { connection: Connection; caller: Caller; parent: Infer<Type["parent"]> }, Infer<ReturnType<typeof listedOf<Type["resource"]>>> | Infer<typeof refused>>;
   update: Action<Name, { connection: Connection; caller: Caller; id: string; changes: Infer<Type["changes"]> }, Infer<ReturnType<typeof ensuredOf<Type["resource"]>>> | Infer<typeof missing>>;
   remove: Action<Name, { connection: Connection; caller: Caller; id: string }, { status: "removed" } | Infer<typeof missing> | Infer<typeof personNeeded> | Infer<typeof refused>>;

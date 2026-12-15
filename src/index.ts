@@ -30,7 +30,7 @@ export {
   type ResourceTypeRef,
 } from "./internal/public/provider";
 export { isSafeId, segmentedId, type IdFormat, type ParsedId } from "./internal/public/ids";
-export { caller, connected, connection, ensuredOf, grant, issued, job, listedOf, missing, passkeyApproval, personNeeded, refused, unavailable } from "./internal/public/validators";
+export { caller, connected, connection, ensuredOf, getRefusal, grant, issued, job, listedOf, missing, passkeyApproval, personNeeded, refused, unavailable } from "./internal/public/validators";
 export { defineConnector } from "./internal/public/connector";
 export { connectionTables } from "./internal/public/tables";
 export type { ConnectorSystem, SystemCall, SystemCredential, SystemCtx, SystemEnsured, SystemFailure, SystemRequest, SystemResource, TypesOf } from "./internal/public/system";
