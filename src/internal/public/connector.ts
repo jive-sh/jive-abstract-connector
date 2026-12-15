@@ -1,12 +1,12 @@
 import { actionGeneric, defineSchema, internalMutationGeneric, internalQueryGeneric, makeFunctionReference, mutationGeneric, queryGeneric, type ActionBuilder, type DataModelFromSchemaDefinition, type GenericActionCtx, type GenericMutationCtx, type GenericQueryCtx, type MutationBuilder, type QueryBuilder, type RegisteredAction } from "convex/server";
 import { v, type GenericValidator, type Infer } from "convex/values";
-import type { Effect } from "effect";
+import { Effect } from "effect";
 import { answered, conforms, inDeclaredWords, inItsWords, isRefused, refusedBecause, runSystem, type Refused } from "./answers";
 import { isSafeId, type IdFormat, type ParsedId } from "./ids";
 import type { OperationDefinition, ProviderDefinition, ResourceTypeDefinition, ResourceTypeRef } from "./provider";
 import { open, seal, type SealingFailure } from "./sealing";
 import { connectionTables } from "./tables";
-import type { ConnectorSystem, SystemCall, SystemCredential, SystemFailure, TypesOf } from "./system";
+import type { ConnectorSystem, SystemCall, SystemCredential, SystemCtx, SystemFailure, TypesOf } from "./system";
 import { caller, connected, connection, credentialRequest, disconnected, ensuredOf, exportedConnection, getRefusal, grant, importedConnection, issued, job, listedOf, missing, offer, personNeeded, refused, resourceTypeRef, unavailable } from "./validators";
 
 /**
@@ -846,6 +846,64 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     }),
   };
 
+  /**
+   * Proposed in-component provider hook, never a registered action. A resource grant cannot authorize an
+   * account change. For a sign-in hook the installing organization must recheck consent for this exact account.
+   */
+  async function useProviderConnection<Answer extends GenericValidator>(hook: {
+    readonly ctx: SystemCtx;
+    readonly connection: Connection;
+    readonly caller: Caller;
+    readonly resourceType: keyof TypesOf<Providers> & string;
+    readonly access:
+      | { readonly kind: "resource"; readonly id: string; readonly immutableId: string; readonly permission: string }
+      | { readonly kind: "onConnect"; readonly authorized: (accountId: string) => Promise<boolean> };
+    readonly returns: Answer;
+    readonly run: (input: {
+      readonly token: Token; readonly accountId: string; readonly current: Effect.Effect<boolean>;
+    }) => Effect.Effect<Infer<Answer>, SystemFailure>;
+  }): Promise<Infer<Answer> | Refused | { status: "authorizationRequired" }> {
+    const { ctx, connection, caller, resourceType, access } = hook;
+    const denied = { status: "authorizationRequired" as const };
+    const doing = "using the connected account";
+    const read = (): Promise<Infer<typeof exportedConnection> | null> =>
+      ctx.runQuery(ownFunction<"query">("exportSealed"), { connection, organization: caller.organization });
+    try {
+      const original = await read();
+      const type = types.get(resourceType);
+      if (original === null || original.system !== system.system || !type || !original.account.id || !caller.holder || !caller.organization) return denied;
+      const accountId = original.account.id;
+      const current = (live: Sealed) => live.sealed === original.sealed && live.organization === original.organization &&
+        live.keyVersion === original.keyVersion && (live.expiresAt === null || live.expiresAt > Date.now());
+      const authorized = async (): Promise<boolean> => {
+        if (access.kind === "resource") {
+          const parsed = safe(type.id, type.id.parse(access.id));
+          if (parsed === null || !access.immutableId || !type.permissions.includes(access.permission)) return false;
+          const allowed: Infer<typeof authorizedResult> = await ctx.runQuery(ownFunction<"query">("authorized"), {
+            connection, caller, names: "resource", reach: parsed.reach,
+            grant: { resourceType, permission: access.permission, instance: parsed.id },
+          });
+          return allowed.status === "allowed" && current(allowed.connection) &&
+            (allowed.immutableIds === null || allowed.immutableIds.includes(access.immutableId));
+        }
+        const live = await read();
+        return live !== null && live.system === system.system && current(live) && live.account.id === accountId &&
+          live.resources.some((one) => one.provider === providerOf.get(resourceType) && one.resourceType === resourceType) &&
+          await access.authorized(accountId);
+      };
+      if (!await authorized()) return denied;
+      const opened = await openedOf(original);
+      if (isRefused(opened)) return opened;
+      const ran = await runSystem(doing, () => "The connected account could not be verified.", () =>
+        hook.run({ token: opened.token, accountId, current: Effect.promise(authorized) }));
+      if (!ran.ok) return ran.refusal;
+      if (!await authorized()) return denied;
+      return answered(doing, hook.returns, opened.secrets, ran.value);
+    } catch {
+      return refusedBecause("The connected account could not be verified.");
+    }
+  }
+
   /** A resource type's module: the five functions every type has, and its own operations. */
   function resourceType<const Type extends keyof TypesOf<Providers> & string>(name: Type) {
     const type: AnyType = types.get(name)!;
@@ -960,6 +1018,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     /** What the system is asked for to cover `requested`, as `connection.request` answers it; for a connector's own sign-in code. */
     request,
     connection: connectionFunctions,
+    useProviderConnection,
     resourceType,
   };
 }
