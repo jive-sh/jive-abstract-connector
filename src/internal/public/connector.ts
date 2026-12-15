@@ -447,7 +447,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     }
     return await keep(ctx, {
       organization: args.organization, reach: args.reach, uses: args.uses, account, resources: requested, opened: issuedNow,
-      replacing: args.replacing,
+      ...(args.replacing === undefined ? {} : { replacing: args.replacing }),
       expiresAt: exchanged.credential.expiresAt, refreshable: exchanged.credential.refreshable, abandon,
     });
   }
@@ -518,7 +518,10 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         const uses = usesOf(args.uses);
         if (isRefused(uses)) return uses;
         if (!args.owner) return refusedBecause("the sign-in needs an owner and at least one organization");
-        return await connect(ctx, { organization: `account:${args.owner}`, reach: [], blob: args.blob, requested: args.requested, uses, replacing: args.replacing });
+        return await connect(ctx, {
+          organization: `account:${args.owner}`, reach: [], blob: args.blob, requested: args.requested, uses,
+          ...(args.replacing === undefined ? {} : { replacing: args.replacing }),
+        });
       },
     }),
     /**
