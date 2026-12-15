@@ -64,6 +64,8 @@ export interface OperationDefinition<Permission extends string = string> {
   readonly args: PropertyValidators;
   readonly returns: GenericValidator;
   readonly requires: Permission;
+  /** Treat `id` as the creation parent and require a grant naming that exact parent. Defaults to the resource id. */
+  readonly authorizeAt?: "createdIn";
   /** The arguments that are ids, of this type or another: each needs its own permission, and the reach, as `id` does. */
   readonly idArguments?: ReadonlyArray<{ readonly argument: string; readonly resourceType: string; readonly permission: string }>;
 }

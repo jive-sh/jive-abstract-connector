@@ -28,6 +28,13 @@ export const sampleHost = defineProvider({
       permissions: ["read", "provision", "administer"],
       requires: { create: "provision", get: "read", list: "read", update: "administer", remove: "administer" },
       operations: {
+        previewImport: {
+          authorizeAt: "createdIn",
+          args: { spec: v.object({ name: v.string() }), source: v.optional(v.string()) },
+          returns: v.null(),
+          requires: "read",
+          idArguments: [{ argument: "source", resourceType: "repository", permission: "read" }],
+        },
         archiveLink: {
           args: { ref: v.string(), copiedFrom: v.optional(v.string()) },
           returns: v.union(v.object({ status: v.literal("issued"), url: v.string() }), v.object({ status: v.literal("refused"), reason: v.string() })),
@@ -143,6 +150,8 @@ export const sampleSystem: ConnectorSystem<readonly [typeof sampleHost], string>
         yield* record("remove", token, { id });
         return { status: "removed" as const };
       }),
+      previewImport: ({ token, connection, id, parts, immutableIds, spec, source }) =>
+        Effect.as(record("previewImport", token, { connection, id, parts, immutableIds, spec, source }), null),
       archiveLink: ({ token, id, ref, copiedFrom }) => Effect.gen(function* () {
         yield* record("archiveLink", token, { id, ref, copiedFrom });
         return { status: "issued" as const, url: `https://example.test/${id}/${ref}` };

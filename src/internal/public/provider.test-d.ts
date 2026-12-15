@@ -17,6 +17,13 @@ type Expected = FunctionReference<"action", "internal", {
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 type Check<T extends true> = T;
 export type ArchiveLinkMatchesCodegen = Check<Equal<ResourceTypeApi<WithArchive, "resource">["archiveLink"], Expected>>;
+export type ParentOperationMatchesCodegen = Check<Equal<ResourceTypeApi<Repository, "resource">["previewImport"], FunctionReference<"action", "internal", {
+  caller: { holder: string; organization: string };
+  connection: string;
+  id: string;
+  spec: { name: string };
+  source?: string;
+}, null | { status: "refused"; reason: string }, "resource">>>;
 
 type TwoProviders = readonly [
   { kind: "git-host"; resourceTypes: Pick<typeof sampleHost.resourceTypes, "repository"> },

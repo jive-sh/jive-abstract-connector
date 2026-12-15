@@ -19,6 +19,30 @@ grant, the permission each function needs, and the type's own operations. Each t
 such as “Repositories”, and a one-line `description`. `connection.offers` returns those fields with the provider,
 resource type and permissions for each type the connector implements.
 
+### Operations on a creation parent
+
+By default, a custom operation takes the resource's `id`. Set `authorizeAt: "createdIn"` when the operation acts on
+the parent where the resource is created. For example, if repositories are created in organizations, a caller can
+preview an import into `acme` before the new repository has an ID.
+
+```ts
+operations: {
+  previewImport: {
+    authorizeAt: "createdIn",
+    requires: "read",
+    args: { spec: v.object({ name: v.string() }), source: v.optional(v.string()) },
+    idArguments: [{ argument: "source", resourceType: "repository", permission: "read" }],
+    returns: v.null(),
+  },
+}
+```
+
+Only custom operations with `authorizeAt: "createdIn"` can declare a `spec` argument. The caller passes
+`id: "acme"` and `spec: { name: "site" }` on the selected connection. The component parses `id` with `createdIn.id`, checks the
+parent's reach and requires a grant of `read` on the repository type naming exactly `acme`. A grant on `*`, another
+organization or an individual repository cannot authorize the operation. The handler receives the canonical parent
+`id` and its parsed `parts`. If supplied, `source` still needs its own repository permission and reach checks.
+
 ## A connector
 
 `connection.forOrganization` returns account metadata for each connection available to the organization. An installing
@@ -75,7 +99,8 @@ seals. Every function checks, before any of the system's code runs:
    use those parts (`create` gets the parsed spec, `update` needs the same for the id it results in);
 2. the connection exists and belongs to the caller's organization, in `allow`, `status` and `disconnect` too;
 3. the resource is in the connection's reach (`reach`, the names the server set when the organization connected);
-4. the caller's holder has a grant of the permission the function declares, on that resource or on every one (`*`);
+4. the caller's holder has the required permission on the target or on every instance (`*`), with an exact grant
+   required for [operations on a creation parent](#operations-on-a-creation-parent);
 5. the connection enables the function's resource type.
 
 A sign-in that replaces another ends the one before it (`previousNotEnded` says when that failed), and `list` drops what
@@ -104,6 +129,18 @@ net, and each connector's `secretsOf` implementation and destinations still requ
 The connector's code is trusted: its `ctx` can invoke its component's internal sealed-value functions. If a sealing key
 is lost, an owner can disconnect with `forgetUnreadable: true`; the `notEnded` answer warns that the credential may
 still be valid at the provider. Ordinary disconnect refuses instead of silently forgetting an unreadable credential.
+
+### Cleanup after a grant ends
+
+For cleanup that the connector owns, call `connector.withStoredConnection(ctx, { connection, organization, resourceType, id }, run)`
+from trusted provider code. Use the recorded connection, organization, resource type and full canonical resource ID.
+The provider must verify the resource's owner and exact remote identity before deleting it. Never expose this method to workflows
+or register it as a component function.
+
+Before opening the credential and after each refresh, the method checks that the organization still has access
+to that connection, the resource type is enabled and the resource ID is in reach.
+It neither requires nor creates a holder grant. The callback receives `{ token }` and returns
+`Effect.Effect<null, SystemFailure>`. The method resolves to `null` or a sanitized refusal.
 
 ## Connect code
 
