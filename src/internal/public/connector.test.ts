@@ -841,7 +841,7 @@ describe("a connection's life", () => {
     await allow(connection, READER.holder, reads("*"));
     const replacing = { organization: "org", connection, accountId: "account-of-lasting" };
     const args = { requested: REQUESTED, organization: "org", reach: ["acme"], blob: JSON.stringify({ code: "second" }) };
-    const reconnect = (expected: typeof replacing) => t.action(action("connection:connect"), { ...args, replacing: expected });
+    const reconnect = (expected: typeof replacing) => t.action(action("connection:reconnect"), { ...args, replacing: expected });
     expect(await reconnect(replacing)).toEqual({ status: "refused", reason: "The selected connector account did not match." });
     overrides.exchange = () => Effect.succeed({
       covers: REQUESTED, account: { id: replacing.accountId, name: "Renamed" },

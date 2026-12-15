@@ -502,7 +502,17 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
   const connectionFunctions = {
     /** Exchanges and seals the sign-in for one organization. */
     connect: action({
-      args: { organization: v.string(), reach: v.array(v.string()), blob: v.string(), requested: v.array(resourceTypeRef), replacing: v.optional(replacement) },
+      args: { organization: v.string(), reach: v.array(v.string()), blob: v.string(), requested: v.array(resourceTypeRef) },
+      returns: v.union(connected, refused),
+      handler: async (ctx, args) => {
+        const reach = parsedReach(args.reach);
+        if (reach === null) return refusedBecause("the connection's reach is empty or isn't a list of names");
+        return await connect(ctx, { ...args, reach });
+      },
+    }),
+    /** Opt-in device flows pin the attachment without changing the common connection.connect contract. */
+    reconnect: action({
+      args: { organization: v.string(), reach: v.array(v.string()), blob: v.string(), requested: v.array(resourceTypeRef), replacing: replacement },
       returns: v.union(connected, refused),
       handler: async (ctx, args) => {
         const reach = parsedReach(args.reach);
