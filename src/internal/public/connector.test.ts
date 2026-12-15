@@ -574,11 +574,11 @@ describe("the follow-up security review", () => {
     for (const pins of [["42", "43"], ["43", "42"]]) {
       await allow(id, READER.holder, pins.map((immutableId) => ({ ...reads("acme/site")[0]!, immutableId })));
       await get(id);
-      expect(calls.at(-1)?.input).toEqual({ id: "acme/site", immutableIds: pins });
+      expect(calls.at(-1)?.input).toEqual({ connection: id, id: "acme/site", immutableIds: pins });
     }
     await allow(id, READER.holder, [{ ...reads("acme/site")[0]!, immutableId: "42" }, ...reads("acme/site")]);
     await get(id);
-    expect(calls.at(-1)?.input).toEqual({ id: "acme/site", immutableIds: null });
+    expect(calls.at(-1)?.input).toEqual({ connection: id, id: "acme/site", immutableIds: null });
   });
 
   test("a secondary pinned id cannot pass by name alone", async () => {
@@ -662,7 +662,7 @@ describe("a connection's life", () => {
     expect(await list()).toMatchObject([{ connection: original }]);
     expect(await connect()).toBe(original);
     expect(await get(original)).toMatchObject({ status: "found" });
-    expect(calls.at(-1)?.input).toEqual({ id: "acme/site", immutableIds: ["legacy-repository"] });
+    expect(calls.at(-1)?.input).toEqual({ connection: original, id: "acme/site", immutableIds: ["legacy-repository"] });
     await t.mutation(mutation("connection:activateAdditionalAccounts"), { organization: "org" });
     await t.mutation(mutation("connection:activateAdditionalAccounts"), { organization: "org" });
     expect(await t.query(query("connection:additionalAccountsActive"), { organization: "org" })).toBe(true);
@@ -737,15 +737,22 @@ describe("a connection's life", () => {
     await allow(second, READER.holder, [{ ...reads("acme/other")[0]!, immutableId: "second-repository" }]);
     expect(await get(first)).toMatchObject({ status: "found" });
     expect(await get(second)).toMatchObject({ status: "refused" });
+    expect(await get(second, "acme/other")).toMatchObject({ status: "found" });
+    const sharedRead = { name: "get", token: sampleSecondToken, input: { connection: second, id: "acme/other", immutableIds: ["second-repository"] } };
+    expect(calls).toEqual([
+      { name: "get", token: sampleToken, input: { connection: first, id: "acme/site", immutableIds: ["first-repository"] } },
+      sharedRead,
+    ]);
 
     expect(await t.action(action("connection:disconnect"), { organization: "org", connection: first })).toEqual({ status: "disconnected" });
     expect(await t.query(query("connection:forOrganization"), { organization: "org" })).toEqual([
       { connection: second, account: { id: "42", name: "Same account" }, expiresAt: null, resources: REQUESTED },
     ]);
+    calls.length = 0;
     expect(await get(first)).toMatchObject({ status: "refused" });
     expect(await get(second)).toMatchObject({ status: "refused" });
     expect(await get(second, "acme/other")).toMatchObject({ status: "found" });
-    expect(calls.at(-1)?.input).toEqual({ id: "acme/other", immutableIds: ["second-repository"] });
+    expect(calls).toEqual([sharedRead]);
   });
 
   test("disconnect removes only the selected shared account use", async () => {

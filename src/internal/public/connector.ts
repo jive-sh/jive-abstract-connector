@@ -338,7 +338,9 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     const allowed = await allowedOpened(ctx, asked);
     if (isRefused(allowed)) return allowed;
     const { token, secrets } = allowed.opened;
-    const ran = await runSystem(doing, inItsWords(doing, secrets), () => run({ token, ctx, caller: asked.caller, immutableIds: allowed.immutableIds }));
+    const ran = await runSystem(doing, inItsWords(doing, secrets), () => run({
+      token, ctx, connection: asked.connection, caller: asked.caller, immutableIds: allowed.immutableIds,
+    }));
     if (!ran.ok) return ran.refusal;
     try {
       // A refusal the system answers with is built anew, so nothing else it put there goes with it.

@@ -2,7 +2,7 @@ import type { GenericActionCtx } from "convex/server";
 import type { Infer } from "convex/values";
 import type { Effect } from "effect";
 import type { OperationArgs, OperationDefinition, ProviderDefinition, ResourceTypeDefinition, ResourceTypeRef } from "./provider";
-import type { caller, grant, job, missing, passkeyApproval, personNeeded, refused, systemRequest } from "./validators";
+import type { caller, connection, grant, job, missing, passkeyApproval, personNeeded, refused, systemRequest } from "./validators";
 
 /** What a sign-in asks the outside system for, in its own terms. */
 export type SystemRequest = Infer<typeof systemRequest>;
@@ -35,6 +35,8 @@ export type SystemCtx = Pick<GenericActionCtx<any>, "runQuery" | "runMutation" |
 export interface SystemCall<Token> {
   readonly token: Token;
   readonly ctx: SystemCtx;
+  /** The exact connection authorized for this call. Several connections can share a provider account. */
+  readonly connection: Infer<typeof connection>;
   readonly caller: Infer<typeof caller>;
   /**
    * The lasting ids the holder's grants pin this name to, or null when one of them pins none. Where it isn't null, the

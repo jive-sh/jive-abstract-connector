@@ -126,9 +126,9 @@ export const sampleSystem: ConnectorSystem<readonly [typeof sampleHost], string>
         yield* record("create", token, spec);
         return { status: "ready" as const, resource: { id: `${spec.organization}/${spec.name}`, name: spec.name } };
       }),
-      get: ({ token, id, immutableIds }) => Effect.gen(function* () {
+      get: ({ token, connection, id, immutableIds }) => Effect.gen(function* () {
         if (overrides.get !== undefined) return yield* overrides.get({ token, id });
-        yield* record("get", token, { id, immutableIds });
+        yield* record("get", token, { connection, id, immutableIds });
         return id === "acme/missing" ? { status: "missing" as const } : { status: "found" as const, resource: { id, name: id.split("/")[1]! } };
       }),
       list: ({ token, parent }) => Effect.gen(function* () {
