@@ -63,6 +63,8 @@ const sealedConnection = v.object({
 });
 const connectionUse = v.object({ organization: v.string(), reach: v.array(v.string()) });
 type ConnectionUse = Infer<typeof connectionUse>;
+const replacement = v.object({ organization: v.string(), connection, accountId: v.string() });
+type Replacement = Infer<typeof replacement>;
 type Sealed = Infer<typeof sealedConnection>;
 
 const authorizedResult = v.union(
@@ -412,7 +414,10 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     for (const grant of grants) if (organization === undefined || grant.organization === organization) await ctx.db.delete(grant._id);
   }
 
-  async function connect(ctx: ActionCtx, args: { organization: string; reach: string[]; blob: string; requested: ReadonlyArray<ResourceTypeRef>; uses?: ConnectionUse[] }) {
+  async function connect(ctx: ActionCtx, args: {
+    organization: string; reach: string[]; blob: string; requested: ReadonlyArray<ResourceTypeRef>; uses?: ConnectionUse[];
+    replacing?: Replacement;
+  }) {
     const requested = requestedOf(args.requested);
     if (isRefused(requested)) return requested;
     // The key is tried first: a credential issued and then not sealed would stay valid with nothing holding it.
@@ -442,6 +447,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     }
     return await keep(ctx, {
       organization: args.organization, reach: args.reach, uses: args.uses, account, resources: requested, opened: issuedNow,
+      replacing: args.replacing,
       expiresAt: exchanged.credential.expiresAt, refreshable: exchanged.credential.refreshable, abandon,
     });
   }
@@ -452,6 +458,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
    */
   async function keep(ctx: ActionCtx, args: {
     readonly organization: string; readonly reach: ReadonlyArray<string>; readonly uses: ReadonlyArray<ConnectionUse> | undefined;
+    readonly replacing?: Replacement;
     readonly account: { readonly id: string; readonly name: string }; readonly resources: ReadonlyArray<ResourceTypeRef>; readonly opened: Opened;
     readonly expiresAt: number | null; readonly refreshable: boolean; readonly abandon: (reason: string) => Promise<Refused>;
   }) {
@@ -461,6 +468,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     const stored = await ctx.runMutation(ownFunction<"mutation">("store"), {
       organization: args.organization, system: system.system, account: args.account, reach: [...args.reach], resources: [...args.resources],
       ...(args.uses === undefined ? {} : { uses: [...args.uses] }),
+      ...(args.replacing === undefined ? {} : { replacing: args.replacing }),
       sealed: sealed.sealed, keyVersion: sealed.keyVersion, expiresAt: args.expiresAt, refreshable: args.refreshable,
     }).catch(() => null);
     if (stored === null) return await abandon("the connection couldn't be stored");
@@ -494,7 +502,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
   const connectionFunctions = {
     /** Exchanges and seals the sign-in for one organization. */
     connect: action({
-      args: { organization: v.string(), reach: v.array(v.string()), blob: v.string(), requested: v.array(resourceTypeRef) },
+      args: { organization: v.string(), reach: v.array(v.string()), blob: v.string(), requested: v.array(resourceTypeRef), replacing: v.optional(replacement) },
       returns: v.union(connected, refused),
       handler: async (ctx, args) => {
         const reach = parsedReach(args.reach);
@@ -504,13 +512,13 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     }),
     /** One sign-in for an account, serving only the organizations and reach the installing app authorizes. */
     connectShared: action({
-      args: { owner: v.string(), uses: v.array(connectionUse), blob: v.string(), requested: v.array(resourceTypeRef) },
+      args: { owner: v.string(), uses: v.array(connectionUse), blob: v.string(), requested: v.array(resourceTypeRef), replacing: v.optional(replacement) },
       returns: v.union(connected, refused),
       handler: async (ctx, args) => {
         const uses = usesOf(args.uses);
         if (isRefused(uses)) return uses;
         if (!args.owner) return refusedBecause("the sign-in needs an owner and at least one organization");
-        return await connect(ctx, { organization: `account:${args.owner}`, reach: [], blob: args.blob, requested: args.requested, uses });
+        return await connect(ctx, { organization: `account:${args.owner}`, reach: [], blob: args.blob, requested: args.requested, uses, replacing: args.replacing });
       },
     }),
     /**
@@ -549,11 +557,11 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
       args: {
         organization: v.string(), system: v.string(), account: v.object({ id: v.string(), name: v.string() }), reach: v.array(v.string()),
         sealed: v.string(), keyVersion: v.number(), expiresAt: v.union(v.number(), v.null()), refreshable: v.boolean(),
-        uses: v.optional(v.array(connectionUse)), resources: v.array(resourceTypeRef),
+        uses: v.optional(v.array(connectionUse)), resources: v.array(resourceTypeRef), replacing: v.optional(replacement),
       },
       returns: v.union(v.object({ connection, replaced: v.union(sealedConnection, v.null()) }), refused),
       handler: async (ctx, args) => {
-        const { organization, account, uses, ...held } = args;
+        const { organization, account, uses, replacing, ...held } = args;
         if (args.system !== system.system) return refusedBecause("the connection belongs to another system");
         const shared = uses !== undefined;
         const existing = await ctx.db.query("connections").withIndex("by_owner_system_and_account", (q) =>
@@ -561,6 +569,12 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         if (existing !== null && (existing.shared === true) !== shared) throw new Error("a different sign-in uses that name");
         const requiresActivation = input.requireAccountActivation?.() === true;
         const organizations = uses?.map((use) => use.organization) ?? [organization];
+        // The exchange may have outlived the attachment. Never turn a replacement into a new connection.
+        if (replacing !== undefined && (!replacing.accountId.trim() || account.id !== replacing.accountId ||
+            existing === null || existing._id !== replacing.connection || !organizations.includes(replacing.organization) ||
+            await reachOf(ctx, existing, replacing.organization) === null)) {
+          return refusedBecause("The selected connector account did not match.");
+        }
         if (requiresActivation) {
           for (const served of organizations) {
             if (!await mayAttach(ctx, served, existing)) return refusedBecause(ACCOUNT_ADMISSION_CLOSED);

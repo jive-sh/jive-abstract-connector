@@ -836,6 +836,46 @@ describe("a connection's life", () => {
     expect(await t.run(async (ctx) => await ctx.db.query("connections").collect())).toEqual([]);
   });
 
+  test("a selected replacement checks the exchanged account, connection and organization before storing", async () => {
+    const connection = await connect();
+    await allow(connection, READER.holder, reads("*"));
+    const replacing = { organization: "org", connection, accountId: "account-of-lasting" };
+    const args = { requested: REQUESTED, organization: "org", reach: ["acme"], blob: JSON.stringify({ code: "second" }) };
+    const reconnect = (expected: typeof replacing) => t.action(action("connection:connect"), { ...args, replacing: expected });
+    expect(await reconnect(replacing)).toEqual({ status: "refused", reason: "The selected connector account did not match." });
+    overrides.exchange = () => Effect.succeed({
+      covers: REQUESTED, account: { id: replacing.accountId, name: "Renamed" },
+      credential: { blob: JSON.stringify({ token: sampleSecondToken }), expiresAt: null, refreshable: false },
+    });
+    for (const change of [{ organization: "other" }, { connection: "another" }, { accountId: "different" }]) {
+      expect(await reconnect({ ...replacing, ...change })).toMatchObject({ status: "refused" });
+    }
+    expect(calls).toMatchObject(Array.from({ length: 4 }, () => ({ name: "end", token: sampleSecondToken })));
+    expect(await get(connection)).toMatchObject({ status: "found" });
+    expect(calls.at(-1)).toMatchObject({ name: "get", token: sampleToken });
+    expect(await reconnect(replacing)).toMatchObject({ status: "connected", connection, account: { name: "Renamed" } });
+    expect(await get(connection)).toMatchObject({ status: "found" });
+    expect(calls.at(-1)).toMatchObject({ name: "get", token: sampleSecondToken });
+  });
+
+  test("an old shared approval cannot reattach a disconnected organization", async () => {
+    const args = {
+      owner: "owner", uses: [{ organization: "org", reach: ["acme"] }, { organization: "other", reach: ["elsewhere"] }],
+      requested: REQUESTED, blob: JSON.stringify({ code: "lasting" }),
+    };
+    const { connection } = await t.action(action("connection:connectShared"), args);
+    const replacing = { organization: "org", connection, accountId: "account-of-lasting" };
+    await t.action(action("connection:disconnect"), { organization: "org", connection });
+    overrides.exchange = () => Effect.succeed({
+      covers: REQUESTED, account: { id: replacing.accountId, name: "Sample" },
+      credential: { blob: JSON.stringify({ token: sampleSecondToken }), expiresAt: null, refreshable: false },
+    });
+    expect(await t.action(action("connection:connectShared"), { ...args, replacing })).toMatchObject({ status: "refused" });
+    expect(calls).toMatchObject([{ name: "end", token: sampleSecondToken }]);
+    expect(await t.query(query("connection:forOrganization"), { organization: "org" })).toEqual([]);
+    expect(await t.query(query("connection:forOrganization"), { organization: "other" })).toMatchObject([{ connection }]);
+  });
+
   test("reconnecting the same account ends its previous credential once the new one is stored", async () => {
     const id = await connect();
     overrides.exchange = () => Effect.succeed({ covers: REQUESTED, account: { id: "account-of-lasting", name: "Sample" }, credential: { blob: JSON.stringify({ token: sampleSecondToken }), expiresAt: null, refreshable: false } });
