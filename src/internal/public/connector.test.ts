@@ -630,7 +630,7 @@ describe("the follow-up security review", () => {
       pins: { immutableId: "42", permission: "administer", accountId },
     });
     for (const grants of [[read], [read, { ...write, immutableId: "43" }], [read, { ...write, instance: "acme/other" }],
-      [read, { ...write, immutableId: undefined }], [...reads("acme/site"), write]]) {
+      [read, { ...reads("acme/site")[0]!, permission: write.permission }], [...reads("acme/site"), write]]) {
       await allow(id, READER.holder, grants);
       expect((await check()).status).toBe("refused");
     }
