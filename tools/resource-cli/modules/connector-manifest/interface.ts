@@ -8,5 +8,5 @@ export interface IConnectorManifest {
    * import them, and reads the one export that is a `ConnectorIdentity` and the component's name and environment
    * variables (`connectorManifestOf`). Fails, naming what it found, unless the entry exports exactly one identity.
    */
-  read(input: { readonly entry: string; readonly componentConfig: string }): EffectGen<ConnectorManifest, string>;
+  read(input: { readonly entry: string; readonly componentConfig: string; readonly connectorModule?: string }): EffectGen<ConnectorManifest, string>;
 }

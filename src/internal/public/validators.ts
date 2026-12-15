@@ -81,6 +81,8 @@ export const importedConnection = v.object({
 
 export const missing = v.object({ status: v.literal("missing") });
 export const refused = v.object({ status: v.literal("refused"), reason: v.string() });
+/** Only the connector's grant and reach checks can establish a denial. An uncoded refusal leaves access unknown. */
+export const getRefusal = v.object({ ...refused.fields, code: v.optional(v.literal("accessDenied")) });
 /** The outside system wants a person, on the page `url` names (GitHub creates an organization only in a browser). */
 export const personNeeded = v.object({ status: v.literal("personNeeded"), reason: v.string(), url: v.string() });
 /**

@@ -71,7 +71,7 @@ describe("reading the built files", () => {
   const root = mkdtempSync(join(scratch, "connector-manifest-"));
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-  const read = (input: { readonly entry: string; readonly componentConfig: string }) => Effect.runPromise(pipe(
+  const read = (input: { readonly entry: string; readonly componentConfig: string; readonly connectorModule?: string }) => Effect.runPromise(pipe(
     Effect.gen(function* () {
       return yield* (yield* resourceModules.ConnectorManifest).read(input);
     }),
@@ -93,6 +93,12 @@ describe("reading the built files", () => {
     ].join("\n"));
     expect(await read({ entry: join(root, "dist/client/index.js"), componentConfig: join(root, "dist/component/convex.config.js") }))
       .toEqual(Result.succeed({ identity: "sampleIdentity", component: "sample", environment: ["CONNECTION_KEY", "SAMPLE_API_URL"] }));
+    const connectorModule = join(root, "dist/component/connector.js");
+    const offers = [{ provider: "git-host", resourceType: "repository" }, { provider: "site-host", resourceType: "site" }];
+    const built = offers.map((pair) => ({ ...pair, permissions: ["read"], label: "Private build detail" }));
+    writeFileSync(connectorModule, "export const connector = " + JSON.stringify({ offers: built }));
+    expect(await read({ entry: join(root, "dist/client/index.js"), componentConfig: join(root, "dist/component/convex.config.js"), connectorModule }))
+      .toEqual(Result.succeed({ identity: "sampleIdentity", component: "sample", environment: ["CONNECTION_KEY", "SAMPLE_API_URL"], offers }));
   });
 
   test("refuses a main entry the build didn't emit", async () => {

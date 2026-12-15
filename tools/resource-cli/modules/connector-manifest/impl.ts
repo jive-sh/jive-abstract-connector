@@ -1,8 +1,8 @@
-import { Effect } from "effect";
+import { Effect, Result, Schema } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { connectorManifestOf, type ConnectorManifest } from "../../public/connector-manifest";
+import { connectorManifestOf, ConnectorManifestSchema, type ConnectorManifest } from "../../public/connector-manifest";
 import { resourceModules } from "../index";
 import type { IConnectorManifest } from "./interface";
 
@@ -14,9 +14,15 @@ const exportsOf = (path: string): Effect.Effect<Readonly<Record<string, unknown>
   });
 
 export class ConnectorManifestImpl extends implementing(resourceModules.ConnectorManifest) implements IConnectorManifest {
-  *read(input: { readonly entry: string; readonly componentConfig: string }): EffectGen<ConnectorManifest, string> {
+  *read(input: { readonly entry: string; readonly componentConfig: string; readonly connectorModule?: string }): EffectGen<ConnectorManifest, string> {
     const entry = yield* exportsOf(input.entry);
     const componentConfig = yield* exportsOf(input.componentConfig);
-    return yield* Effect.fromResult(connectorManifestOf({ entry, component: componentConfig["default"] }));
+    const manifest = yield* Effect.fromResult(connectorManifestOf({ entry, component: componentConfig["default"] }));
+    if (!input.connectorModule) return manifest;
+    const built = yield* exportsOf(input.connectorModule);
+    const connector = built["connector"];
+    if (!connector || typeof connector !== "object" || !("offers" in connector)) return manifest;
+    const withOffers = Schema.decodeUnknownResult(ConnectorManifestSchema)({ ...manifest, offers: connector.offers });
+    return yield* Effect.fromResult(Result.mapError(withOffers, () => "The connector's provider offers are invalid."));
   }
 }

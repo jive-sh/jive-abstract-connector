@@ -246,7 +246,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         | { resource: { id: string }; status: "found" }
         | { status: "missing" }
-        | { reason: string; status: "refused" },
+        | { code?: "accessDenied"; reason: string; status: "refused" },
         Name
       >;
       list: FunctionReference<

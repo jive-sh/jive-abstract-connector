@@ -22,6 +22,10 @@ export const ConnectorManifestSchema = Schema.Struct({
   component: Identifier,
   /** Every environment variable the component declares, in the order it declares them. */
   environment: Schema.Array(VariableName),
+  /** Proposal. Keep the built providers' order. Labels and permissions are not install intent. */
+  offers: Schema.optionalKey(Schema.Array(Schema.Struct({
+    provider: Schema.NonEmptyString, resourceType: Schema.NonEmptyString,
+  })).check(Schema.isNonEmpty(), Schema.isUnique())),
 });
 export type ConnectorManifest = typeof ConnectorManifestSchema.Type;
 
