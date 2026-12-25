@@ -256,7 +256,7 @@ const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 /**
  * The component name a package gets unless one is given: its name without a scope or the `jive-connector-`
- * prefix, in camelCase, e.g. `jive-connector-package-registry-npm` → `packageRegistryNpm`. Fails when that is
+ * prefix, in camelCase, e.g. `jive-connector-npm` → `npm` and `jive-connector-my-service` → `myService`. Fails when that is
  * not a JavaScript identifier, since an app reaches the component as `components.<name>`.
  */
 export function defaultComponentName(packageName: string): string | undefined {

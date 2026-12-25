@@ -7,7 +7,7 @@ import type { ProviderDefinition } from "../src/internal/public/provider";
  * `jive-abstract-connector/tools/provider-abstract.ts`. A connector component imports only the runtime library.
  */
 export function providerAbstract(input: {
-  /** The provider abstract's own npm name, from its package.json: "jive-abstract-connector-git-host". */
+  /** The provider abstract's own npm name, from its package.json: "jive-abstract-resource-provider-git-host". */
   readonly packageName: string;
   readonly provider: ProviderDefinition;
   /** The provider's export name in its package: "gitHost". */
@@ -25,7 +25,7 @@ export function providerAbstract(input: {
   };
 }
 
-/** An abstract's CLI drops "abstract-" from its name: jive-abstract-connector-git-host ships jive-connector-git-host. */
+/** An abstract's CLI drops "abstract-" from its name: jive-abstract-resource-provider-git-host ships jive-resource-provider-git-host. */
 const cliNameOf = (packageName: string): string => packageName.replace(/^jive-abstract-/, "jive-");
 
 const lines = (...text: ReadonlyArray<string>): string => `${text.join("\n")}\n`;
