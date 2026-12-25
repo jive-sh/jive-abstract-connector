@@ -1,3 +1,5 @@
+import type { ExtensionPageFlow } from "./extension-page-flow";
+
 /** The data-only form of a named jive create input, with choices already computed. Never collect credentials here. */
 export interface ConnectorInput {
   readonly name: string;
@@ -16,6 +18,8 @@ export type ConnectorSignInSteps =
 export interface ConnectorConnectDeclaration {
   readonly inputs: ReadonlyArray<ConnectorInput>;
   readonly steps: ConnectorSignInSteps;
+  /** Optional declarative, MV3-safe browser page flows loaded by `@jive-sh/extension`. */
+  readonly extensionFlows?: ReadonlyArray<ExtensionPageFlow>;
 }
 
 /** A connector package extends its existing identity. A null flow has no connect action. */

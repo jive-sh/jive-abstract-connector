@@ -1,4 +1,5 @@
 import { Result, Schema } from "effect";
+import { ExtensionPageFlowSchema, validateExtensionPageFlows } from "jive-abstract-connector";
 import { CLIENT_ENTRYPOINT, COMPONENT_CONFIG_FILE } from "../common/constants";
 
 /**
@@ -22,6 +23,8 @@ export const ConnectorManifestSchema = Schema.Struct({
   component: Identifier,
   /** Every environment variable the component declares, in the order it declares them. */
   environment: Schema.Array(VariableName),
+  /** Optional validated declarative extension page flows declared on `identity.connect.extensionFlows`. */
+  extensionFlows: Schema.optionalKey(Schema.Array(ExtensionPageFlowSchema)),
 });
 export type ConnectorManifest = typeof ConnectorManifestSchema.Type;
 
@@ -46,7 +49,11 @@ const ConnectorSignInStepsSchema = Schema.Union([
 export const ConnectorIdentitySchema = Schema.Struct({
   system: Schema.String,
   name: Schema.String,
-  connect: Schema.NullOr(Schema.Struct({ inputs: Schema.Array(ConnectorInputSchema), steps: ConnectorSignInStepsSchema })),
+  connect: Schema.NullOr(Schema.Struct({
+    inputs: Schema.Array(ConnectorInputSchema),
+    steps: ConnectorSignInStepsSchema,
+    extensionFlows: Schema.optionalKey(Schema.Array(ExtensionPageFlowSchema)),
+  })),
 });
 
 /**
@@ -91,10 +98,18 @@ export const connectorManifestOf = (input: {
   if (identities.length > 1) {
     return yield* Result.fail(`The main entry exports more than one ConnectorIdentity (${identities.join(", ")}): export only the connector's own`);
   }
+  const identityName = identities[0]!;
+  const identity = input.entry[identityName] as typeof ConnectorIdentitySchema.Type;
+  const validatedFlows = identity.connect !== null && identity.connect.extensionFlows !== undefined
+    ? yield* validateExtensionPageFlows(identity.connect.extensionFlows)
+    : undefined;
   const analysis = yield* analysisOf(input.component);
   const declared = analysis.envVars === undefined ? [] : analysis.envVars.map(([name]) => name);
+  const candidate = validatedFlows !== undefined && validatedFlows.length > 0
+    ? { identity: identityName, component: analysis.name, environment: declared, extensionFlows: validatedFlows }
+    : { identity: identityName, component: analysis.name, environment: declared };
   return yield* Result.mapError(
-    Schema.decodeUnknownResult(ConnectorManifestSchema)({ identity: identities[0], component: analysis.name, environment: declared }),
-    () => `The identity's export (${identities[0]}), the component's name (${analysis.name}) and its environment variables (${declared.join(", ")}) must be names an organization can import and mount`,
+    Schema.decodeUnknownResult(ConnectorManifestSchema)(candidate),
+    () => `The identity's export (${identityName}), the component's name (${analysis.name}) and its environment variables (${declared.join(", ")}) must be names an organization can import and mount`,
   );
 });

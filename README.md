@@ -149,6 +149,32 @@ person's own browser and succeeds with what the component exchanges. It runs in 
 fill pages, or in the Jive app, which can only open the system's page. The person's part is that page's own one click;
 connect code approves nothing for them.
 
+### Declarative extension page flows
+
+Connectors can declare MV3-safe browser page flows as structured data on `ConnectorConnectDeclaration.extensionFlows`
+(without raw JavaScript or `eval`) so `@jive-sh/extension` can load and execute page guidance and allow-listed actions
+dynamically, and `@jive-sh/app` can read `requiresSecurityKey` and `mobilePasskeyProviderSupported` to prompt desktop
+web users to install the Jive extension or mobile users to enable the Jive Passkey Provider.
+
+- **Types:** `ExtensionPageFlow`, `ExtensionPageFlowStep` (`open`, `waitFor`, `guide`, `click`, `fill`, `select`,
+  `securityKey`, `done`), `OpenStep`, `WaitForStep`, `GuideStep`, `GuideHighlight`, `ClickStep`, `FillStep`,
+  `SelectStep`, `SecurityKeyStep`, `SecurityKeyCeremony`, `SecurityKeyCeremonyKind`, `DoneStep`, `WaitForCondition`,
+  `LabelMatcher`, `LabelMatchMode`, `AccessibleControlRole`, `ForbiddenClickTerm`, `SafeTemplateVariable`.
+- **Effect Schemas:** `ExtensionPageFlowSchema`, `ExtensionPageFlowStepSchema`, `WaitForConditionSchema`,
+  `LabelMatcherSchema`, `LabelMatchModeSchema`, `AccessibleControlRoleSchema`.
+- **Convex validators:** `extensionPageFlow`, `extensionPageFlowStep`, `waitForCondition`, `labelMatcher`,
+  `labelMatchMode`, `accessibleControlRole`.
+- **Validation & safety helpers:** `validateExtensionPageFlow`, `validateExtensionPageFlows`, `isForbiddenClickLabel`,
+  `isValidRpIdForOrigins`, `renderFlowTemplate`, `FORBIDDEN_CLICK_TERMS`, `SAFE_TEMPLATE_VARIABLES`,
+  `ACCESSIBLE_CONTROL_ROLES`.
+
+Validation fails closed on unknown excess properties, non-canonical or non-HTTPS `allowedOrigins`, `open` URLs outside
+`allowedOrigins` or carrying credentials/path traversal, disallowed template variables outside
+`SAFE_TEMPLATE_VARIABLES`, `click` labels matching `FORBIDDEN_CLICK_TERMS` (`remove`, `delete`, `disable`, `turn off`,
+`deactivate`, `reset`, `revoke`, `replace`, `sign out`, `log out`), `securityKey` `rpId` values outside
+`allowedOrigins`, empty `steps`, or flows not ending in a `done` step. When a connector declares `connect.extensionFlows`,
+the build validates them fail-closed and writes non-empty flows into `jive.connector.extensionFlows`.
+
 ## Developing
 
 - `bun run jive:cicd:audit` type-checks and runs the tests, on an in-memory Convex (convex-test) with a sample system
@@ -164,7 +190,9 @@ connect code approves nothing for them.
     `githubIdentity`;
   - `component`: the name the component's `defineComponent` gives it, such as `github`, which an organization mounts
     it under;
-  - `environment`: every variable the component declares, in order.
+  - `environment`: every variable the component declares, in order;
+  - `extensionFlows` (optional): validated declarative `ExtensionPageFlow` entries declared on
+    `identity.connect.extensionFlows`, omitted when the connector declares none.
 
   The build reads them by loading the built main entry and component config in Bun. It fails unless the main entry
   exports exactly one `ConnectorIdentity`, so every connector needs `src/client/index.ts`. A source package.json may

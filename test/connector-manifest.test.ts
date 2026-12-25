@@ -39,6 +39,55 @@ describe("the jive.connector block, from a built connector's modules", () => {
       .toEqual(Result.succeed({ identity: "digitalOceanIdentity", component: "computeDigitalocean", environment: [] }));
   });
 
+  test("includes validated extensionFlows in jive.connector when declared on connect", () => {
+    const npmFlow = {
+      id: "npm-register-org-passkey",
+      title: "Register organization passkey on npm",
+      allowedOrigins: ["https://www.npmjs.com"],
+      requiresSecurityKey: true,
+      mobilePasskeyProviderSupported: true,
+      steps: [
+        { kind: "open" as const, url: "https://www.npmjs.com/settings/{{account}}/tfa" },
+        { kind: "click" as const, label: { match: "contains" as const, text: "Add security key" }, role: "button" as const },
+        { kind: "securityKey" as const, ceremony: { kind: "create" as const, rpId: "www.npmjs.com" } },
+        { kind: "done" as const, signal: "passkey-registered" },
+      ],
+    };
+    const npmIdentity = {
+      system: "npm",
+      name: "npm",
+      connect: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }], extensionFlows: [npmFlow] },
+    };
+    expect(connectorManifestOf({ entry: { npmIdentity }, component: defineComponent("npm") })).toEqual(Result.succeed({
+      identity: "npmIdentity",
+      component: "npm",
+      environment: [],
+      extensionFlows: [npmFlow],
+    }));
+  });
+
+  test("fails closed when an identity declares an invalid extension flow", () => {
+    const npmIdentityWithForbiddenClick = {
+      system: "npm",
+      name: "npm",
+      connect: {
+        inputs: [],
+        steps: [{ kind: "device-code" }, { kind: "done" }],
+        extensionFlows: [{
+          id: "bad-flow",
+          title: "Bad flow",
+          allowedOrigins: ["https://www.npmjs.com"],
+          steps: [
+            { kind: "click", label: { match: "contains", text: "Remove security key" } },
+            { kind: "done" },
+          ],
+        }],
+      },
+    };
+    const read = connectorManifestOf({ entry: { npmIdentityWithForbiddenClick }, component: defineComponent("npm") });
+    expect(Result.isFailure(read) && read.failure).toContain("forbidden destructive action");
+  });
+
   test.each([
     { name: "no export", entry: {}, reason: "The main entry exports no ConnectorIdentity: export the connector's identity (its system, name and connect) from src/client/index.ts" },
     { name: "a value with no connect", entry: { almostIdentity: { system: "github", name: "GitHub" } }, reason: "The main entry exports no ConnectorIdentity: export the connector's identity (its system, name and connect) from src/client/index.ts" },
