@@ -2,7 +2,7 @@ import type { Option } from "effect";
 
 /** What a scaffold is generated for. */
 export interface ScaffoldInput {
-  /** The new package's npm name, e.g. "jive-connector-package-registry-npm". */
+  /** The new package's npm name, e.g. "jive-connector-npm". */
   readonly packageName: string;
   /**
    * The component's name: what `defineComponent` is given and what an installing app reaches it under
@@ -31,7 +31,7 @@ export interface ResourceContract {
 }
 
 /**
- * A provider abstract, such as `jive-abstract-connector-package-registry`, which adds a contract and scaffolds that
+ * A provider abstract, such as `jive-abstract-resource-provider-package-registry`, which adds a contract and scaffolds that
  * contract's functions. Everything else (the hooks, the package layout, the build, the audit and the release) is shared.
  */
 export interface ResourceAbstract {

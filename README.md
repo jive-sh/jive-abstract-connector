@@ -171,7 +171,7 @@ connect code approves nothing for them.
   not set `jive.connector`. An organization's Add connector reads this block from npm, so a connector published by an
   earlier build can be added only after it is rebuilt.
 - The build checks the generated `ComponentApi` against all providers declared by the `connector` export of
-  `src/component/connector.ts`. Existing packages that call a per-kind CLI such as `jive-connector-git-host` get that
+  `src/component/connector.ts`. Existing packages that call a per-kind CLI such as `jive-resource-provider-git-host` get that
   command from the existing version of their provider package.
 - The audit emits declarations for a generated connection against the candidate library API to check that a connector
   can build with installed dependencies.
