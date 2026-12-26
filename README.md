@@ -28,7 +28,7 @@ A resource type defined with `jive-abstract-resource-provider` 0.3.1 or later ma
 with linked generic resources from other providers (for example, `package-registry.package` accepting a
 `git-host.repository` reference). When `setup` is declared:
 
-- `ConnectorSystem` requires a typed `setup` handler on that resource type, receiving `{ id, parts, token, ctx, connection, caller, maybeImmutableIds }` plus the typed linked `resourceArguments` (`ResourceRefOf<provider, resourceType>`) and extra `args`;
+- `ConnectorSystem` requires a typed `setup` handler on that resource type, receiving `{ id, parts, token, ctx, connection, caller, maybeImmutableIds }` plus the typed linked `resourceArguments` (`ResourceRefOf<provider, resourceType>`, including optional `system`, `parts`, and lasting `immutableId`) and extra `args`;
 - `connector.resourceType(name)` exports the gated `setup` Convex action (checking organization ownership, reach, the `setup.requires` grant, and enabled resource types, and encoding `passkeyApproval`'s `maybePasskeyId` or `v.null()` replies on the wire);
 - `ConnectorComponentApi` requires a matching `setup` action reference on the resource module;
 - `connection.schema` serializes the `setup` contract (`requires`, optional `authorizeAt: "createdIn"`, `resourceArguments`, `args`, `returns`) via `jive-abstract-resource-provider`'s `serializeSetup` so organization servers (`jive-abstract-organization`) can discover and dispatch deploy-time `setup` without provider-specific code.

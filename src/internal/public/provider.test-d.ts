@@ -1,5 +1,5 @@
 import type { FunctionReference } from "convex/server";
-import type { Infer, ObjectType, VNull, VObject, VString, v } from "convex/values";
+import type { Infer, ObjectType, VLiteral, VNull, VObject, VRecord, VString, v } from "convex/values";
 import type { Effect } from "effect";
 import type { ComponentApi as TemplateComponentApi } from "../../template/src/component/_generated/component";
 import type { sampleHost } from "../../testing/sample/system";
@@ -131,3 +131,62 @@ export type SetupDeclaredRequiresTypedSystemHandler = Check<
   >
 >;
 export type SetupOmittedDoesNotRequireSystemHandler = Check<Equal<"setup" extends keyof SystemResource<Repository, string> ? true : false, false>>;
+
+type ExpectedRepositoryRef = ObjectType<{
+  provider: VLiteral<"git-host">;
+  resourceType: VLiteral<"repository">;
+  id: VString;
+  system: VString<string, "optional">;
+  parts: VRecord<Record<string, string>, VString, VString, "optional">;
+  immutableId: VString<string, "optional">;
+}>;
+type PackageSetupActionArgs = PackageComponent["packages"]["setup"]["_args"];
+type PackageSetupHandlerInput = Parameters<SystemResource<PackageWithSetup, string>["setup"]>[0];
+type LinkedRepoWithImmutableId = {
+  provider: "git-host";
+  resourceType: "repository";
+  id: "acme/site";
+  system: "github";
+  immutableId: "123456789";
+};
+type LinkedRepoWithoutImmutableId = {
+  provider: "git-host";
+  resourceType: "repository";
+  id: "acme/site";
+  system: "github";
+};
+type LinkedRepoWithInvalidImmutableId = {
+  provider: "git-host";
+  resourceType: "repository";
+  id: "acme/site";
+  system: "github";
+  immutableId: number;
+};
+
+export type SetupComponentActionRepositoryMatchesResourceRefWithImmutableId = Check<Equal<PackageSetupActionArgs["repository"], ExpectedRepositoryRef>>;
+export type SetupSystemHandlerRepositoryMatchesResourceRefWithImmutableId = Check<Equal<PackageSetupHandlerInput["repository"], ExpectedRepositoryRef>>;
+export type SetupComponentActionAcceptsImmutableId = Check<
+  {
+    connection: string;
+    caller: { holder: string; organization: string };
+    id: string;
+    repository: LinkedRepoWithImmutableId;
+  } extends PackageSetupActionArgs
+    ? true
+    : false
+>;
+export type SetupComponentActionAllowsOmittingImmutableId = Check<
+  {
+    connection: string;
+    caller: { holder: string; organization: string };
+    id: string;
+    repository: LinkedRepoWithoutImmutableId;
+  } extends PackageSetupActionArgs
+    ? true
+    : false
+>;
+export type SetupComponentActionRejectsNonStringImmutableId = Check<
+  Equal<LinkedRepoWithInvalidImmutableId extends PackageSetupActionArgs["repository"] ? true : false, false>
+>;
+export type SetupSystemHandlerAcceptsImmutableId = Check<LinkedRepoWithImmutableId extends PackageSetupHandlerInput["repository"] ? true : false>;
+export type SetupSystemHandlerAllowsOmittingImmutableId = Check<LinkedRepoWithoutImmutableId extends PackageSetupHandlerInput["repository"] ? true : false>;

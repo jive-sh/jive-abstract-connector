@@ -610,6 +610,7 @@ describe("connection.schema", () => {
         }),
       );
       const linkedRepo = { provider: "git-host", resourceType: "repository", id: "acme/site", system: "github" };
+      const linkedRepoWithImmutableId = { ...linkedRepo, immutableId: "123456789" };
 
       // Refused without a publish grant.
       expect(
@@ -629,7 +630,7 @@ describe("connection.schema", () => {
         grants: [{ resourceType: "package", instance: "acme/pkg", permission: "publish" }],
       });
 
-      // Authorized call forwards linked resource + extra args.
+      // Authorized call forwards linked resource + extra args when immutableId is omitted.
       expect(
         await t.action(action("packages:setup"), {
           connection: connected.connection,
@@ -647,6 +648,42 @@ describe("connection.schema", () => {
           workflowFile: "release.yml",
         },
       ]);
+
+      // Authorized call accepts optional immutableId on linked ResourceRef and forwards it to the system handler.
+      expect(
+        await t.action(action("packages:setup"), {
+          connection: connected.connection,
+          caller: READER,
+          id: "Acme/Pkg",
+          repository: linkedRepoWithImmutableId,
+          workflowFile: "release.yml",
+        }),
+      ).toEqual({ status: "ready", resource: { id: "acme/pkg", name: "acme/site" } });
+      expect(setupCalls).toEqual([
+        {
+          id: "acme/pkg",
+          parts: { scope: "Acme", name: "Pkg" },
+          repository: linkedRepo,
+          workflowFile: "release.yml",
+        },
+        {
+          id: "acme/pkg",
+          parts: { scope: "Acme", name: "Pkg" },
+          repository: linkedRepoWithImmutableId,
+          workflowFile: "release.yml",
+        },
+      ]);
+
+      // Non-string immutableId is rejected by the setup action validator before reaching the system handler.
+      await expect(
+        t.action(action("packages:setup"), {
+          connection: connected.connection,
+          caller: READER,
+          id: "acme/pkg",
+          repository: { ...linkedRepo, immutableId: 123456789 },
+        }),
+      ).rejects.toThrow();
+      expect(setupCalls).toHaveLength(2);
 
       // Passkey approval encodes maybePasskeyId cleanly on the wire.
       nextSetupMode = "passkeyNone";
