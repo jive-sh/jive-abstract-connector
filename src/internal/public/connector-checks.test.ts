@@ -222,7 +222,9 @@ describe("a definition", () => {
   test("can't be of a provider that says what an operation's id names in the old way, since a grant on everything would then allow it", () => {
     const { authorizeOn: _, ...unsaid } = type.operations.previewImport;
     const { idArguments: __, ...withoutIds } = type.operations.previewImport;
-    for (const previewImport of [{ ...unsaid, authorizeAt: "createdIn" }, unsaid, { ...unsaid, authorizeOn: "parent" }, withoutIds]) {
+    const oldName = { authorizeAt: "createdIn" };
+    const both = { ...unsaid, authorizeOn: "resource", ...oldName };
+    for (const previewImport of [{ ...unsaid, ...oldName }, both, unsaid, { ...unsaid, authorizeOn: "parent" }, withoutIds]) {
       const repository = { ...type, operations: { previewImport } };
       const define = () =>
         defineConnector({

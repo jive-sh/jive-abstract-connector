@@ -223,9 +223,11 @@ const sealedFields = (found: Sealed): Sealed => Struct.pick(found, ["organizatio
 /**
  * Whether an operation says what its id names and which arguments are ids. A provider built with
  * jive-abstract-resource-provider before 0.2.0 says so under another name, `authorizeAt`. Read as an operation on a
- * resource, one on a creation parent would take a grant on every resource, so such a provider is no definition at all.
+ * resource, one on a creation parent would take a grant on every resource, so such a provider is no definition at all. That
+ * holds with `authorizeOn` beside the old name too: an operation that spreads the defaults has both.
  */
-const saysItsIds = Schema.is(Schema.Struct({ authorizeOn: Schema.Literals(["resource", "createdIn"]), idArguments: Schema.Array(Schema.Unknown) }));
+const isIdentified = Schema.is(Schema.Struct({ authorizeOn: Schema.Literals(["resource", "createdIn"]), idArguments: Schema.Array(Schema.Unknown) }));
+const saysItsIds = (operation: unknown): boolean => isIdentified(operation) && !Predicate.hasProperty(operation, "authorizeAt");
 
 const areIdentified = (listed: unknown): listed is ReadonlyArray<{ readonly id: string }> =>
   Array.isArray(listed) && listed.every((resource: unknown) => Predicate.hasProperty(resource, "id") && typeof resource.id === "string");
