@@ -3,5 +3,8 @@
   "compilerOptions": {
     "paths": { "jive-abstract-connector": ["./src/index.ts"] }
   },
+  "include": ["src", "test", "tools"],
+  // The library's build emits what this file includes from src, and refuses a file there that imports one from outside it.
+  // The CLI's entrypoint does, from tools, so src/entrypoints/tsconfig.json covers it. src/internal/cli is read through test.
   "exclude": ["dist", "node_modules", "src/entrypoints", "src/internal/cli", "src/template/example"]
 }

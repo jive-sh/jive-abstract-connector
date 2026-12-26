@@ -22,14 +22,14 @@ resource type and permissions for each type the connector implements.
 
 ### Operations on a creation parent
 
-By default, a custom operation takes the resource's `id`. Set `authorizeAt: "createdIn"` when the operation acts on
+By default, a custom operation takes the resource's `id`. Set `authorizeOn: "createdIn"` when the operation acts on
 the parent where the resource is created. For example, if repositories are created in organizations, a caller can
 preview an import into `acme` before the new repository has an ID.
 
 ```ts
 operations: {
   previewImport: {
-    authorizeAt: "createdIn",
+    authorizeOn: "createdIn",
     requires: "read",
     args: { spec: v.object({ name: v.string() }), source: v.optional(v.string()) },
     idArguments: [{ argument: "source", resourceType: "repository", permission: "read" }],
@@ -38,7 +38,7 @@ operations: {
 }
 ```
 
-Only custom operations with `authorizeAt: "createdIn"` can declare a `spec` argument. The caller passes
+Only custom operations with `authorizeOn: "createdIn"` can declare a `spec` argument. The caller passes
 `id: "acme"` and `spec: { name: "site" }` on the selected connection. The component parses `id` with `createdIn.id`, checks the
 parent's reach and requires a grant of `read` on the repository type naming exactly `acme`. A grant on `*`, another
 organization or an individual repository cannot authorize the operation. The handler receives the canonical parent
@@ -52,7 +52,7 @@ connection is available and the caller must choose a connection ID.
 
 ```ts
 // src/component/connector.ts
-export const connector = defineConnector({ providers: [gitHost, staticSiteHost], system });
+export const connector = defineConnector({ providers: [gitHost, staticSiteHost], system, requireAccountActivation: () => false });
 // src/component/connection.ts
 export const { offers, status, forOrganization, types, schema, forget, allow, issue, sealedOf, exportSealed, beginRefresh, reseal, releaseRefresh } = connector.connection;
 export const connect: typeof connector.connection.connect = connector.connection.connect;
@@ -73,19 +73,64 @@ for one job (`issue`), and the functions of each resource type. One system may i
 share one sign-in. System operations use Effect and report failures as `SystemFailure`. Keep credentials out of
 failure messages.
 
+`requireAccountActivation` says whether each organization stays at the account it first connected until the installing app
+calls `connection.activateAdditionalAccounts`. A connector that never holds one back answers false.
+
+### What may be absent
+
+A value a connector may not have, or may not be given, is an Effect
+[`Option`](https://effect.website/docs/data-types/option/), under a name that starts with `maybe`. The component turns
+each into the `null` or the left-out field that its Convex functions store and answer with.
+
+| Where | Field | None means |
+| --- | --- | --- |
+| `SystemCall` | `maybeImmutableIds` | a grant names the resource without pinning a lasting id, so any resource of that name is the one |
+| `SystemCredential`, and `Credential` from connect code | `maybeExpiresAt` | the credential doesn't end |
+| `SystemJobCredential`, which `issue` answers | `maybeExpiresAt` | the system itself says the job's credential doesn't end |
+| `SystemPasskeyApproval`, which `create` and `update` may answer | `maybePasskeyId` | the organization still has to register a passkey |
+| `SystemFailure` | `maybeCode` | none of the system's declared `refusals` says why |
+| `sealCredential`, `openCredential` | the first argument, `maybeConnectionKey` | `CONNECTION_KEY` isn't set, which is a refusal |
+
+An operation whose definition returns `v.null()` answers nothing (`Effect.void`). What a provider's own validators
+describe, such as a resource with a `v.optional` field, is passed on in Convex's form:
+[how to write each without `null` or `undefined`](https://github.com/jive-sh/jive-abstract-backend-convex#where-convex-takes-null-or-undefined).
+An id format answers an `Option` too: `type.id.parseId(text)` is none for text that is no id.
+
+Every provider a connector implements must be built with `jive-abstract-resource-provider` 0.2.0 or later. `defineConnector`
+refuses one whose operations don't say what their `id` names in `authorizeOn`: read as an operation on a resource, one on a
+creation parent would take a grant on every resource.
+
+**Never compare an `Option` with `null` or `undefined`.** The comparison compiles and is always false, so a check that
+refuses a call would let every call through. The lint that `jive-connector cicd audit` runs refuses both words.
+
+### The connector's identity
+
+`src/client/index.ts` exports the connector's `ConnectorIdentity`: its system, its name and `signIn`, which is
+`{ _tag: "NotOffered" }` or `{ _tag: "Offered", declaration: { inputs, steps } }`. It is plain data, with no `Option`, so
+that an organization which imports it bundles none of Effect.
+
 ### Dynamic schema discovery (`connection.schema`)
 
 `connection.schema` is a read-only query taking `{}` that returns `Array<{ provider: string; resourceTypes: Array<SerializedResourceType> }>`, serialized with `jive-abstract-resource-provider`'s `serializeValidator`, `serializePropertyValidators`, and `readSegmentedIdMetadata`. Organization servers, the Jive CLI, and apps can query `connection.schema` on any installed connector to discover its providers, resource types, standard CRUD permissions, custom operations, `idParts`, and canonical Convex `ValidatorJSON` schemas without statically importing provider packages. `ConnectorConnectionApi` extends `ConnectionApi` with the typed `schema` function reference.
 
 ### Device sign-in (`defineDeviceSignIn`)
 
-Connectors using OAuth 2.0 device authorization mount `deviceSignInTable` in their schema and export `defineDeviceSignIn(...)` from `src/component/deviceSignIn.ts`. Pass approved HTTPS verification origins in one of three ways:
+Connectors using OAuth 2.0 device authorization mount `deviceSignInTable` in their schema and export
+`defineDeviceSignIn(...)` from `src/component/deviceSignIn.ts`. `verification` says which pages a sign-in may send a person
+to:
 
-- `verificationUrl: "https://github.com/login/device"` — single approved origin and default fallback URL when `begin` omits `grant.verificationUrl`;
-- `origin: "https://app.maple.dev"` — single approved HTTPS origin (optionally paired with a fallback `verificationUrl` on that origin);
-- `origins: ["https://app.maple.dev", "https://app.eu.maple.dev"]` — multiple approved HTTPS origins for multi-region systems (optionally paired with a fallback `verificationUrl` on one of those origins).
+- `DeviceVerification.Page({ url: "https://github.com/login/device" })`: one page. Its origin is the only one approved, and
+  it is shown when a grant names no page.
+- `DeviceVerification.Origins({ origins: ["https://app.maple.dev", "https://app.eu.maple.dev"], maybeDefaultUrl })`: several
+  origins, for a system with several regions. A default page is on one of them. With none, each grant names its page.
 
-Every `verificationUrl` and `verificationUrlComplete` returned by `begin` must be HTTPS, carry no embedded credentials, and match one of the approved origins; any other URL or misconfigured origin fails closed and cancels the sign-in reservation.
+`begin` starts the system's authorization and answers `{ status: "granted", grant }`, a refusal to show the person as it
+is, or `{ status: "failed" }`. `maybeVerificationUrl` and `maybeVerificationUrlComplete` of a grant must be HTTPS, carry no
+user or password, and be on an approved origin. Any other page, and an origin that isn't one, is refused, and the sign-in's
+reservation is cancelled. `approve` exchanges the device code and answers how that went, as a `DeviceSignInAttempt`.
+
+A server that shows a person each step of a sign-in encodes its replies with `ConnectorSignInResultSchema`, and the app
+decodes them with it.
 
 ### Requested resources
 
@@ -132,11 +177,11 @@ every check again.
 An id's format must rebuild the same id, reach and parts. After a create or list writes parsed parts back into its
 arguments, reading those arguments must identify the same place. Operation `idArguments` name a string argument,
 its resource type and its permission. A grant records whether it names a resource, a creation place or every resource;
-an ambiguous spelling is refused. A call's `immutableIds` contains every pin on its primary id, or null if any matching
+an ambiguous spelling is refused. A call's `maybeImmutableIds` holds every pin on its primary id, or none if any matching
 grant is unpinned. A pinned secondary id is refused because the system cannot compare it through this interface.
 
 Exchange and refresh failures use fixed words, optionally selected by a code in the system's static `refusals` map.
-Their raw messages and refusal-shaped success values are never forwarded. Credential expiry must be finite or null;
+Their raw messages and refusal-shaped success values are never forwarded. Credential expiry must be finite or none;
 a renewal that cannot be stored is ended, and a failed refresh releases its lock. Answers containing bytes are
 refused, including under an `any` validator. Encoded or split secrets are not detected: the containment check is a
 net, and each connector's `secretsOf` implementation and destinations still require review.
@@ -147,7 +192,7 @@ still be valid at the provider. Ordinary disconnect refuses instead of silently 
 
 ### Cleanup after a grant ends
 
-For cleanup that the connector owns, call `connector.withStoredConnection(ctx, { connection, organization, resourceType, id }, run)`
+For cleanup that the connector owns, call `connector.maintainStoredResource(ctx, { connection, organization, resourceType, id }, run)`
 from trusted provider code. Use the recorded connection, organization, resource type and full canonical resource ID.
 The provider must verify the resource's owner and exact remote identity before deleting it. Never expose this method to workflows
 or register it as a component function.
@@ -155,7 +200,7 @@ or register it as a component function.
 Before opening the credential and after each refresh, the method checks that the organization still has access
 to that connection, the resource type is enabled and the resource ID is in reach.
 It neither requires nor creates a holder grant. The callback receives `{ token }` and returns
-`Effect.Effect<null, SystemFailure>`. The method resolves to `null` or a sanitized refusal.
+`Effect.Effect<void, SystemFailure>`. The method resolves to `{ status: "maintained" }` or a sanitized refusal.
 
 ## Connect code
 
@@ -166,10 +211,28 @@ connect code approves nothing for them.
 
 ## Developing
 
-- `bun run jive:cicd:audit` type-checks and runs the tests, on an in-memory Convex (convex-test) with a sample system
-  that records every call that reached it. Every check in the gate has a test that fails without it.
+- `bun run jive:cicd:audit` type-checks, tests, [lints and format-checks](https://github.com/jive-sh/jive-abstract-library#the-shared-lint-and-format-settings)
+  this package. The tests run on an in-memory Convex (convex-test) with a sample system that records every call that reached
+  it. Every check in the gate has a test that fails without it.
+- `test/wire/transcript.json` pins what a connector stores, takes and answers, byte for byte: each function's validators, and
+  the documents and replies of one run through every kind of call. Version 0.12.0's code wrote it, and live organizations hold
+  such documents, so a change to it needs a migration.
+- `test/created-connector.test.ts` audits a new connector as `jive create connector` and `jive-connector create` make it, and
+  with one mistake at a time.
+- `tsconfig.json` is this package's own. `tsconfig.package.json` is the one it publishes for connectors to extend.
 - Run `jive create connector` to start from the sample connector. Connector packages call `jive-connector cicd <hook>`
   from their six Jive CI/CD scripts, and use `jive-connector codegen` and `jive-connector dev` locally.
+- `jive-connector cicd audit` first runs [jive-abstract-library's audit](https://github.com/jive-sh/jive-abstract-library#the-six-hooks)
+  on the connector: its type check, its tests, the lint that bans `null` and `undefined`, and the format check. Then it
+  checks that the committed generated code is current, and pushes the example app with the built package installed to a local
+  Convex backend. A connector needs `@types/bun` in its `devDependencies` and this `tsconfig.json`:
+
+  ```json
+  { "extends": "jive-abstract-connector/tsconfig.package.json" }
+  ```
+
+  It covers every TypeScript file of the connector, its tests included. Before 0.13.0 the hook ran no tests and no lint, so
+  a script that ends in `&& bun test` can drop that.
 - The build publishes every connector with `"sideEffects": false`, so an app that imports only a connector's identity
   from its main entry bundles that identity and none of the component code behind the entry's other exports. A
   connector's modules must have no import-time side effects: a module imported only for its side effects is dropped.

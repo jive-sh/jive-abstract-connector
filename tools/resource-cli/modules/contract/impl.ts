@@ -1,4 +1,4 @@
-import { Effect, FileSystem, pipe } from "effect";
+import { Effect, FileSystem, Formatter, Option, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { basename, relative, resolve } from "node:path";
 import { COMPONENT_GENERATED_DIR, CONTRACT_CHECK_FILE, CONTRACT_TSCONFIG_FILE, OUTDIR } from "../../common/constants";
@@ -16,11 +16,10 @@ export class ContractImpl extends implementing(resourceModules.Contract)
     const componentApiImport = `./${relative(resolve(OUTDIR), resolve(COMPONENT_GENERATED_DIR, "component.js"))}`;
 
     yield* pipe(fs.makeDirectory(OUTDIR, { recursive: true }), Effect.mapError((e) => e.message));
-    const connectorImport = input.contract.connectorSource === undefined
-      ? undefined
-      : `./${relative(resolve(OUTDIR), resolve(input.contract.connectorSource))}`;
-    yield* write(CONTRACT_CHECK_FILE, contractCheckSource({ ...input, componentApiImport, connectorImport }));
-    yield* write(CONTRACT_TSCONFIG_FILE, `${JSON.stringify({
+    const { componentApiType, maybeConnectorSource } = input.contract;
+    const maybeConnectorImport = Option.map(maybeConnectorSource, (source) => `./${relative(resolve(OUTDIR), resolve(source))}`);
+    yield* write(CONTRACT_CHECK_FILE, contractCheckSource({ componentApiType, abstractPackageName: input.abstractPackageName, componentApiImport, maybeConnectorImport }));
+    yield* write(CONTRACT_TSCONFIG_FILE, `${Formatter.formatJson({
       compilerOptions: {
         target: "ESNext",
         module: "ESNext",
@@ -30,7 +29,7 @@ export class ContractImpl extends implementing(resourceModules.Contract)
         noEmit: true,
       },
       files: [basename(CONTRACT_CHECK_FILE)],
-    }, null, 2)}\n`);
+    }, { space: 2 })}\n`);
     yield* Effect.log(`Checking the component against ${input.contract.componentApiType} from ${input.abstractPackageName}`);
     yield* this.dependencies.TypeScript.compile({
       project: CONTRACT_TSCONFIG_FILE,

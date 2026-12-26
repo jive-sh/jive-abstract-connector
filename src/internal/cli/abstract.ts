@@ -1,20 +1,18 @@
 import { Option } from "effect";
 import type { ResourceAbstract } from "../../../tools/resource-cli/public/abstract";
-// @ts-expect-error Bun embeds the source file as text, including in the compiled CLI.
-import connector from "../../template/src/component/connector.ts" with { type: "text" };
-// @ts-expect-error Bun embeds the source file as text.
-import connection from "../../template/src/component/connection.ts" with { type: "text" };
-// @ts-expect-error Bun embeds the source file as text.
-import items from "../../template/src/component/items.ts" with { type: "text" };
-// @ts-expect-error Bun embeds the source file as text.
-import client from "../../template/src/client/index.ts" with { type: "text" };
+import { templateText } from "./template-text" with { type: "macro" };
+
+const connector = templateText("src/component/connector.ts");
+const connection = templateText("src/component/connection.ts");
+const items = templateText("src/component/items.ts");
+const client = templateText("src/client/index.ts");
 
 export const connectorAbstract: ResourceAbstract = {
   cliName: "jive-connector",
   description: "scaffold, build, audit and publish a Jive connector",
   abstractPackageName: "jive-abstract-connector",
-  runtimeDependency: true,
-  contract: Option.some({ componentApiType: "ConnectorComponentApi", connectorSource: "src/component/connector.js" }),
+  dependency: "runtime",
+  contract: Option.some({ componentApiType: "ConnectorComponentApi", maybeConnectorSource: Option.some("src/component/connector.js") }),
   scaffold: ({ componentName }) => ({
     "src/component/connector.ts": connector.replaceAll("exampleConnector", () => componentName),
     "src/component/connection.ts": connection,

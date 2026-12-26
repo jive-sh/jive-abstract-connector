@@ -23,6 +23,8 @@ The app then calls its functions through `components.exampleConnector`. `example
 - `src/client/index.ts` is the package's main entry. It exports the connector's identity, `exampleConnectorIdentity`.
   The build records that export's name, the component's name and its environment variables in the published
   package.json's `jive.connector`, which an organization reads to install the connector.
-- `bun run jive:cicd:build` emits the package into `dist/package`; `bun run jive:cicd:audit` checks the
-  committed generated code is current and pushes `example/convex`, with the built package installed, to a local backend.
+- `bun run jive:cicd:build` emits the package into `dist/package`. `bun run jive:cicd:audit` type-checks the package, runs
+  its tests, lints it, checks its formatting and checks that the committed generated code is current, then pushes
+  `example/convex`, with the built package installed, to a local backend.
+- The lint bans `null` and `undefined`: a value that may be absent is Effect's `Option`.
 - A push to `main` publishes the version in package.json to npm, so bump it with every change meant for `main`.

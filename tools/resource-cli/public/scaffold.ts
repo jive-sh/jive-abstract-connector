@@ -1,5 +1,6 @@
+import { Formatter, Option, String as Str } from "effect";
 import type { ResourceAbstract, ScaffoldFiles, ScaffoldInput } from "./abstract";
-import { CONVEX_VERSION_RANGE, EXAMPLE_APP_DIR, TYPESCRIPT_VERSION_RANGE } from "../common/constants";
+import { BUN_TYPES_VERSION_RANGE, CONVEX_VERSION_RANGE, EXAMPLE_APP_DIR, TYPESCRIPT_VERSION_RANGE } from "../common/constants";
 
 /**
  * The files `<cli> create` writes. Each is a plain function of the scaffold input, so an abstract extending this
@@ -8,7 +9,7 @@ import { CONVEX_VERSION_RANGE, EXAMPLE_APP_DIR, TYPESCRIPT_VERSION_RANGE } from 
  */
 
 function json(value: unknown): string {
-  return `${JSON.stringify(value, null, 2)}\n`;
+  return `${Formatter.formatJson(value, { space: 2 })}\n`;
 }
 
 function lines(...text: ReadonlyArray<string>): string {
@@ -38,8 +39,9 @@ function packageJson(abstract: ResourceAbstract, input: ScaffoldInput): string {
       dev: `${cliName} dev`,
     },
     peerDependencies: { convex: CONVEX_VERSION_RANGE },
-    ...(abstract.runtimeDependency === true ? { dependencies: { effect: "^4.0.0" } } : {}),
+    ...(abstract.dependency === "runtime" ? { dependencies: { effect: "^4.0.0" } } : {}),
     devDependencies: {
+      "@types/bun": BUN_TYPES_VERSION_RANGE,
       convex: CONVEX_VERSION_RANGE,
       typescript: TYPESCRIPT_VERSION_RANGE,
     },
@@ -54,21 +56,8 @@ function packageJson(abstract: ResourceAbstract, input: ScaffoldInput): string {
   });
 }
 
-/** Typechecks the component as Convex bundles it; the build emits with its own settings on top of these. */
-const TSCONFIG = json({
-  compilerOptions: {
-    target: "ESNext",
-    lib: ["ES2023", "dom"],
-    module: "ESNext",
-    moduleResolution: "Bundler",
-    strict: true,
-    skipLibCheck: true,
-    isolatedModules: true,
-    forceConsistentCasingInFileNames: true,
-    noEmit: true,
-  },
-  include: ["src/**/*.ts"],
-});
+/** The settings every connector is audited with; the build emits with its own. */
+const TSCONFIG = lines('{ "extends": "jive-abstract-connector/tsconfig.package.json" }');
 
 /** The settings `convex init` writes for an app's functions, so the example app typechecks the way Convex does. */
 const EXAMPLE_APP_TSCONFIG = json({
@@ -153,8 +142,10 @@ function readme(abstract: ResourceAbstract, input: ScaffoldInput): string {
     `- \`src/client/index.ts\` is the package's main entry. It exports the connector's identity, \`${input.componentName}Identity\`.`,
     "  The build records that export's name, the component's name and its environment variables in the published",
     "  package.json's `jive.connector`, which an organization reads to install the connector.",
-    `- \`bun run jive:cicd:build\` emits the package into \`dist/package\`; \`bun run jive:cicd:audit\` checks the`,
-    `  committed generated code is current and pushes \`${EXAMPLE_APP_DIR}\`, with the built package installed, to a local backend.`,
+    "- `bun run jive:cicd:build` emits the package into `dist/package`. `bun run jive:cicd:audit` type-checks the package, runs",
+    "  its tests, lints it, checks its formatting and checks that the committed generated code is current, then pushes",
+    `  \`${EXAMPLE_APP_DIR}\`, with the built package installed, to a local backend.`,
+    "- The lint bans `null` and `undefined`: a value that may be absent is Effect's `Option`.",
     "- A push to `main` publishes the version in package.json to npm, so bump it with every change meant for `main`.",
   );
 }
@@ -256,13 +247,13 @@ const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 /**
  * The component name a package gets unless one is given: its name without a scope or the `jive-connector-`
- * prefix, in camelCase, e.g. `jive-connector-npm` → `npm` and `jive-connector-my-service` → `myService`. Fails when that is
+ * prefix, in camelCase, e.g. `jive-connector-npm` → `npm` and `jive-connector-my-service` → `myService`. None when that is
  * not a JavaScript identifier, since an app reaches the component as `components.<name>`.
  */
-export function defaultComponentName(packageName: string): string | undefined {
+export function componentNameFor(packageName: string): Option.Option<string> {
   const words = packageName.replace(/^@[^/]+\//, "").replace(/^jive-connector-/, "").split(/[-_.]+/).filter((word) => word.length > 0);
-  const name = words.map((word, index) => (index === 0 ? word : `${word[0]!.toUpperCase()}${word.slice(1)}`)).join("");
-  return IDENTIFIER.test(name) ? name : undefined;
+  const name = words.map((word, index) => (index === 0 ? word : Str.capitalize(word))).join("");
+  return IDENTIFIER.test(name) ? Option.some(name) : Option.none();
 }
 
 export function isComponentName(name: string): boolean {

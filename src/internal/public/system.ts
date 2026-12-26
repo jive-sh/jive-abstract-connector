@@ -1,6 +1,6 @@
-import type { GenericActionCtx } from "convex/server";
+import type { GenericActionCtx, GenericDataModel } from "convex/server";
 import type { Infer } from "convex/values";
-import type { Effect } from "effect";
+import type { Effect, Option } from "effect";
 import type {
   caller,
   connection,
@@ -8,12 +8,10 @@ import type {
   job,
   missing,
   OperationArgs,
-  OperationDefinition,
   passkeyApproval,
   personNeeded,
   ProviderDefinition,
   refused,
-  ResourceTypeDefinition,
   ResourceTypeRef,
   systemRequest,
   TypesOf,
@@ -32,13 +30,14 @@ export interface SystemFailure {
    * Why, as one of the connector's own `refusals`. Exchanging and refreshing answer only those words and never
    * `message`: the component can't know the token a system just issued, so it can't look for it there.
    */
-  readonly code?: string;
+  readonly maybeCode: Option.Option<string>;
 }
 
 /** A credential as a system issues it; `blob` is only read by that connector's code. */
 export interface SystemCredential {
   readonly blob: string;
-  readonly expiresAt: number | null;
+  /** Milliseconds since the epoch; none for one that doesn't end. */
+  readonly maybeExpiresAt: Option.Option<number>;
   readonly refreshable: boolean;
 }
 
@@ -46,7 +45,7 @@ export interface SystemCredential {
  * What a connector's code may use of Convex: its own component's functions, and nothing of the app's. Those include the
  * ones that read and store the sealed credential, so a connector is trusted with it.
  */
-export type SystemCtx = Pick<GenericActionCtx<any>, "runQuery" | "runMutation" | "runAction">;
+export type SystemCtx = Pick<GenericActionCtx<GenericDataModel>, "runQuery" | "runMutation" | "runAction">;
 
 /** What every call of a resource's code gets beside its own arguments. */
 export interface SystemCall<Token> {
@@ -56,41 +55,60 @@ export interface SystemCall<Token> {
   readonly connection: Infer<typeof connection>;
   readonly caller: Infer<typeof caller>;
   /**
-   * The lasting ids the holder's grants pin this name to, or null when one of them pins none. Where it isn't null, the
+   * The lasting ids the holder's grants pin this name to, or none when one of them pins no id. Where there are some, the
    * code answers `missing`, or `refused` where there is no such answer, for a resource of that name whose own lasting
-   * id is none of these, before it changes anything.
+   * id is not among them, before it changes anything.
    */
-  readonly immutableIds: ReadonlyArray<string> | null;
+  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }
 
 type Refused = Infer<typeof refused>;
 type PersonNeeded = Infer<typeof personNeeded>;
-type PasskeyApproval = Infer<typeof passkeyApproval>;
+/** `maybePasskeyId` is none while the organization still has to register a passkey for `rpId`. */
+export type SystemPasskeyApproval = Omit<Infer<typeof passkeyApproval>, "passkeyId"> & { readonly maybePasskeyId: Option.Option<string> };
 type Missing = Infer<typeof missing>;
 
 export type SystemEnsured<Resource> =
   | { readonly status: "ready"; readonly resource: Resource }
   | { readonly status: "inProgress"; readonly retryAfterSeconds: number }
   | PersonNeeded
-  | PasskeyApproval
+  | SystemPasskeyApproval
+  | Refused;
+
+/** What an operation answers: nothing where its definition returns `v.null()`. */
+type OperationAnswer<Returns> = Returns extends NonNullable<Returns> ? Returns : void;
+
+/**
+ * A credential made for one job. `unavailable`: the job may hold it, but the system can't make it yet. An end is none only
+ * for a credential the system itself says has none.
+ */
+export type SystemJobCredential =
+  | { readonly status: "issued"; readonly variables: Readonly<Record<string, string>>; readonly maybeExpiresAt: Option.Option<number> }
+  | { readonly status: "unavailable"; readonly reason: string }
   | Refused;
 
 /**
  * One resource type on one system. Each call is already allowed by a grant and inside the connection's reach: the
  * component decides both before this code runs, so it has no check to forget and no way to hand the credential back.
  * Ids are the type's one spelling, with their parts as they were written, and a spec holds the parsed parts.
+ *
+ * Each is a property rather than a method, so a function that expects anything a call doesn't have, such as a field an
+ * earlier version named otherwise, fails to compile.
  */
-export type SystemResource<Type extends ResourceTypeDefinition<any, any, any, any, any, any>, Token> = {
-  create(input: SystemCall<Token> & { readonly spec: Infer<Type["spec"]> }): Effect.Effect<SystemEnsured<Infer<Type["resource"]>>, SystemFailure>;
-  get(input: SystemCall<Token> & OnId): Effect.Effect<{ readonly status: "found"; readonly resource: Infer<Type["resource"]> } | Missing, SystemFailure>;
-  list(input: SystemCall<Token> & { readonly parent: Infer<Type["parent"]> }): Effect.Effect<ReadonlyArray<Infer<Type["resource"]>>, SystemFailure>;
-  update(input: SystemCall<Token> & OnId & { readonly changes: Infer<Type["changes"]> }): Effect.Effect<SystemEnsured<Infer<Type["resource"]>> | Missing, SystemFailure>;
-  remove(input: SystemCall<Token> & OnId): Effect.Effect<{ readonly status: "removed" } | Missing | PersonNeeded | Refused, SystemFailure>;
+export type SystemResource<Type extends AnyResourceType, Token> = {
+  readonly create: (input: SystemCall<Token> & { readonly spec: Infer<Type["spec"]> }) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>>, SystemFailure>;
+  readonly get: (input: SystemCall<Token> & OnId) => Effect.Effect<{ readonly status: "found"; readonly resource: Infer<Type["resource"]> } | Missing, SystemFailure>;
+  readonly list: (input: SystemCall<Token> & { readonly parent: Infer<Type["parent"]> }) => Effect.Effect<ReadonlyArray<Infer<Type["resource"]>>, SystemFailure>;
+  readonly update: (input: SystemCall<Token> & OnId & { readonly changes: Infer<Type["changes"]> }) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>> | Missing, SystemFailure>;
+  readonly remove: (input: SystemCall<Token> & OnId) => Effect.Effect<{ readonly status: "removed" } | Missing | PersonNeeded | Refused, SystemFailure>;
 } & {
   [Operation in keyof Type["operations"]]: (
     input: SystemCall<Token> & OnId & OperationArgs<Type["operations"][Operation]>,
-  ) => Effect.Effect<Infer<Type["operations"][Operation] extends OperationDefinition<any> ? Type["operations"][Operation]["returns"] : never>, SystemFailure>;
+  ) => Effect.Effect<OperationAnswer<Infer<Type["operations"][Operation]["returns"]>>, SystemFailure>;
 };
+
+/** Any provider's resource type, whatever its validators. */
+type AnyResourceType = ProviderDefinition["resourceTypes"][string];
 
 /** The parsed id a call is on. */
 interface OnId {
@@ -141,14 +159,9 @@ export interface ConnectorSystem<Providers extends ReadonlyArray<ProviderDefinit
   /** Each secret text in the token: an answer that holds one is refused, whatever put it there. */
   secretsOf(token: Token): ReadonlyArray<string>;
   /**
-   * The narrowest credential the system can make for one job and grant, as short-lived as it allows. `unavailable`:
-   * the job may hold it, but the system can't make it yet. The connection's own token is never returned.
+   * The narrowest credential the system can make for one job and grant, as short-lived as it allows. The connection's own
+   * token is never returned.
    */
-  issue(input: SystemCall<Token> & { readonly grant: Infer<typeof grant>; readonly job: Infer<typeof job> }): Effect.Effect<
-    | { readonly status: "issued"; readonly variables: Readonly<Record<string, string>>; readonly expiresAt: number | null }
-    | { readonly status: "unavailable"; readonly reason: string }
-    | Refused,
-    SystemFailure
-  >;
-  readonly resources: { readonly [Type in keyof TypesOf<Providers>]: TypesOf<Providers>[Type] extends ResourceTypeDefinition<any, any, any, any, any, any> ? SystemResource<TypesOf<Providers>[Type], Token> : never };
+  readonly issue: (input: SystemCall<Token> & { readonly grant: Infer<typeof grant>; readonly job: Infer<typeof job> }) => Effect.Effect<SystemJobCredential, SystemFailure>;
+  readonly resources: { readonly [Type in keyof TypesOf<Providers>]: TypesOf<Providers>[Type] extends AnyResourceType ? SystemResource<TypesOf<Providers>[Type], Token> : never };
 }

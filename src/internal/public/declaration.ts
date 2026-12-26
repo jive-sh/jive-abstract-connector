@@ -1,3 +1,5 @@
+import { Schema } from "effect";
+
 /** The data-only form of a named jive create input, with choices already computed. Never collect credentials here. */
 export interface ConnectorInput {
   readonly name: string;
@@ -18,11 +20,19 @@ export interface ConnectorConnectDeclaration {
   readonly steps: ConnectorSignInSteps;
 }
 
-/** A connector package extends its existing identity. A null flow has no connect action. */
+/**
+ * Whether a person can sign in to the system from Jive, and how. Plain data rather than an `Option`: an organization's
+ * convex.config.ts bundles a connector's identity, and an `Option` would bring Effect with it.
+ */
+export type ConnectorSignIn =
+  | { readonly _tag: "NotOffered" }
+  | { readonly _tag: "Offered"; readonly declaration: ConnectorConnectDeclaration };
+
+/** A connector package extends its existing identity. */
 export interface ConnectorIdentity {
   readonly system: string;
   readonly name: string;
-  readonly connect: ConnectorConnectDeclaration | null;
+  readonly signIn: ConnectorSignIn;
 }
 
 /** The server takes category from the mounted provider's kind. Connector packages do not declare it again. */
@@ -30,29 +40,37 @@ export type ConnectorDeclaration<Category extends string = string> = ConnectorId
   readonly category: Category;
 };
 
-export type ConnectorSignInStep =
-  | {
-      readonly kind: "device-code";
-      readonly verificationUrl: string;
-      readonly verificationUrlComplete?: string;
-      /** Empty when the provider gives a complete browser link and asks for no separate code. */
-      readonly userCode: string;
-      readonly expiresAt: number;
-      readonly pollAfterMs: number;
-    }
-  | {
-      readonly kind: "oauth-pkce";
-      readonly authorizationUrl: string;
-      readonly expiresAt: number;
-      readonly pollAfterMs: number;
-    }
-  | { readonly kind: "done"; readonly connectionId: string };
+const DeviceCodeStep = Schema.Struct({
+  kind: Schema.Literal("device-code"),
+  verificationUrl: Schema.String,
+  /** The page with the code already in it, for a system that has one. Its key is left out of the reply for none. */
+  maybeVerificationUrlComplete: Schema.OptionFromOptionalKey(Schema.String),
+  /** Empty when the provider gives a complete browser link and asks for no separate code. */
+  userCode: Schema.String,
+  expiresAt: Schema.Number,
+  pollAfterMs: Schema.Number,
+}).pipe(Schema.encodeKeys({ maybeVerificationUrlComplete: "verificationUrlComplete" }));
 
-/** An app can render this response without running connector code or receiving any provider credential. */
-export type ConnectorSignInResult =
-  | { readonly status: "waiting"; readonly requestId: string; readonly step: Exclude<ConnectorSignInStep, { kind: "done" }> }
-  | { readonly status: "completed"; readonly step: Extract<ConnectorSignInStep, { kind: "done" }> }
-  | { readonly status: "refused"; readonly reason: string };
+const OAuthStep = Schema.Struct({
+  kind: Schema.Literal("oauth-pkce"),
+  authorizationUrl: Schema.String,
+  expiresAt: Schema.Number,
+  pollAfterMs: Schema.Number,
+});
+
+const DoneStep = Schema.Struct({ kind: Schema.Literal("done"), connectionId: Schema.String });
+
+/**
+ * What a server answers while a person signs in. An app can render it without running connector code or receiving any
+ * provider credential. A server encodes its reply with this and an app decodes it, since an `Option` doesn't survive JSON.
+ */
+export const ConnectorSignInResultSchema = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("waiting"), requestId: Schema.String, step: Schema.Union([DeviceCodeStep, OAuthStep]) }),
+  Schema.Struct({ status: Schema.Literal("completed"), step: DoneStep }),
+  Schema.Struct({ status: Schema.Literal("refused"), reason: Schema.String }),
+]);
+export type ConnectorSignInResult = typeof ConnectorSignInResultSchema.Type;
+export type ConnectorSignInStep = Exclude<ConnectorSignInResult, { status: "refused" }>["step"];
 
 /** The OAuth provider returns the code here. The server owns the state and PKCE verifier. */
 export const CONNECTOR_OAUTH_CALLBACK_PATH = "/connectors/oauth/callback";

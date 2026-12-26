@@ -1,4 +1,4 @@
-import { Effect, FileSystem, pipe } from "effect";
+import { Effect, FileSystem, Formatter, Option, Record, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { relative, resolve } from "node:path";
 import { LOCAL_ENVIRONMENT, releaseVersion } from "jive-abstract-library";
@@ -22,7 +22,7 @@ const ROOT_FILES = ["README.md", "LICENSE"] as const;
 function emitTsconfig(): string {
   // Paths in a tsconfig are relative to the file itself, which lives in dist/.
   const fromOutdir = (path: string) => relative(resolve(OUTDIR), resolve(path));
-  return `${JSON.stringify({
+  return `${Formatter.formatJson({
     compilerOptions: {
       target: "ESNext",
       lib: ["ES2023", "dom"],
@@ -40,7 +40,7 @@ function emitTsconfig(): string {
     },
     include: [`${fromOutdir("src")}/**/*.ts`],
     exclude: [`${fromOutdir("src")}/**/*.test.ts`],
-  }, null, 2)}\n`;
+  }, { space: 2 })}\n`;
 }
 
 /** Where the build emits the main entry and the component's config, which it loads to read `jive.connector`. */
@@ -81,7 +81,7 @@ export class ComponentPackageImpl extends implementing(resourceModules.Component
     const version = releaseVersion(packageJson.version, LOCAL_ENVIRONMENT, "");
     const connector = yield* this.dependencies.ConnectorManifest.read({ entry: BUILT_ENTRY, componentConfig: BUILT_COMPONENT_CONFIG });
     const manifest = publishedManifestOf({ packageJson, version, rootFiles, hasConnect, connector });
-    yield* this.fsOp(fs.writeFileString(`${PACKAGE_OUTDIR}/package.json`, `${JSON.stringify(manifest, null, 2)}\n`));
+    yield* this.fsOp(fs.writeFileString(`${PACKAGE_OUTDIR}/package.json`, `${Formatter.formatJson(manifest, { space: 2 })}\n`));
     yield* Effect.log(`Built ${packageJson.name}@${version}: identity ${connector.identity}, component ${connector.component}`);
   }
 
@@ -89,8 +89,9 @@ export class ComponentPackageImpl extends implementing(resourceModules.Component
     const before = yield* this.readGenerated();
     yield* this.dependencies.ConvexCli.codegenComponent(".");
     const after = yield* this.readGenerated();
-    const changed = [...new Set([...before.keys(), ...after.keys()])]
-      .filter((file) => before.get(file) !== after.get(file))
+    const isSame = Option.makeEquivalence((a: string, b: string) => a === b);
+    const changed = Object.keys({ ...before, ...after })
+      .filter((file) => !isSame(Record.get(before, file), Record.get(after, file)))
       .sort();
     if (changed.length > 0) {
       return yield* Effect.fail(
@@ -101,12 +102,13 @@ export class ComponentPackageImpl extends implementing(resourceModules.Component
     yield* Effect.log(`${COMPONENT_GENERATED_DIR} matches the component`);
   }
 
-  private *readGenerated(): EffectGen<Map<string, string>, string> {
+  /** The text of each generated file, by its name. */
+  private *readGenerated(): EffectGen<Readonly<Record<string, string>>, string> {
     const fs = this.getDependency(FileSystem.FileSystem);
-    const contents = new Map<string, string>();
+    const contents: Record<string, string> = {};
     if (!(yield* this.exists(COMPONENT_GENERATED_DIR))) return contents;
     for (const file of yield* this.fsOp(fs.readDirectory(COMPONENT_GENERATED_DIR))) {
-      contents.set(file, yield* this.fsOp(fs.readFileString(`${COMPONENT_GENERATED_DIR}/${file}`)));
+      contents[file] = yield* this.fsOp(fs.readFileString(`${COMPONENT_GENERATED_DIR}/${file}`));
     }
     return contents;
   }

@@ -1,10 +1,11 @@
 import {
-  actionGeneric, defineSchema, defineTable, internalMutationGeneric, makeFunctionReference, queryGeneric,
-  type ActionBuilder, type DataModelFromSchemaDefinition, type FunctionReference, type GenericMutationCtx,
-  type MutationBuilder, type QueryBuilder,
+  actionGeneric, defineTable, internalMutationGeneric, makeFunctionReference, queryGeneric,
+  type ActionBuilder, type DataModelFromSchemaDefinition, type GenericQueryCtx,
+  type MutationBuilder, type QueryBuilder, type SchemaDefinition,
 } from "convex/server";
 import { v, type Infer } from "convex/values";
-import { open, seal } from "./sealing";
+import { Array as Arr, Data, Option, Predicate, Struct } from "effect";
+import { openCredential, sealCredential } from "./sealing";
 import type { SystemCtx } from "./system";
 import { resourceTypeRef, type ResourceTypeRef } from "jive-abstract-resource-provider";
 
@@ -35,9 +36,8 @@ export const deviceSignInTable = defineTable({
   state: v.union(v.object({ status: v.literal("starting") }), waiting, v.object({ status: v.literal("finished"), result: terminal })),
 }).index("by_owner", ["owner"]);
 
-const deviceSchema = defineSchema({ deviceSignIns: deviceSignInTable });
-type Model = DataModelFromSchemaDefinition<typeof deviceSchema>;
-type MutationCtx = GenericMutationCtx<Model>;
+type Model = DataModelFromSchemaDefinition<SchemaDefinition<{ deviceSignIns: typeof deviceSignInTable }, true>>;
+type DatabaseCtx = Pick<GenericQueryCtx<Model>, "db">;
 type DeviceRow = Model["deviceSignIns"]["document"];
 const action: ActionBuilder<Model, "public"> = actionGeneric;
 const internalMutation: MutationBuilder<Model, "internal"> = internalMutationGeneric;
@@ -65,46 +65,51 @@ export interface DeviceCodeGrant {
   readonly deviceCode: string;
   readonly expiresAt: number;
   readonly intervalMs: number;
-  readonly verificationUrl?: string;
-  readonly verificationUrlComplete?: string;
+  /** The page the person opens; none for the default page of `DeviceVerification`. */
+  readonly maybeVerificationUrl: Option.Option<string>;
+  /** The page with the code already in it, for a system that has one. */
+  readonly maybeVerificationUrlComplete: Option.Option<string>;
 }
 
-export type DeviceSignInAttempt = Infer<typeof finishArgs>["result"];
+/** What starting the system's device authorization came to. A refusal is shown to the person as it is. */
+export type DeviceSignInStart =
+  | { readonly status: "granted"; readonly grant: DeviceCodeGrant }
+  | Infer<typeof refused>
+  | { readonly status: "failed" };
+
+/** What exchanging the device code came to. `retry`: the person hasn't approved yet, or the system asks to be polled less. */
+export type DeviceSignInAttempt =
+  | {
+      readonly status: "connected";
+      readonly account: string;
+      readonly maybeConnectionId: Option.Option<string>;
+      /** Why the sign-in this one replaced is still valid at the system. */
+      readonly maybePreviousNotEnded: Option.Option<string>;
+    }
+  | { readonly status: "denied"; readonly reason: string }
+  | { readonly status: "expired" }
+  | Infer<typeof refused>
+  | { readonly status: "retry"; readonly extraMs: number };
 
 /**
- * Approved verification origin configuration for `defineDeviceSignIn`.
- *
- * Callers may pass:
- * - `verificationUrl` alone (single static origin + default fallback URL, backward compatible),
- * - `origin` (single approved HTTPS origin, with optional default `verificationUrl`), or
- * - `origins` (multiple approved HTTPS origins, e.g. US and EU hosts, with optional default `verificationUrl`).
+ * The pages a sign-in may send a person to. Each origin is HTTPS and carries no user or password, and a page on any other
+ * origin is refused.
  */
-export type DeviceSignInOriginOptions =
-  | {
-      readonly verificationUrl: string;
-      readonly origin?: undefined;
-      readonly origins?: ReadonlyArray<string> | undefined;
-    }
-  | {
-      readonly origin: string;
-      readonly origins?: undefined;
-      readonly verificationUrl?: string | undefined;
-    }
-  | {
-      readonly origins: ReadonlyArray<string>;
-      readonly origin?: undefined;
-      readonly verificationUrl?: string | undefined;
-    };
+export type DeviceVerification = Data.TaggedEnum<{
+  /** One page. Its origin is the only one approved, and it is shown when a grant names no page. */
+  Page: { readonly url: string };
+  /** Several origins, such as a system's US and EU hosts. A default page is on one of them; with none, each grant names its page. */
+  Origins: { readonly origins: ReadonlyArray<string>; readonly maybeDefaultUrl: Option.Option<string> };
+}>;
+export const DeviceVerification = Data.taggedEnum<DeviceVerification>();
 
-export type DeviceSignInOptions = {
+export interface DeviceSignInOptions {
   readonly system: string;
   readonly name: string;
-  readonly sealingKey: () => string | undefined;
-  /**
-   * Starts the system's device authorization for `requested` (asking for `connector.request(requested)`'s scopes).
-   * A refusal, such as a type the connector doesn't offer, is shown as it is; null is a failure to start.
-   */
-  readonly begin: (input: { readonly inputs: Readonly<Record<string, string>>; readonly requested: ReadonlyArray<ResourceTypeRef> }) => Promise<DeviceCodeGrant | Infer<typeof refused> | null>;
+  readonly verification: DeviceVerification;
+  readonly maybeSealingKey: () => Option.Option<string>;
+  /** Starts the system's device authorization for `requested` (asking for `connector.request(requested)`'s scopes). */
+  readonly begin: (input: { readonly inputs: Readonly<Record<string, string>>; readonly requested: ReadonlyArray<ResourceTypeRef> }) => Promise<DeviceSignInStart>;
   /** Exchanges the device code through the component's existing guarded connection action, passing `requested` on. */
   readonly approve: (ctx: SystemCtx, input: {
     readonly owner: string;
@@ -113,21 +118,38 @@ export type DeviceSignInOptions = {
     readonly deviceCode: string;
     readonly requested: Array<ResourceTypeRef>;
   }) => Promise<DeviceSignInAttempt>;
-} & DeviceSignInOriginOptions;
+}
 
 const START_LEASE_MS = 30_000;
 const POLL_LEASE_MS = 120_000;
 const expired = { status: "expired" } as const;
-const requestOf = (ctx: MutationCtx, owner: string) => ctx.db.query("deviceSignIns")
-  .withIndex("by_owner", (q) => q.eq("owner", owner)).unique();
+const newestOf = async (ctx: DatabaseCtx, owner: string) => Option.fromNullOr(await ctx.db.query("deviceSignIns")
+  .withIndex("by_owner", (q) => q.eq("owner", owner)).unique());
+/** The owner's sign-in, if it is still the one `requestId` names. */
+const requestOf = async (ctx: DatabaseCtx, owner: string, requestId: string) =>
+  Option.filter(await newestOf(ctx, owner), (row) => row.requestId === requestId);
+/** Whether a poll holds the sign-in now. */
+const isLocked = (state: Infer<typeof waiting>, now: number): boolean => Option.exists(Option.fromUndefinedOr(state.lockedUntil), (until) => until > now);
+const requestedOf = (row: DeviceRow): Array<ResourceTypeRef> => Option.getOrElse(Option.fromUndefinedOr(row.requested), () => []);
+const defaultUrlOf = (verification: DeviceVerification): Option.Option<string> =>
+  DeviceVerification.$match(verification, { Page: ({ url }) => Option.some(url), Origins: ({ maybeDefaultUrl }) => maybeDefaultUrl });
+/** An attempt as `finishPoll` takes it and the row keeps it: a field that is none is left out. */
+const attemptOnWire = (attempt: DeviceSignInAttempt): Infer<typeof finishArgs>["result"] => {
+  if (attempt.status !== "connected") return attempt;
+  const { maybeConnectionId, maybePreviousNotEnded } = attempt;
+  return {
+    ...Struct.pick(attempt, ["status", "account"]),
+    ...Option.match(maybeConnectionId, { onNone: () => ({}), onSome: (connectionId) => ({ connectionId }) }),
+    ...Option.match(maybePreviousNotEnded, { onNone: () => ({}), onSome: (previousNotEnded) => ({ previousNotEnded }) }),
+  };
+};
 
 /** Expose these functions from the component's deviceSignIn.ts. The installing app verifies the owner and uses. */
 export function defineDeviceSignIn(input: DeviceSignInOptions) {
-  const reference = <Args extends Record<string, any>, Answer>(name: string) =>
-    makeFunctionReference<"mutation", Args, Answer>("deviceSignIn:" + name) as unknown as FunctionReference<"mutation", "internal", Args, Answer>;
+  const reference = <Args extends Record<string, unknown>, Answer>(name: string) => makeFunctionReference<"mutation", Args, Answer>("deviceSignIn:" + name);
   const refs = {
     reserve: reference<Infer<typeof reservationArgs>, Infer<typeof reserveAnswer>>("reserve"),
-    cancelStart: reference<Infer<typeof requestArgs>, null>("cancelStart"),
+    cancelStart: reference<Infer<typeof requestArgs>, void>("cancelStart"),
     activate: reference<Infer<typeof activateArgs>, Infer<typeof startAnswer>>("activate"),
     claim: reference<Infer<typeof claimArgs>, Infer<typeof claimAnswer>>("claim"),
     finishPoll: reference<Infer<typeof finishArgs>, Infer<typeof pollAnswer>>("finishPoll"),
@@ -136,14 +158,11 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
   const busy = { status: "refused", reason: `A ${input.name} sign-in is already in progress for this account.` } as const;
   const binding = (owner: string, requestId: string) => `${input.system}-device:${owner}:${requestId}`;
   function instructions(row: DeviceRow, state: Infer<typeof waiting>, now: number): Infer<typeof started> {
-    const verificationUrl = state.verificationUrl ?? input.verificationUrl;
-    if (verificationUrl === undefined) {
-      throw new Error(`device sign-in for ${input.system} has no verificationUrl`);
-    }
+    const maybeUrl = Option.orElse(Option.fromUndefinedOr(state.verificationUrl), () => defaultUrlOf(input.verification));
     return {
       status: "started", requestId: row.requestId, userCode: state.userCode,
-      verificationUrl,
-      ...(state.verificationUrlComplete === undefined ? {} : { verificationUrlComplete: state.verificationUrlComplete }),
+      verificationUrl: Option.getOrThrowWith(maybeUrl, () => new Error(`device sign-in for ${input.system} has no verificationUrl`)),
+      ...Struct.pick(state, ["verificationUrlComplete"]),
       expiresAt: row.expiresAt, pollAfterMs: Math.max(0, state.pollAt - now),
     };
   }
@@ -151,27 +170,33 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
   const start = action({
     args: { owner: v.string(), organization: v.string(), inputs: v.optional(v.record(v.string(), v.string())), requested: v.array(resourceTypeRef) },
     returns: startAnswer,
-    handler: async (ctx, { owner, organization, inputs, requested }): Promise<Infer<typeof started> | Infer<typeof refused>> => {
+    handler: async (ctx, args): Promise<Infer<typeof started> | Infer<typeof refused>> => {
+      const { owner, organization, requested } = args;
       if (requested.length === 0) return { status: "refused", reason: "a sign-in requests at least one resource type" };
       const requestId = crypto.randomUUID();
       const reservation = await ctx.runMutation(refs.reserve, { owner, organization, requestId, requested });
       if (reservation.status !== "reserved") return reservation;
-      const grant = await input.begin({ inputs: inputs ?? {}, requested }).catch(() => null);
-      if (grant !== null && "status" in grant) {
+      const inputs = Option.getOrElse(Option.fromUndefinedOr(args.inputs), () => ({}));
+      const begun = await input.begin({ inputs, requested }).catch(() => ({ status: "failed" as const }));
+      if (begun.status === "refused") {
         await ctx.runMutation(refs.cancelStart, { owner, requestId });
-        return { status: "refused", reason: grant.reason };
+        return { status: "refused", reason: begun.reason };
       }
-      if (grant === null || !validGrant(grant, input)) {
+      if (begun.status !== "granted" || !validGrant(begun.grant, input.verification)) {
         await ctx.runMutation(refs.cancelStart, { owner, requestId });
         return { status: "refused", reason: `${input.name} couldn't start authorization. Try again.` };
       }
-      const { deviceCode, ...display } = grant;
-      const sealed = await seal(input.sealingKey(), deviceCode, binding(owner, requestId));
+      const { deviceCode, maybeVerificationUrl, maybeVerificationUrlComplete } = begun.grant;
+      const sealed = await sealCredential(input.maybeSealingKey(), deviceCode, binding(owner, requestId));
       if (typeof sealed === "string") {
         await ctx.runMutation(refs.cancelStart, { owner, requestId });
         return { status: "refused", reason: `Jive couldn't protect the ${input.name} authorization request.` };
       }
-      return await ctx.runMutation(refs.activate, { owner, requestId, ...display, ...sealed });
+      return await ctx.runMutation(refs.activate, {
+        owner, requestId, ...Struct.pick(begun.grant, ["userCode", "expiresAt", "intervalMs"]), ...sealed,
+        ...Option.match(maybeVerificationUrl, { onNone: () => ({}), onSome: (verificationUrl) => ({ verificationUrl }) }),
+        ...Option.match(maybeVerificationUrlComplete, { onNone: () => ({}), onSome: (verificationUrlComplete) => ({ verificationUrlComplete }) }),
+      });
     },
   });
 
@@ -180,18 +205,20 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
     returns: reserveAnswer,
     handler: async (ctx, args) => {
       const now = Date.now();
-      const row = await requestOf(ctx, args.owner);
-      if (row?.state.status === "waiting" && (row.state.lockedUntil ?? 0) > now && row.expiresAt <= now) {
-        return busy;
-      }
-      if (row !== null && row.expiresAt > now && row.state.status !== "finished") {
-        // The same sign-in asked again is shown again; one requesting other resource types waits for this one to end.
-        if (row.organization === args.organization && row.state.status === "waiting" && sameRequested(row.requested ?? [], args.requested)) return instructions(row, row.state, now);
-        return busy;
-      }
       const reservation = { ...args, expiresAt: now + START_LEASE_MS, state: { status: "starting" as const } };
-      if (row === null) await ctx.db.insert("deviceSignIns", reservation);
-      else await ctx.db.patch(row._id, reservation);
+      const maybeRow = await newestOf(ctx, args.owner);
+      if (Option.isNone(maybeRow)) {
+        await ctx.db.insert("deviceSignIns", reservation);
+        return { status: "reserved" as const };
+      }
+      const row = maybeRow.value;
+      if (row.state.status === "waiting" && isLocked(row.state, now) && row.expiresAt <= now) return busy;
+      if (row.expiresAt > now && row.state.status !== "finished") {
+        // The same sign-in asked again is shown again; one requesting other resource types waits for this one to end.
+        if (row.organization === args.organization && row.state.status === "waiting" && sameRequested(requestedOf(row), args.requested)) return instructions(row, row.state, now);
+        return busy;
+      }
+      await ctx.db.patch(row._id, reservation);
       return { status: "reserved" as const };
     },
   });
@@ -200,9 +227,8 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
     args: requestArgs.fields,
     returns: v.null(),
     handler: async (ctx, { owner, requestId }) => {
-      const row = await requestOf(ctx, owner);
-      if (row?.requestId === requestId && row.state.status === "starting") await ctx.db.delete(row._id);
-      return null;
+      const maybeRow = await requestOf(ctx, owner, requestId);
+      if (Option.isSome(maybeRow) && maybeRow.value.state.status === "starting") await ctx.db.delete(maybeRow.value._id);
     },
   });
 
@@ -210,9 +236,10 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
     args: activateArgs.fields,
     returns: startAnswer,
     handler: async (ctx, { owner, requestId, expiresAt, ...grant }) => {
-      const row = await requestOf(ctx, owner);
+      const maybeRow = await requestOf(ctx, owner, requestId);
       const now = Date.now();
-      if (row?.requestId !== requestId || row.state.status !== "starting" || expiresAt <= now) return unavailable;
+      if (Option.isNone(maybeRow) || maybeRow.value.state.status !== "starting" || expiresAt <= now) return unavailable;
+      const row = maybeRow.value;
       const state = { status: "waiting" as const, ...grant, pollAt: now + grant.intervalMs };
       await ctx.db.patch(row._id, { expiresAt, state });
       return instructions({ ...row, expiresAt }, state, now);
@@ -221,32 +248,35 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
 
   const poll = action({
     args: { owner: v.string(), requestId: v.string(), organization: v.optional(v.string()), uses: v.array(connectionUse) },
-    returns: v.union(pending, terminal),
-    handler: async (ctx, { owner, requestId, organization, uses }): Promise<Infer<typeof pending> | Infer<typeof terminal>> => {
+    returns: pollAnswer,
+    handler: async (ctx, args): Promise<Infer<typeof pending> | Infer<typeof terminal>> => {
+      const { owner, requestId, uses } = args;
       const claimId = crypto.randomUUID();
       const claimed = await ctx.runMutation(refs.claim, {
-        owner, requestId, claimId, organizations: uses.map((use) => use.organization),
-        ...(organization === undefined ? {} : { organization }),
+        owner, requestId, claimId, organizations: uses.map((use) => use.organization), ...Struct.pick(args, ["organization"]),
       });
       if (claimed.status !== "claimed") return claimed;
-      const code = await open(input.sealingKey(), claimed, binding(owner, requestId));
+      const code = await openCredential(input.maybeSealingKey(), claimed, binding(owner, requestId));
       const result = typeof code === "string"
         ? { status: "refused" as const, reason: `Jive couldn't open the ${input.name} authorization request. Try again.` }
         : await input.approve(ctx, { owner, uses, organization: claimed.organization, deviceCode: code.plaintext, requested: claimed.requested });
-      return await ctx.runMutation(refs.finishPoll, { owner, requestId, claimId, result });
+      return await ctx.runMutation(refs.finishPoll, { owner, requestId, claimId, result: attemptOnWire(result) });
     },
   });
 
   const claim = internalMutation({
     args: claimArgs.fields,
     returns: claimAnswer,
-    handler: async (ctx, { owner, requestId, claimId, organizations, organization }) => {
-      const row = await requestOf(ctx, owner);
-      if (row?.requestId !== requestId || (organization !== undefined && row.organization !== organization) || !organizations.includes(row.organization)) return unavailable;
+    handler: async (ctx, { owner, requestId, claimId, organizations, ...args }) => {
+      const maybeRow = await requestOf(ctx, owner, requestId);
+      const maybeOrganization = Option.fromUndefinedOr(args.organization);
+      if (Option.isNone(maybeRow)) return unavailable;
+      const row = maybeRow.value;
+      if (Option.exists(maybeOrganization, (organization) => row.organization !== organization) || !organizations.includes(row.organization)) return unavailable;
       const { state } = row;
       if (state.status === "finished") return state.result;
       const now = Date.now();
-      if (state.status === "waiting" && (state.lockedUntil ?? 0) > now) {
+      if (state.status === "waiting" && isLocked(state, now)) {
         return { status: "pending" as const, pollAfterMs: Math.max(1000, state.pollAt - now) };
       }
       if (row.expiresAt <= now) {
@@ -260,29 +290,26 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
       await ctx.db.patch(row._id, {
         state: { ...state, pollAt: now + state.intervalMs, claim: claimId, lockedUntil: now + POLL_LEASE_MS },
       });
-      return { status: "claimed" as const, sealed: state.sealed, keyVersion: state.keyVersion, organization: row.organization, requested: row.requested ?? [] };
+      return { status: "claimed" as const, sealed: state.sealed, keyVersion: state.keyVersion, organization: row.organization, requested: requestedOf(row) };
     },
   });
 
   const finishPoll = internalMutation({
     args: finishArgs.fields,
-    returns: v.union(pending, terminal),
+    returns: pollAnswer,
     handler: async (ctx, { owner, requestId, claimId, result }) => {
-      const row = await requestOf(ctx, owner);
-      if (row?.requestId !== requestId || row.state.status !== "waiting" || row.state.claim !== claimId) return unavailable;
+      const maybeRow = await requestOf(ctx, owner, requestId);
+      if (Option.isNone(maybeRow)) return unavailable;
+      const row = maybeRow.value;
+      if (row.state.status !== "waiting" || !Option.contains(Option.fromUndefinedOr(row.state.claim), claimId)) return unavailable;
       const now = Date.now();
       if (result.status !== "retry" || row.expiresAt <= now) {
         const terminalResult = result.status === "retry" ? expired : result;
         await ctx.db.patch(row._id, { state: { status: "finished", result: terminalResult } });
         return terminalResult;
       }
-      const { userCode, sealed, keyVersion, verificationUrl, verificationUrlComplete } = row.state;
       const intervalMs = row.state.intervalMs + result.extraMs;
-      await ctx.db.patch(row._id, { state: {
-        status: "waiting", userCode, sealed, keyVersion, intervalMs, pollAt: now + intervalMs,
-        ...(verificationUrl === undefined ? {} : { verificationUrl }),
-        ...(verificationUrlComplete === undefined ? {} : { verificationUrlComplete }),
-      } });
+      await ctx.db.patch(row._id, { state: { ...Struct.omit(row.state, ["claim", "lockedUntil"]), intervalMs, pollAt: now + intervalMs } });
       return { status: "pending" as const, pollAfterMs: intervalMs };
     },
   });
@@ -291,9 +318,11 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
     args: presentArgs.fields,
     returns: v.union(started, v.null()),
     handler: async (ctx, { owner, organization, requestId }) => {
-      const row = await ctx.db.query("deviceSignIns").withIndex("by_owner", (q) => q.eq("owner", owner)).unique();
-      return row?.organization === organization && row.requestId === requestId && row.state.status === "waiting" && row.expiresAt > Date.now()
-        ? instructions(row, row.state, Date.now()) : null;
+      const maybeRow = await requestOf(ctx, owner, requestId);
+      if (Option.isNone(maybeRow)) return;
+      const row = maybeRow.value;
+      if (row.organization !== organization || row.state.status !== "waiting" || row.expiresAt <= Date.now()) return;
+      return instructions(row, row.state, Date.now());
     },
   });
   return { start, reserve, cancelStart, activate, poll, claim, finishPoll, present };
@@ -302,52 +331,38 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
 const sameRequested = (a: ReadonlyArray<ResourceTypeRef>, b: ReadonlyArray<ResourceTypeRef>): boolean =>
   a.length === b.length && a.every((one) => b.some((other) => other.provider === one.provider && other.resourceType === one.resourceType));
 
-function parseHttpsUrl(raw: string): URL | null {
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === "https:" && parsed.username === "" && parsed.password === "" ? parsed : null;
-  } catch {
-    return null;
-  }
+/** The address, if it is an HTTPS one that carries no user or password. */
+function httpsUrlOf(raw: string): Option.Option<URL> {
+  if (!URL.canParse(raw)) return Option.none();
+  const parsed = new URL(raw);
+  return parsed.protocol === "https:" && parsed.username === "" && parsed.password === "" ? Option.some(parsed) : Option.none();
 }
 
-function approvedOriginsOf(input: DeviceSignInOriginOptions): ReadonlySet<string> | null {
-  const rawList = input.origins !== undefined
-    ? input.origins
-    : input.origin !== undefined
-      ? [input.origin]
-      : input.verificationUrl !== undefined
-        ? [input.verificationUrl]
-        : [];
-  if (rawList.length === 0) return null;
-  const approved = new Set<string>();
-  for (const entry of rawList) {
-    const parsed = parseHttpsUrl(entry);
-    if (parsed === null) return null;
-    approved.add(parsed.origin);
-  }
-  if (input.verificationUrl !== undefined) {
-    const fallback = parseHttpsUrl(input.verificationUrl);
-    if (fallback === null || !approved.has(fallback.origin)) return null;
-  }
-  return approved;
+/** The approved origins, or none when the connector's own configuration is wrong: every page is then refused. */
+function approvedOriginsOf(verification: DeviceVerification): Option.Option<ReadonlySet<string>> {
+  const addresses = DeviceVerification.$match(verification, { Page: ({ url }) => [url], Origins: ({ origins }) => origins });
+  const maybeOrigins = Option.all(addresses.map((address) => Option.map(httpsUrlOf(address), ({ origin }) => origin)));
+  return Option.filter(Option.map(maybeOrigins, (origins) => new Set(origins)), (approved) =>
+    approved.size > 0 && Option.match(defaultUrlOf(verification), { onNone: () => true, onSome: (url) => isApproved(url, approved) }));
 }
 
-function validGrant(grant: DeviceCodeGrant, input: DeviceSignInOriginOptions): boolean {
-  const approved = approvedOriginsOf(input);
-  if (approved === null) return false;
-  if (grant.verificationUrl === undefined && input.verificationUrl === undefined) return false;
+const isApproved = (url: string, approved: ReadonlySet<string>): boolean => Option.exists(httpsUrlOf(url), ({ origin }) => approved.has(origin));
+
+function validGrant(grant: DeviceCodeGrant, verification: DeviceVerification): boolean {
+  const maybeApproved = approvedOriginsOf(verification);
+  if (Option.isNone(maybeApproved)) return false;
+  const { maybeVerificationUrl, maybeVerificationUrlComplete } = grant;
+  // A page under any other name, or that is no Option, is one nothing below reads.
+  if (!Option.isOption(maybeVerificationUrl) || !Option.isOption(maybeVerificationUrlComplete)) return false;
+  if (Predicate.hasProperty(grant, "verificationUrl") || Predicate.hasProperty(grant, "verificationUrlComplete")) return false;
+  if (Option.isNone(maybeVerificationUrl) && Option.isNone(defaultUrlOf(verification))) return false;
   if (
     grant.deviceCode.length === 0
-    || (grant.userCode.length === 0 && grant.verificationUrlComplete === undefined)
+    || (grant.userCode.length === 0 && Option.isNone(maybeVerificationUrlComplete))
     || !Number.isSafeInteger(grant.intervalMs) || grant.intervalMs < 1000
     || !Number.isSafeInteger(grant.expiresAt) || grant.expiresAt <= Date.now()
   ) {
     return false;
   }
-  return [grant.verificationUrl, grant.verificationUrlComplete].every((url) => {
-    if (url === undefined) return true;
-    const target = parseHttpsUrl(url);
-    return target !== null && approved.has(target.origin);
-  });
+  return Arr.getSomes([maybeVerificationUrl, maybeVerificationUrlComplete]).every((url) => isApproved(url, maybeApproved.value));
 }

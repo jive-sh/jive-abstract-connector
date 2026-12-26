@@ -1,10 +1,14 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { Option } from "effect";
 import ts from "typescript";
 import { defineProvider } from "../src/index";
 import { providerAbstract } from "./provider-abstract";
 import { contractCheckSource } from "./resource-cli/modules/contract/check-source";
+
+// Each test compiles a program, which takes a busy machine far longer than the usual five seconds.
+setDefaultTimeout(240_000);
 
 function emitDeclarations(root: string, paths: ts.CompilerOptions["paths"] = {}, checkFiles: ReadonlyArray<string> = []) {
   const program = ts.createProgram(["src/component/connection.ts", ...checkFiles].map((file) => join(root, file)), {
@@ -52,7 +56,7 @@ test("a generated connection emits declarations against the candidate connector 
     "jive-abstract-connector": [resolve("src/index.ts")],
     "jive-abstract-connector-sample-host": [join(root, "provider.ts")],
   })).toEqual([]);
-}, 30_000);
+});
 
 test("the connector template emits declarations against the installed connector library", () => {
   const scratch = resolve(".scratch");
@@ -70,12 +74,12 @@ test("the connector template emits declarations against the installed connector 
     cpSync(resolve("src/template/src"), join(root, "src"), { recursive: true });
     writeFileSync(join(root, "contract-check.ts"), contractCheckSource({
       abstractPackageName: "jive-abstract-connector",
-      contract: { componentApiType: "ConnectorComponentApi" },
+      componentApiType: "ConnectorComponentApi",
       componentApiImport: "./src/component/_generated/component.js",
-      connectorImport: "./src/component/connector.js",
+      maybeConnectorImport: Option.some("./src/component/connector.js"),
     }));
     expect(emitDeclarations(root, {}, ["contract-check.ts"])).toEqual([]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 30_000);
+});

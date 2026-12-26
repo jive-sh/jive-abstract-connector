@@ -6,8 +6,8 @@ function entry(path: string) {
   return { types: `./dist/${path}.d.ts`, default: `./dist/${path}.js` };
 }
 
-const optional = <A>(field: string, value: Option.Option<A>) =>
-  Option.match(value, { onNone: () => ({}), onSome: (present) => ({ [field]: present }) });
+const optional = <A>(field: string, maybeValue: Option.Option<A>) =>
+  Option.match(maybeValue, { onNone: () => ({}), onSome: (present) => ({ [field]: present }) });
 
 /**
  * The published package.json: the source manifest's own fields, the entry points the build emitted, and under

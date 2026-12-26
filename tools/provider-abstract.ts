@@ -1,6 +1,6 @@
 import { Option } from "effect";
 import type { ResourceAbstract, ScaffoldFiles } from "./resource-cli/public/abstract";
-import type { ProviderDefinition } from "jive-abstract-resource-provider";
+import type { ProviderDefinition, ResourceTypeDefinition } from "jive-abstract-resource-provider";
 
 /**
  * What a provider abstract's CLI is built from. It ships as source beside the package's library code and is imported as
@@ -20,7 +20,8 @@ export function providerAbstract(input: {
     cliName: cliNameOf(packageName),
     description: `scaffold, build, audit and publish a Jive ${provider.kind} connector: a Convex component implementing ${componentApiType}`,
     abstractPackageName: packageName,
-    contract: Option.some({ componentApiType }),
+    dependency: "development",
+    contract: Option.some({ componentApiType, maybeConnectorSource: Option.none() }),
     scaffold: connectorScaffold(input),
   };
 }
@@ -52,7 +53,7 @@ const connectorScaffold = (input: { readonly packageName: string; readonly provi
       "",
       "/** The system's code is in system.ts; the functions are in connection.ts and one file per resource type. */",
       `export const connector: ReturnType<typeof defineConnector<readonly [typeof ${exportName}], ReturnType<typeof system.tokenOf>>> =`,
-      `  defineConnector({ providers: [${exportName}], system });`,
+      `  defineConnector({ providers: [${exportName}], system, requireAccountActivation: () => false });`,
     ),
     "src/component/connection.ts": lines(
       `import { connector } from "./connector";`,
@@ -60,7 +61,7 @@ const connectorScaffold = (input: { readonly packageName: string; readonly provi
       `export const { ${CONNECTION_FUNCTIONS.filter((name) => !TYPED_CONNECTION_FUNCTIONS.includes(name)).join(", ")} } = connector.connection;`,
       ...TYPED_CONNECTION_FUNCTIONS.map((name) => `export const ${name}: typeof connector.connection.${name} = connector.connection.${name};`),
     ),
-    ...Object.fromEntries(Object.entries(provider.resourceTypes).map(([name, type]) => [`src/component/${type.module}.ts`, lines(
+    ...Object.fromEntries(Object.entries<ResourceTypeDefinition>(provider.resourceTypes).map(([name, type]) => [`src/component/${type.module}.ts`, lines(
       `import { connector } from "./connector";`,
       "",
       `export const { ${[...TYPE_FUNCTIONS, ...Object.keys(type.operations)].join(", ")} } = connector.resourceType(${JSON.stringify(name)});`,

@@ -1,5 +1,6 @@
-import type { GenericValidator } from "convex/values";
-import { Effect, Option, Result } from "effect";
+import type { GenericValidator, Infer, PropertyValidators } from "convex/values";
+import { Effect, Option, Predicate, Record, Result } from "effect";
+import type { refused } from "jive-abstract-resource-provider";
 import type { SystemFailure } from "./system";
 
 /**
@@ -8,50 +9,57 @@ import type { SystemFailure } from "./system";
  * refuses, and JSON.parse quotes its input. So everything passes here first, and what doesn't fit becomes fixed words.
  */
 
-export interface Refused {
-  readonly status: "refused";
-  readonly reason: string;
-}
+/** The validator's own type, not an interface: a connector exports functions that answer with it, and their declarations have to name it. */
+export type Refused = Infer<typeof refused>;
 
 export const refusedBecause = (reason: string): Refused => ({ status: "refused", reason });
 
 export const isRefused = (value: unknown): value is Refused =>
-  typeof value === "object" && value !== null && "status" in value && value.status === "refused" && "reason" in value && typeof value.reason === "string";
+  Predicate.hasProperty(value, "status") && value.status === "refused" && Predicate.hasProperty(value, "reason") && typeof value.reason === "string";
 
 /** Longer than any call to a system should take, and well under the refresh lock. */
 const SYSTEM_TIMEOUT = "30 seconds";
 
 /** Whether `value` is what `validator` describes, without printing it. */
-export function conforms(validator: GenericValidator, value: unknown): boolean {
-  const shape = validator as any;
+export function conforms<Shape extends GenericValidator>(validator: Shape, value: unknown): value is Infer<Shape> {
+  return hasShape(validator, value);
+}
+
+function hasShape(shape: GenericValidator, value: unknown): boolean {
   switch (shape.kind) {
     case "any": return true;
     case "string": case "id": return typeof value === "string";
     case "float64": return typeof value === "number";
     case "int64": return typeof value === "bigint";
     case "boolean": return typeof value === "boolean";
-    case "null": return value === null;
+    case "null": return Predicate.isNull(value);
     // Bytes could hold what `carries` can't read, so no answer has any.
     case "bytes": return false;
     case "literal": return value === shape.value;
-    case "array": return Array.isArray(value) && value.every((one) => conforms(shape.element, one));
-    case "union": return shape.members.some((member: GenericValidator) => conforms(member, value));
-    case "record": return isPlain(value) && Object.entries(value).every(([key, one]) => conforms(shape.key, key) && conforms(shape.value, one));
-    case "object": {
-      if (!isPlain(value)) return false;
-      const present = Object.entries(value).filter(([, one]) => one !== undefined);
-      return present.every(([name]) => Object.hasOwn(shape.fields, name))
-        && Object.entries<any>(shape.fields).every(([name, field]) => {
-          const one = (value as Record<string, unknown>)[name];
-          return one === undefined ? field.isOptional === "optional" : conforms(field, one);
-        });
-    }
+    case "array": return Array.isArray(value) && value.every((one) => hasShape(shape.element, one));
+    case "union": return shape.members.some((member) => hasShape(member, value));
+    case "record": return isPlain(value) && Object.entries(value).every(([key, one]) => hasShape(shape.key, key) && hasShape(shape.value, one));
+    case "object": return isPlain(value) && hasFields(shape.fields, value);
     default: return false;
   }
 }
 
-const isPlain = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value) && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+/** Whether `value` has every field `fields` requires, each of its shape, and none it doesn't declare. */
+function hasFields(fields: PropertyValidators, value: Readonly<Record<string, unknown>>): boolean {
+  const present = Record.getSomes(Record.map(value, Option.fromUndefinedOr));
+  return Object.keys(present).every((name) => Object.hasOwn(fields, name))
+    && Object.entries(fields).every(([name, field]) => Option.match(Record.get(present, name), {
+      onNone: () => field.isOptional === "optional",
+      onSome: (one) => hasShape(field, one),
+    }));
+}
+
+/** An object written as one, and no class's: only its own fields are in the answer. */
+const isPlain = (value: unknown): value is Readonly<Record<string, unknown>> => {
+  if (!Predicate.isObject(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || Predicate.isNull(prototype);
+};
 
 /**
  * Whether any text in `value` holds one of `secrets`, or it holds bytes, which aren't read. An encoded or split secret
@@ -61,7 +69,7 @@ export function carries(value: unknown, secrets: ReadonlyArray<string>): boolean
   if (typeof value === "string") return secrets.some((secret) => secret !== "" && value.includes(secret));
   if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return true;
   if (Array.isArray(value)) return value.some((one) => carries(one, secrets));
-  if (typeof value === "object" && value !== null) return Object.entries(value).some(([name, one]) => carries(name, secrets) || carries(one, secrets));
+  if (Predicate.isObject(value)) return Object.entries(value).some(([name, one]) => carries(name, secrets) || carries(one, secrets));
   return false;
 }
 
@@ -87,10 +95,13 @@ export const inItsWords = (doing: string, secrets: ReadonlyArray<string>) => ({ 
   typeof message !== "string" || carries(message, secrets) ? `${doing} failed` : message;
 
 /** One of the connector's declared reasons, or none: for a call that makes a credential the component doesn't know yet. */
-export const inDeclaredWords = (doing: string, refusals: Readonly<Record<string, string>>) => ({ code }: SystemFailure): string =>
-  code !== undefined && Object.hasOwn(refusals, code) ? `${doing} failed: ${refusals[code]}` : `${doing} failed`;
+export const inDeclaredWords = (doing: string, refusals: Readonly<Record<string, string>>) => ({ maybeCode }: SystemFailure): string =>
+  Option.match(Option.flatMap(maybeCode, (code) => Record.get(refusals, code)), {
+    onNone: () => `${doing} failed`,
+    onSome: (reason) => `${doing} failed: ${reason}`,
+  });
 
 /** A system's answer as the component may return it: of its declared shape, and holding no part of the credential. */
-export function answered<A>(doing: string, validator: GenericValidator, secrets: ReadonlyArray<string>, answer: A): A | Refused {
+export function answered<Shape extends GenericValidator>(doing: string, validator: Shape, secrets: ReadonlyArray<string>, answer: unknown): Infer<Shape> | Refused {
   return conforms(validator, answer) && !carries(answer, secrets) ? answer : refusedBecause(`${doing} gave an answer that can't be returned`);
 }

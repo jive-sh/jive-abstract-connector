@@ -6,10 +6,12 @@
 export type { Connect, ConnectFailed, ConnectHost, ConnectPage, Credential } from "./internal/public/connect";
 export {
   CONNECTOR_OAUTH_CALLBACK_PATH,
+  ConnectorSignInResultSchema,
   type ConnectorConnectDeclaration,
   type ConnectorDeclaration,
   type ConnectorIdentity,
   type ConnectorInput,
+  type ConnectorSignIn,
   type ConnectorSignInResult,
   type ConnectorSignInStep,
   type ConnectorSignInSteps,
@@ -40,15 +42,16 @@ export {
   listedOf,
   missing,
   offer,
+  OPERATION_DEFAULTS,
   passkeyApproval,
   personNeeded,
-  readSegmentedIdMetadata,
+  getSegmentedIdMetadata,
   refused,
   RESERVED_OPERATION_ARGUMENTS,
   RESOURCE_PROVIDER_MANIFEST_KEY,
   RESOURCE_PROVIDER_PACKAGE_PREFIX,
   ResourceProviderManifestSchema,
-  resourceTypeNamed,
+  getResourceType,
   resourceTypeRef,
   segmentedId,
   SerializedIdArgumentSchema,
@@ -93,13 +96,25 @@ export {
 } from "./internal/public/provider-schema";
 export { defineConnector } from "./internal/public/connector";
 export { connectionTables } from "./internal/public/tables";
-export type { ConnectorSystem, SystemCall, SystemCredential, SystemCtx, SystemEnsured, SystemFailure, SystemRequest, SystemResource } from "./internal/public/system";
-export { open, seal, type SealedCredential, type SealingFailure } from "./internal/public/sealing";
+export type {
+  ConnectorSystem,
+  SystemCall,
+  SystemCredential,
+  SystemCtx,
+  SystemEnsured,
+  SystemFailure,
+  SystemJobCredential,
+  SystemPasskeyApproval,
+  SystemRequest,
+  SystemResource,
+} from "./internal/public/system";
+export { openCredential, sealCredential, type SealedCredential, type SealingFailure } from "./internal/public/sealing";
 export {
   defineDeviceSignIn,
   deviceSignInTable,
+  DeviceVerification,
   type DeviceCodeGrant,
   type DeviceSignInAttempt,
   type DeviceSignInOptions,
-  type DeviceSignInOriginOptions,
+  type DeviceSignInStart,
 } from "./internal/public/device-sign-in";

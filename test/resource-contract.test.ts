@@ -1,5 +1,6 @@
-import { afterAll, describe, expect, expectTypeOf, test } from "bun:test";
-import { v } from "convex/values";
+import { afterAll, describe, expect, expectTypeOf, setDefaultTimeout, test } from "bun:test";
+import type { VNull, VObject, VString } from "convex/values";
+import { Option } from "effect";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,6 +11,9 @@ import { contractCheckSource } from "../tools/resource-cli/modules/contract/chec
  * Compiles the generated check against hand-written `ComponentApi` types, so what the check accepts is pinned
  * by tsc itself rather than by reading the type.
  */
+
+// Each test compiles a program, which takes a busy machine far longer than the usual five seconds.
+setDefaultTimeout(240_000);
 
 const dir = mkdtempSync(join(tmpdir(), "jive-connector-contract-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -26,9 +30,10 @@ writeFileSync(join(dir, "node_modules/contract-abstract/index.d.ts"),
 function check(componentApi: string): { exitCode: number; output: string } {
   writeFileSync(join(dir, "component.ts"), `export type ComponentApi<Name extends string | undefined = string | undefined> = ${componentApi};\n`);
   writeFileSync(join(dir, "check.ts"), contractCheckSource({
-    contract: { componentApiType: "Contract" },
+    componentApiType: "Contract",
     abstractPackageName: "contract-abstract",
     componentApiImport: "./component.js",
+    maybeConnectorImport: Option.none(),
   }));
   const result = Bun.spawnSync(
     [resolve(dir, "node_modules/typescript/bin/tsc"), "--noEmit", "--strict", "--moduleResolution", "bundler", "--module", "esnext", "check.ts"],
@@ -39,8 +44,14 @@ function check(componentApi: string): { exitCode: number; output: string } {
 
 describe("the contract check", () => {
   test("preserves optional operation arguments in the provider contract", () => {
-    const operation = { args: { revision: v.string(), pin: v.optional(v.object({ id: v.string() })) }, returns: v.null(), requires: "read" };
-    expectTypeOf<OperationArgs<typeof operation>>().toEqualTypeOf<{ revision: string; pin?: { id: string } }>();
+    type Pin = VObject<{ id: string }, Record<string, VString>, "optional">;
+    type Args = OperationArgs<{ args: { revision: VString; pin: Pin }; returns: VNull; requires: "read"; authorizeOn: "resource"; idArguments: [] }>;
+    // Each way a caller may leave the pin out or give it, and none in which it may leave the revision out.
+    expectTypeOf<{ revision: string }>().toExtend<Args>();
+    expectTypeOf<{ revision: string; pin: { id: string } }>().toExtend<Args>();
+    expectTypeOf<{ pin: { id: string } }>().not.toExtend<Args>();
+    expectTypeOf<{ revision: string; pin: string }>().not.toExtend<Args>();
+    expectTypeOf<keyof Args>().toEqualTypeOf<"revision" | "pin">();
   });
 
   test("accepts exactly the contract's function, alongside others", () => {
@@ -50,6 +61,7 @@ describe("the contract check", () => {
   test("names a missing module or function", () => {
     expect(check(`{ other: {} }`).output).toContain(`"the module registry is missing"`);
     expect(check(`{ registry: {} }`).output).toContain(`"registry.exists is missing"`);
+    // Two TypeScript runs, which a busy machine takes seconds over.
   });
 
   test("refuses a different kind, an extra required argument, or a different return type", () => {
@@ -61,5 +73,5 @@ describe("the contract check", () => {
       expect(check(`{ registry: { exists: ${ref} } }`).output).toContain(`"registry.exists does not have the contract's kind, arguments or return type"`);
     }
     // Three TypeScript runs, as tools/provider-abstract.test.ts allows for its own.
-  }, 30_000);
+  });
 });

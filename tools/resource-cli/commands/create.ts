@@ -1,11 +1,11 @@
-import { Effect, Option, pipe } from "effect";
+import { Effect, Option, Predicate, pipe } from "effect";
 import { effunct } from "effective-modules";
 import { Cli } from "jive-abstract-library";
 import { basename, resolve } from "node:path";
 import { layerLive } from "../common/layer";
 import { resourceModules } from "../modules";
 import type { ResourceAbstract } from "../public/abstract";
-import { defaultComponentName, isComponentName } from "../public/scaffold";
+import { componentNameFor, isComponentName } from "../public/scaffold";
 
 /** `<cli> create <directory>`: scaffolds a new resource package of this abstract's kind. */
 export function createCommand(abstract: ResourceAbstract) {
@@ -18,13 +18,12 @@ export function createCommand(abstract: ResourceAbstract) {
       "no-install": Cli.flag.boolean({ description: "only write the files: skip adding the abstract, installing, and generating the component's code" }),
     },
     *run({ flags, args }) {
-      const directoryArg = args[0];
-      if (directoryArg === undefined || args.length > 1) {
+      if (!Predicate.isTupleOf(args, 1)) {
         return yield* Effect.andThen(Effect.logError(usage), Effect.fail(new Cli.CliError({ message: usage, exitCode: 2 })));
       }
-      const directory = resolve(directoryArg);
+      const directory = resolve(args[0]);
       const packageName = Option.getOrElse(flags.name, () => basename(directory));
-      const maybeComponentName = Option.orElse(flags.component, () => Option.fromUndefinedOr(defaultComponentName(packageName)));
+      const maybeComponentName = Option.orElse(flags.component, () => componentNameFor(packageName));
       yield* pipe(
         effunct(function* () {
           if (Option.isNone(maybeComponentName) || !isComponentName(maybeComponentName.value)) {

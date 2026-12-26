@@ -1,4 +1,4 @@
-import type { Effect } from "effect";
+import type { Effect, Option } from "effect";
 
 /**
  * What every system's account is to a connector: what the system issued, when it stops working, and whether
@@ -6,8 +6,8 @@ import type { Effect } from "effect";
  */
 export type Credential = {
   readonly blob: string;
-  /** Milliseconds since the epoch; null for one that doesn't expire. */
-  readonly expiresAt: number | null;
+  /** Milliseconds since the epoch; none for one that doesn't expire. */
+  readonly maybeExpiresAt: Option.Option<number>;
   readonly refreshable: boolean;
 };
 

@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Option, pipe } from "effect";
+import { Effect, FileSystem, Formatter, Option, Record, Schema, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { resolve } from "node:path";
 import { ensureNpm, planNpmRelease, publishPackage, releaseDistTag, releaseVersion, type DeployPlan, type PipelineContext } from "jive-abstract-library";
@@ -12,10 +12,13 @@ const PROVIDER_HOSTS = { Github: "github.com", Gitlab: "gitlab.com" } as const s
 /** The registry the package publishes to, when its manifest names one rather than using npm's configured registry. */
 function registryOf(packageJson: PackageJson): Option.Option<string> {
   return pipe(
-    Option.flatMap(packageJson.publishConfig, (config) => Option.fromNullishOr(config["registry"])),
+    Option.flatMap(packageJson.publishConfig, Record.get("registry")),
     Option.map((registry) => String(registry)),
   );
 }
+
+/** The built manifest, with every field it has, in its order. */
+const decodeManifest = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)));
 
 export class ReleaseImpl extends implementing(resourceModules.Release)
   .uses(FileSystem.FileSystem)
@@ -42,17 +45,14 @@ export class ReleaseImpl extends implementing(resourceModules.Release)
       return yield* Effect.fail(`${packageJson.name}@${version} is already published. Bump "version" in package.json.`);
     }
 
-    const manifest = yield* Effect.try({
-      try: () => JSON.parse(text) as Record<string, unknown>,
-      catch: (e) => `${manifestPath} is not valid JSON: ${(e as Error).message}`,
-    });
+    const manifest = yield* pipe(decodeManifest(text), Effect.mapError((error) => `${manifestPath} is not a JSON object: ${error.message}`));
     // npm's provenance check for trusted publishing compares this with the repository that ran the workflow.
     const repository = {
       type: "git",
       url: `git+https://${PROVIDER_HOSTS[context.provider]}/${context.repository.owner}/${context.repository.name}.git`,
     };
     yield* pipe(
-      fs.writeFileString(manifestPath, `${JSON.stringify({ ...manifest, repository }, null, 2)}\n`),
+      fs.writeFileString(manifestPath, `${Formatter.formatJson({ ...manifest, repository }, { space: 2 })}\n`),
       Effect.mapError((e) => `Cannot write ${manifestPath}: ${e.message}`),
     );
 

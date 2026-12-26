@@ -3,7 +3,7 @@
   "license": "MIT",
   "name": "jive-abstract-connector",
   "description": "The Jive abstract every connector extends: what a connection is (connect code, credential, refresh, issuing a job's credential), how a provider declares its resource types and their CRUD interfaces, and the Convex component shape a connector implements.",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "type": "module",
   "peerDependencies": {
     "convex": "^1.48.0",
@@ -15,13 +15,13 @@
     "convex": "^1.48.0",
     "convex-test": "0.0.75",
     "effect": "^4.0.0",
-    "jive-abstract-abstraction": "0.4.0",
+    "jive-abstract-abstraction": "0.5.1",
     "typescript": "^5.9.3"
   },
   "scripts": {
     "jive:cicd:get-config": "jive-library cicd get-config",
     "jive:cicd:build": "jive-abstraction cicd build",
-    "jive:cicd:audit": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.tools.json && bun test src tools test",
+    "jive:cicd:audit": "jive-abstraction cicd audit && tsc --noEmit -p src/entrypoints/tsconfig.json",
     "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-library cicd upload-artifacts",
     "jive:cicd:deploy": "jive-library cicd deploy",
@@ -55,7 +55,8 @@
       "daemons": [],
       "copy": [
         "README.md",
-        "tools"
+        "tools",
+        "tsconfig.package.json"
       ],
       "provisionWithJive": null
     }
@@ -63,7 +64,7 @@
   "dependencies": {
     "@effect/platform-bun": "^4.0.0",
     "effective-modules": "0.3.1-effect4",
-    "jive-abstract-library": "0.16.1",
-    "jive-abstract-resource-provider": "0.1.0"
+    "jive-abstract-library": "0.19.1",
+    "jive-abstract-resource-provider": "0.2.0"
   }
 }

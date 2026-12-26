@@ -295,7 +295,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           caller: { holder: string; organization: string };
           connection: string;
-          parent: {};
+          parent: { section: string };
         },
         | { resources: Array<{ id: string }>; status: "listed" }
         | { reason: string; status: "refused" },

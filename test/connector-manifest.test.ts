@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { defineComponent } from "convex/server";
 import { v } from "convex/values";
-import { Effect, pipe, Result, Schema } from "effect";
+import { Effect, Option, Record, Result, Schema, pipe } from "effect";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { connectorAbstract } from "../src/internal/cli/abstract";
@@ -13,22 +13,26 @@ import { ConnectorIdentitySchema, connectorManifestOf } from "../tools/resource-
 import { PackageJsonSchema } from "../tools/resource-cli/public/manifest";
 import { commonScaffoldFiles } from "../tools/resource-cli/public/scaffold";
 
-/** Identities as published connectors write them: GitHub's with its connect hosts, DigitalOcean's with a choice. */
+/** Identities as connectors write them: GitHub's with its connect hosts, DigitalOcean's with a choice. */
 const githubIdentity = {
   system: "github", name: "GitHub", connectHosts: ["extension", "app"],
-  connect: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] },
+  signIn: { _tag: "Offered", declaration: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] } },
 };
 const digitalOceanIdentity = {
   system: "digitalocean", name: "DigitalOcean",
-  connect: { inputs: [{ name: "region", input: { _tag: "Choice", options: ["nyc2", "ams3"] } }], steps: [{ kind: "oauth-pkce" }, { kind: "done" }] },
+  signIn: {
+    _tag: "Offered",
+    declaration: { inputs: [{ name: "region", input: { _tag: "Choice", options: ["nyc2", "ams3"] } }], steps: [{ kind: "oauth-pkce" }, { kind: "done" }] },
+  },
 };
+const NO_IDENTITY = "The main entry exports no ConnectorIdentity: export the connector's identity (its system, name and signIn) from src/client/index.ts";
 const component = defineComponent("github", {
   env: { CONNECTION_KEY: v.optional(v.string()), REQUIRE_ACCOUNT_ACTIVATION: v.optional(v.literal("true")), GITHUB_API_URL: v.optional(v.string()) },
 });
 
 describe("the jive.connector block, from a built connector's modules", () => {
   test("names the one identity among the entry's exports, and the component's name and variables in order", () => {
-    const entry = { githubIdentity, credentialFor: () => null, EVERY_RESOURCE_TYPE: ["repository"], githubOAuth: { authorizationEndpoint: "https://github.com/login/oauth/authorize", scopes: [] } };
+    const entry = { githubIdentity, credentialFor: () => {}, EVERY_RESOURCE_TYPE: ["repository"], githubOAuth: { authorizationEndpoint: "https://github.com/login/oauth/authorize", scopes: [] } };
     expect(connectorManifestOf({ entry, component })).toEqual(Result.succeed({
       identity: "githubIdentity", component: "github", environment: ["CONNECTION_KEY", "REQUIRE_ACCOUNT_ACTIVATION", "GITHUB_API_URL"],
     }));
@@ -40,16 +44,17 @@ describe("the jive.connector block, from a built connector's modules", () => {
   });
 
   test.each([
-    { name: "no export", entry: {}, reason: "The main entry exports no ConnectorIdentity: export the connector's identity (its system, name and connect) from src/client/index.ts" },
-    { name: "a value with no connect", entry: { almostIdentity: { system: "github", name: "GitHub" } }, reason: "The main entry exports no ConnectorIdentity: export the connector's identity (its system, name and connect) from src/client/index.ts" },
-    { name: "sign-in steps out of order", entry: { almostIdentity: { ...githubIdentity, connect: { inputs: [], steps: [{ kind: "done" }, { kind: "device-code" }] } } }, reason: "The main entry exports no ConnectorIdentity: export the connector's identity (its system, name and connect) from src/client/index.ts" },
+    { name: "no export", entry: {}, reason: NO_IDENTITY },
+    { name: "a value with no signIn", entry: { almostIdentity: { system: "github", name: "GitHub" } }, reason: NO_IDENTITY },
+    { name: "an identity as versions before 0.13.0 wrote it", entry: { almostIdentity: { system: "github", name: "GitHub", connect: { inputs: [], steps: [{ kind: "done" }] } } }, reason: NO_IDENTITY },
+    { name: "sign-in steps out of order", entry: { almostIdentity: { ...githubIdentity, signIn: { _tag: "Offered", declaration: { inputs: [], steps: [{ kind: "done" }, { kind: "device-code" }] } } } }, reason: NO_IDENTITY },
     { name: "two identities", entry: { githubIdentity, legacyIdentity: digitalOceanIdentity }, reason: "The main entry exports more than one ConnectorIdentity (githubIdentity, legacyIdentity): export only the connector's own" },
   ])("refuses an entry with $name", ({ entry, reason }) => {
     expect(connectorManifestOf({ entry, component })).toEqual(Result.fail(reason));
   });
 
   test("refuses a component config whose default export isn't a component definition", () => {
-    for (const notComponent of [undefined, {}, { export: () => ({ nameless: true }) }, { export: () => { throw new Error("no"); } }]) {
+    for (const notComponent of [JSON.parse("null"), {}, { export: () => ({ nameless: true }) }, { export: () => { throw new Error("no"); } }]) {
       expect(connectorManifestOf({ entry: { githubIdentity }, component: notComponent }))
         .toEqual(Result.fail(`The default export of src/component/convex.config.ts isn't a component definition this Convex can analyze: export default defineComponent("<name>", { env })`));
     }
@@ -82,7 +87,7 @@ describe("reading the built files", () => {
   test("loads the built main entry and component config as an installing app imports them", async () => {
     mkdirSync(join(root, "dist/client"), { recursive: true });
     mkdirSync(join(root, "dist/component"), { recursive: true });
-    writeFileSync(join(root, "dist/identity.js"), `export const sampleIdentity = { system: "sample", name: "Sample", connect: null };\n`);
+    writeFileSync(join(root, "dist/identity.js"), `export const sampleIdentity = { system: "sample", name: "Sample", signIn: { _tag: "NotOffered" } };\n`);
     // Extensionless, as tsc emits a connector's relative imports.
     writeFileSync(join(root, "dist/client/index.js"), `export { sampleIdentity } from "../identity";\nexport const sampleScopes = ["read"];\n`);
     writeFileSync(join(root, "dist/component/convex.config.js"), [
@@ -102,9 +107,14 @@ describe("reading the built files", () => {
   });
 });
 
+/** A scaffolded file's text; throws for one that isn't there. */
+const fileIn = (files: Readonly<Record<string, string>>, path: string): string => Option.getOrThrow(Record.get(files, path));
+
 describe("the published manifest", () => {
+  const Source = Schema.StructWithRest(Schema.Struct({ jive: Schema.Record(Schema.String, Schema.Unknown) }), [Schema.Record(Schema.String, Schema.Unknown)]);
   const files = commonScaffoldFiles(connectorAbstract, { packageName: "jive-connector-sample", componentName: "sample" });
-  const packageJson = Schema.decodeUnknownSync(PackageJsonSchema)(JSON.parse(files["package.json"]!));
+  const source = Schema.decodeUnknownSync(Schema.fromJsonString(Source))(fileIn(files, "package.json"));
+  const packageJson = Schema.decodeUnknownSync(PackageJsonSchema)(source);
 
   test("carries jive.connector, the main entry and sideEffects false", () => {
     const connector = { identity: "sampleIdentity", component: "sample", environment: ["CONNECTION_KEY"] };
@@ -114,7 +124,6 @@ describe("the published manifest", () => {
   });
 
   test("a source package.json may not set jive.connector, which the build writes", () => {
-    const source = JSON.parse(files["package.json"]!);
     expect(() => Schema.decodeUnknownSync(PackageJsonSchema)({ ...source, jive: { ...source.jive, connector: { identity: "x", component: "x", environment: [] } } })).toThrow();
   });
 });
@@ -126,9 +135,9 @@ describe("the build", () => {
     const root = mkdtempSync(join(scratch, "no-main-entry-"));
     try {
       const scaffolded = commonScaffoldFiles(connectorAbstract, { packageName: "jive-connector-sample", componentName: "sample" });
-      writeFileSync(join(root, "package.json"), scaffolded["package.json"]!);
+      writeFileSync(join(root, "package.json"), fileIn(scaffolded, "package.json"));
       mkdirSync(join(root, "src/component/_generated"), { recursive: true });
-      writeFileSync(join(root, "src/component/convex.config.ts"), scaffolded["src/component/convex.config.ts"]!);
+      writeFileSync(join(root, "src/component/convex.config.ts"), fileIn(scaffolded, "src/component/convex.config.ts"));
       writeFileSync(join(root, "src/component/_generated/component.ts"), "export type ComponentApi = {};\n");
       const built = Bun.spawnSync(["bun", resolve(import.meta.dir, "../src/entrypoints/jive-connector.ts"), "cicd", "build"], { cwd: root, stdout: "pipe", stderr: "pipe" });
       expect(built.exitCode).not.toBe(0);
@@ -143,7 +152,7 @@ describe("the build", () => {
 describe("jive-connector create", () => {
   test("scaffolds a main entry exporting the connector's identity under its component's name", () => {
     const scaffolded = connectorAbstract.scaffold({ packageName: "jive-connector-acme", componentName: "acme" });
-    expect(scaffolded["src/client/index.ts"]).toContain("export const acmeIdentity = {");
-    expect(scaffolded["src/client/index.ts"]).not.toContain("exampleConnector");
+    expect(fileIn(scaffolded, "src/client/index.ts")).toContain("export const acmeIdentity: ConnectorIdentity = {");
+    expect(fileIn(scaffolded, "src/client/index.ts")).not.toContain("exampleConnector");
   });
 });

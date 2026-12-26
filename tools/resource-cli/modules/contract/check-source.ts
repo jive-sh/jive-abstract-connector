@@ -1,4 +1,4 @@
-import type { ResourceContract } from "../../public/abstract";
+import { Option } from "effect";
 
 /**
  * The TypeScript file whose compilation is the contract check. A component name is fixed so both sides of the
@@ -6,18 +6,19 @@ import type { ResourceContract } from "../../public/abstract";
  * the other is too weak: an extra required argument would pass).
  */
 export function contractCheckSource(input: {
-  readonly contract: ResourceContract;
+  readonly componentApiType: string;
   readonly abstractPackageName: string;
   readonly componentApiImport: string;
-  readonly connectorImport?: string | undefined;
+  /** For a connector, what its `connector` is imported from: the contract is then checked for the providers it declares. */
+  readonly maybeConnectorImport: Option.Option<string>;
 }): string {
-  const { componentApiType } = input.contract;
-  const providerArgument = input.connectorImport === undefined ? "" : "typeof connector.providers, ";
+  const { componentApiType, maybeConnectorImport } = input;
+  const providerArgument = Option.isSome(maybeConnectorImport) ? "typeof connector.providers, " : "";
   const contractType = `${componentApiType}<${providerArgument}"resource">`;
   return [
     `import type { ComponentApi } from ${JSON.stringify(input.componentApiImport)};`,
     `import type { ${componentApiType} } from ${JSON.stringify(input.abstractPackageName)};`,
-    ...(input.connectorImport === undefined ? [] : [`import type { connector } from ${JSON.stringify(input.connectorImport)};`]),
+    ...Option.match(maybeConnectorImport, { onNone: () => [], onSome: (connectorImport) => [`import type { connector } from ${JSON.stringify(connectorImport)};`] }),
     ``,
     `type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;`,
     ``,

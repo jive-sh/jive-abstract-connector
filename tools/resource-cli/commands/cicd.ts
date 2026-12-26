@@ -1,4 +1,5 @@
 import { Effect, Option, Schema } from "effect";
+import { runLibraryHook } from "jive-abstract-library";
 import { makeCicdCommand, makeDeployCommand, makeDeployPlanCommand, makePipelineCommand } from "../common/command";
 import { resourceModules } from "../modules";
 import type { ResourceAbstract } from "../public/abstract";
@@ -39,10 +40,10 @@ export function cicdCommands(abstract: ResourceAbstract) {
 
   const audit = makeCicdCommand(
     "audit",
-    "typecheck the package, check the committed generated code is current, and push the example app with the built package installed to a local Convex backend",
+    "run jive-abstract-library's audit (type check, tests, lint and format check), check the committed generated code is current, and push the example app with the built package installed to a local Convex backend",
     function* () {
       const packageJson = yield* (yield* resourceModules.Package).load();
-      yield* (yield* resourceModules.TypeScript).compile({ project: "tsconfig.json", purpose: "typecheck the package" });
+      yield* runLibraryHook("audit");
       yield* (yield* resourceModules.ComponentPackage).checkGeneratedCodeCurrent();
       yield* (yield* resourceModules.ExampleApp).pushWithBuiltPackage(packageJson);
       yield* Effect.log("Audit complete");

@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Option, pipe } from "effect";
+import { Effect, FileSystem, Formatter, Option, Record, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { resolve } from "node:path";
 import { AUDIT_APP_DIR, EXAMPLE_APP_DIR, OUTDIR, PACKAGE_OUTDIR } from "../../common/constants";
@@ -35,10 +35,9 @@ export class ExampleAppImpl extends implementing(resourceModules.ExampleApp)
     yield* fsOp(fs.copy(EXAMPLE_APP_DIR, `${AUDIT_APP_DIR}/convex`));
     yield* fsOp(fs.remove(`${AUDIT_APP_DIR}/convex/_generated`, { recursive: true, force: true }));
 
-    const devDependency = (name: string) =>
-      Option.flatMap(packageJson.devDependencies, (record) => Option.fromNullishOr(record[name]));
-    const typescript = devDependency("typescript");
-    yield* fsOp(fs.writeFileString(`${AUDIT_APP_DIR}/package.json`, `${JSON.stringify({
+    const devDependency = (name: string) => Option.flatMap(packageJson.devDependencies, Record.get(name));
+    const maybeTypescript = devDependency("typescript");
+    yield* fsOp(fs.writeFileString(`${AUDIT_APP_DIR}/package.json`, `${Formatter.formatJson({
       name: "audit-app",
       private: true,
       type: "module",
@@ -46,8 +45,8 @@ export class ExampleAppImpl extends implementing(resourceModules.ExampleApp)
         convex: Option.getOrElse(devDependency("convex"), () => "*"),
         [packageJson.name]: `file:../${TARBALL}`,
       },
-      ...Option.match(typescript, { onNone: () => ({}), onSome: (range) => ({ devDependencies: { typescript: range } }) }),
-    }, null, 2)}\n`));
+      ...Option.match(maybeTypescript, { onNone: () => ({}), onSome: (range) => ({ devDependencies: { typescript: range } }) }),
+    }, { space: 2 })}\n`));
 
     yield* Effect.log(`Installing the built ${packageJson.name} into ${AUDIT_APP_DIR}, a copy of ${EXAMPLE_APP_DIR}`);
     yield* this.dependencies.Process.run({

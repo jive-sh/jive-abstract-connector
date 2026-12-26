@@ -1,0 +1,150 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { Record } from "effect";
+import { currentEnvironment } from "jive-abstract-library";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+import { jive, version } from "../package.json";
+import { devDependencies as templateDevDependencies, dependencies as templateDependencies } from "../src/template/package.json";
+
+/**
+ * The audit a connector gets, run as its pipeline runs it: on a new connector as `jive create` and `jive-connector create` make
+ * it, then with one mistake at a time, each of which must fail it. A stand-in for `bunx` answers for the Convex CLI, so no test
+ * here starts a backend: the audit's own checks of the generated code and the example app come after the library's.
+ */
+
+// An audit starts a type check, a test run and the linter, and these tests run them side by side.
+const TIMEOUT_MS = 240_000;
+
+const checkout = resolve(import.meta.dir, "..");
+const CLI = join(checkout, "src/entrypoints/jive-connector.ts");
+const ABSTRACT = "jive-abstract-connector";
+/** Outside this repository, whose .gitignore and node_modules folder would hide a connector in it from the linter. */
+const scratch = realpathSync(mkdtempSync(join(tmpdir(), "created-connector-")));
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+const bin = join(scratch, "bin");
+mkdirSync(bin);
+writeFileSync(join(bin, "bunx"), '#!/bin/sh\necho "bunx $*"\n');
+chmodSync(join(bin, "bunx"), 0o755);
+/** This process's environment without a Convex credential: no test here may reach a deployment. */
+const environment = Record.map(
+  Record.filter(currentEnvironment(), (_, name) => !name.startsWith("CONVEX_")),
+  (value, name) => (name === "PATH" ? `${bin}:${value}` : value),
+);
+
+async function run(command: ReadonlyArray<string>, cwd: string): Promise<{ readonly exitCode: number; readonly output: string }> {
+  const child = Bun.spawn([...command], { cwd, env: environment, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  return { exitCode, output: stdout + stderr };
+}
+
+/** Names as long as a system's can be, so a line that a longer name makes too long is found here. */
+const names = { packageName: "jive-connector-continuous-integration", componentName: "continuousIntegration" };
+
+/** The sample as `jive create connector` renders it: each literal of `jive.abstract.replacements`, replaced. */
+function fromTemplate(connector: string): void {
+  const template = join(checkout, "src/template");
+  const literals = Object.entries(jive.abstract.replacements).map(([literal, input]) => ({ literal, value: input === "packageName" ? names.packageName : names.componentName }));
+  for (const entry of readdirSync(template, { recursive: true, withFileTypes: true }).filter((each) => each.isFile())) {
+    const from = join(entry.parentPath, entry.name);
+    const to = join(connector, relative(template, from));
+    mkdirSync(dirname(to), { recursive: true });
+    writeFileSync(to, literals.reduce((text, { literal, value }) => text.replaceAll(literal, value), readFileSync(from, "utf8")));
+  }
+}
+
+/** What `jive-connector create` writes, before it installs anything, with the code Convex generates for it. */
+async function fromCli(connector: string): Promise<void> {
+  const { exitCode, output } = await run([process.execPath, CLI, "create", connector, "--name", names.packageName, "--component", names.componentName, "--no-install"], checkout);
+  expect({ exitCode, output: exitCode === 0 ? "" : output }).toEqual({ exitCode: 0, output: "" });
+  cpSync(join(checkout, "src/template/src/component/_generated"), join(connector, "src/component/_generated"), { recursive: true });
+}
+
+/** This checkout's source as the package the build makes of it, for `connector` to import. */
+function installAbstract(connector: string): void {
+  const installed = join(connector, "node_modules", ABSTRACT);
+  mkdirSync(installed);
+  writeFileSync(join(installed, "package.json"), JSON.stringify({ name: ABSTRACT, version, type: "module", exports: { ".": "./src/index.ts", "./tsconfig.package.json": "./tsconfig.package.json" } }));
+  for (const shipped of ["src", "tsconfig.package.json"]) symlinkSync(join(checkout, shipped), join(installed, shipped));
+}
+
+/** A new connector as a clone and `bun install` leave it: this checkout stands in for the abstract, and what it has installed for the rest. */
+async function newConnector(name: string, make: (connector: string) => void | Promise<void>): Promise<string> {
+  const connector = join(scratch, name);
+  mkdirSync(connector);
+  await make(connector);
+  mkdirSync(join(connector, "node_modules"));
+  const installed = join(checkout, "node_modules");
+  for (const entry of readdirSync(installed).filter((each) => each !== ABSTRACT)) symlinkSync(join(installed, entry), join(connector, "node_modules", entry));
+  installAbstract(connector);
+  expect((await run(["git", "init", "--quiet", "."], connector)).exitCode).toBe(0);
+  return connector;
+}
+
+async function audit(connector: string): Promise<{ readonly exitCode: number; readonly output: string }> {
+  expect((await run(["git", "add", "--all"], connector)).exitCode).toBe(0);
+  return await run([process.execPath, CLI, "cicd", "audit"], connector);
+}
+
+describe("a new connector's audit", () => {
+  test.concurrent.each([
+    { name: "jive create connector", make: fromTemplate },
+    { name: "jive-connector create", make: fromCli },
+  ])(
+    "passes the library's checks as $name makes it, then checks the generated code",
+    async ({ name, make }) => {
+      const { output } = await audit(await newConnector(name.replaceAll(" ", "-"), make));
+      expect(output).toContain("--noEmit -p tsconfig.json");
+      expect(output).toContain("0 problem(s) in ");
+      expect(output).not.toContain("✗ bun fmt failed");
+      expect(output).not.toContain("leave out");
+      // The example app is type-checked as Convex reads it, by a tsconfig.json of its own.
+      expect(output).toContain("example/convex/tsconfig.json: 1 in example/");
+      expect(output).not.toContain("in no tsconfig");
+      // Then the connector's own checks, up to the one that needs a build.
+      expect(output).toContain("bunx convex codegen --component-dir ./src/component");
+      expect(output).toEndWith("✗ dist/package has no built package: run the jive:cicd:build hook first\n");
+    },
+    TIMEOUT_MS,
+  );
+
+  const mistakes: ReadonlyArray<{ readonly name: string; readonly file: string; readonly text: string; readonly says: ReadonlyArray<string> }> = [
+    { name: "a null", file: "src/component/broken.ts", text: "export const broken = null;\n", says: ["null is banned", "src/component/broken.ts:1:23", "✗ bun lint failed"] },
+    {
+      name: "a document used as Convex gives it",
+      file: "src/component/broken.ts",
+      text: 'import { query } from "./_generated/server";\n\nexport const broken = query({ args: {}, handler: async (ctx) => [await ctx.db.query("grants").first()] });\n',
+      says: ["This can be null: pass it to Option.fromNullOr right here.  no-inferred-nullish", "✗ type-aware rules failed"],
+    },
+    {
+      name: "an Option whose name doesn't start with maybe",
+      file: "src/component/broken.ts",
+      text: 'import { Option } from "effect";\n\nexport const broken = Option.some(1);\n',
+      says: ["start its name with maybe, as in maybeBroken.  maybe-prefix", "✗ type-aware rules failed"],
+    },
+    { name: "a file that isn't formatted", file: "src/component/broken.ts", text: "export const broken = [1,2]\n", says: ["src/component/broken.ts\n", "✗ bun fmt failed"] },
+    { name: "a type error in a test", file: "test/broken.ts", text: "export const broken: string = 1;\n", says: ["test/broken.ts(1,14): error TS2322", "✗ tsc exited"] },
+  ];
+  mistakes.forEach(({ name, file, text, says }, index) => {
+    test.concurrent(
+      `fails on ${name}, before the connector's own checks`,
+      async () => {
+        const connector = await newConnector(`mistake-${index}`, fromTemplate);
+        mkdirSync(dirname(join(connector, file)), { recursive: true });
+        writeFileSync(join(connector, file), text);
+        const { exitCode, output } = await audit(connector);
+        for (const each of says) expect(output).toContain(each);
+        expect(output).not.toContain("bunx convex");
+        expect(output).toEndWith("✗ jive-library cicd audit exited 1\n");
+        expect(exitCode).toBe(1);
+      },
+      TIMEOUT_MS,
+    );
+  });
+});
+
+test("the sample connector names this version, and the types its tsconfig.json asks for", () => {
+  expect(templateDependencies[ABSTRACT]).toBe(version);
+  expect(Object.keys(templateDevDependencies)).toContain("@types/bun");
+});

@@ -1,4 +1,4 @@
-import { Option, Schema } from "effect";
+import { Option, Record, Schema, Struct } from "effect";
 import { GENERATED_PACKAGE_JSON_FIELDS, makeJivePackageJsonSchema } from "jive-abstract-library";
 import { CONNECTOR_MANIFEST_KEY } from "./connector-manifest";
 
@@ -15,12 +15,10 @@ import { CONNECTOR_MANIFEST_KEY } from "./connector-manifest";
  */
 export const GENERATED_FIELDS = [...GENERATED_PACKAGE_JSON_FIELDS, "main", "module", "types", "sideEffects"] as const;
 
-const generatedFields = Object.fromEntries(
-  GENERATED_FIELDS.map((field) => [field, Schema.optionalKey(Schema.Never)]),
-) as { readonly [Field in (typeof GENERATED_FIELDS)[number]]: Schema.optionalKey<typeof Schema.Never> };
+const generatedFields = Struct.Record(GENERATED_FIELDS, Schema.optionalKey(Schema.Never));
 
-function hasConvex(dependencies: Option.Option<Readonly<Record<string, string>>>): boolean {
-  return Option.exists(dependencies, (record) => record["convex"] !== undefined);
+function hasConvex(maybeDependencies: Option.Option<Readonly<Record<string, string>>>): boolean {
+  return Option.exists(maybeDependencies, Record.has("convex"));
 }
 
 /**
@@ -36,7 +34,7 @@ export const PackageJsonSchema = Schema.Struct({
       ...(hasConvex(packageJson.peerDependencies) ? [] : [`"convex" must be in peerDependencies: the installing app's copy runs the component`]),
       ...(hasConvex(packageJson.devDependencies) ? [] : [`"convex" must be in devDependencies: building and auditing the component run it`]),
     ];
-    return problems.length === 0 ? undefined : problems.join("\n");
+    return problems.length === 0 ? true : problems.join("\n");
   }),
 );
 export type PackageJson = typeof PackageJsonSchema.Type;

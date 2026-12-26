@@ -1,4 +1,4 @@
-import { Result, Schema } from "effect";
+import { Array as Arr, Option, Predicate, Result, Schema, pipe } from "effect";
 import { CLIENT_ENTRYPOINT, COMPONENT_CONFIG_FILE } from "../common/constants";
 
 /**
@@ -46,7 +46,10 @@ const ConnectorSignInStepsSchema = Schema.Union([
 export const ConnectorIdentitySchema = Schema.Struct({
   system: Schema.String,
   name: Schema.String,
-  connect: Schema.NullOr(Schema.Struct({ inputs: Schema.Array(ConnectorInputSchema), steps: ConnectorSignInStepsSchema })),
+  signIn: Schema.Union([
+    Schema.Struct({ _tag: Schema.Literal("NotOffered") }),
+    Schema.Struct({ _tag: Schema.Literal("Offered"), declaration: Schema.Struct({ inputs: Schema.Array(ConnectorInputSchema), steps: ConnectorSignInStepsSchema }) }),
+  ]),
 });
 
 /**
@@ -56,23 +59,23 @@ export const ConnectorIdentitySchema = Schema.Struct({
  */
 const ComponentAnalysisSchema = Schema.Struct({
   name: Schema.String,
-  envVars: Schema.optionalKey(Schema.Array(Schema.Tuple([Schema.String, Schema.Unknown]))),
+  envVars: Schema.OptionFromOptionalKey(Schema.Array(Schema.Tuple([Schema.String, Schema.Unknown]))),
 });
 
 const isIdentity = Schema.is(ConnectorIdentitySchema);
 
 const NOT_A_COMPONENT = `The default export of ${COMPONENT_CONFIG_FILE} isn't a component definition this Convex can analyze: export default defineComponent("<name>", { env })`;
 
+const isDefinition = (component: unknown): component is { export(): unknown } =>
+  Predicate.hasProperty(component, "export") && Predicate.isFunction(component.export);
+
 const analysisOf = (component: unknown): Result.Result<typeof ComponentAnalysisSchema.Type, string> => {
-  const analyze = typeof component === "object" && component !== null ? (component as { readonly export?: unknown }).export : undefined;
-  if (typeof analyze !== "function") return Result.fail(NOT_A_COMPONENT);
-  let analysis: unknown;
-  try {
-    analysis = analyze.call(component);
-  } catch {
-    return Result.fail(NOT_A_COMPONENT);
-  }
-  return Result.mapError(Schema.decodeUnknownResult(ComponentAnalysisSchema)(analysis), () => NOT_A_COMPONENT);
+  if (!isDefinition(component)) return Result.fail(NOT_A_COMPONENT);
+  return pipe(
+    Result.try(() => component.export()),
+    Result.flatMap(Schema.decodeUnknownResult(ComponentAnalysisSchema)),
+    Result.mapError(() => NOT_A_COMPONENT),
+  );
 };
 
 /**
@@ -85,16 +88,17 @@ export const connectorManifestOf = (input: {
   readonly component: unknown;
 }): Result.Result<ConnectorManifest, string> => Result.gen(function* () {
   const identities = Object.entries(input.entry).filter(([, value]) => isIdentity(value)).map(([name]) => name).sort();
-  if (identities.length === 0) {
-    return yield* Result.fail(`The main entry exports no ConnectorIdentity: export the connector's identity (its system, name and connect) from ${CLIENT_ENTRYPOINT}`);
+  if (Arr.isArrayEmpty(identities)) {
+    return yield* Result.fail(`The main entry exports no ConnectorIdentity: export the connector's identity (its system, name and signIn) from ${CLIENT_ENTRYPOINT}`);
   }
-  if (identities.length > 1) {
+  if (!Predicate.isTupleOf(identities, 1)) {
     return yield* Result.fail(`The main entry exports more than one ConnectorIdentity (${identities.join(", ")}): export only the connector's own`);
   }
+  const [identity] = identities;
   const analysis = yield* analysisOf(input.component);
-  const declared = analysis.envVars === undefined ? [] : analysis.envVars.map(([name]) => name);
+  const declared = pipe(analysis.envVars, Option.getOrElse(() => []), Arr.map(([name]) => name));
   return yield* Result.mapError(
-    Schema.decodeUnknownResult(ConnectorManifestSchema)({ identity: identities[0], component: analysis.name, environment: declared }),
-    () => `The identity's export (${identities[0]}), the component's name (${analysis.name}) and its environment variables (${declared.join(", ")}) must be names an organization can import and mount`,
+    Schema.decodeUnknownResult(ConnectorManifestSchema)({ identity, component: analysis.name, environment: declared }),
+    () => `The identity's export (${identity}), the component's name (${analysis.name}) and its environment variables (${declared.join(", ")}) must be names an organization can import and mount`,
   );
 });

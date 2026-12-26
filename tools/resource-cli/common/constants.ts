@@ -29,3 +29,5 @@ export const LOCAL_DEPLOYMENT_ENV = { CONVEX_AGENT_MODE: "anonymous" } as const;
 /** The Convex release scaffolded packages start on; 1.39.0 added component environment variables. */
 export const CONVEX_VERSION_RANGE = "^1.48.0";
 export const TYPESCRIPT_VERSION_RANGE = "^5.9.3";
+/** The shared tsconfig names Bun's types, which tests and Convex's web globals use. */
+export const BUN_TYPES_VERSION_RANGE = "^1.3.14";

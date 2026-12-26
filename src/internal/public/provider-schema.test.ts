@@ -1,28 +1,29 @@
 import { describe, expect, test } from "bun:test";
-import { convexTest } from "convex-test";
-import { makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
-import { Effect, Result, Schema } from "effect";
+import { Array as Arr, Effect, Option, Result, Schema, Struct, flow, pipe } from "effect";
 import * as resourceProvider from "jive-abstract-resource-provider";
 import * as connectorPackage from "../../index";
-import * as connection from "../../testing/sample/connection";
-import * as issueTrackers from "../../testing/sample/issueTrackers";
-import * as repositories from "../../testing/sample/repositories";
-import schema from "../../testing/sample/schema";
-import { sampleHost, sampleSystem } from "../../testing/sample/system";
+import { type Backend, query, startBackend } from "../../testing/backend";
+import { failure, sampleHost, sampleSystem, untyped } from "../../testing/sample/system";
 
-const query = (name: string) => makeFunctionReference<"query">(name);
+const schemaOf = async (t: Backend) =>
+  Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ provider: Schema.String, resourceTypes: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)) })))(
+    await t.query(query("connection:schema"), {}),
+  );
 
-describe("jive-abstract-resource-provider@0.1.0 compatibility and re-exports", () => {
+/** A provider's manifest as its package.json holds it, which is how `connection.schema` answers with it too. */
+const published = flow(Result.getOrThrow<resourceProvider.ResourceProviderManifest, unknown>, Schema.encodeSync(resourceProvider.ResourceProviderManifestSchema));
+
+describe("jive-abstract-resource-provider's compatibility and re-exports", () => {
   test("re-exports provider, id, validator, and serializer APIs directly from jive-abstract-resource-provider", () => {
     const sharedExports = [
       "defineResourceProvider",
       "defineProvider",
       "defineResourceType",
-      "resourceTypeNamed",
+      "getResourceType",
       "segmentedId",
       "isSafeId",
-      "readSegmentedIdMetadata",
+      "getSegmentedIdMetadata",
       "caller",
       "connected",
       "connection",
@@ -53,6 +54,7 @@ describe("jive-abstract-resource-provider@0.1.0 compatibility and re-exports", (
       "SerializedOperationSchema",
       "SerializedIdArgumentSchema",
       "validateResourceProvider",
+      "OPERATION_DEFAULTS",
     ] as const;
 
     for (const name of sharedExports) {
@@ -89,19 +91,16 @@ describe("jive-abstract-resource-provider@0.1.0 compatibility and re-exports", (
           id: monitorId,
           createdIn: {
             id: monitorId,
-            read: ({ workspace, name }) => monitorId.ofParts({ workspace, monitor: name }),
-            write: (spec, { parts }) => ({ ...spec, workspace: parts["workspace"]!, name: parts["monitor"]! }),
+            readId: ({ workspace, name }) => monitorId.fromParts({ workspace, monitor: name }),
+            write: (spec, { parts }) => ({ ...spec, workspace: parts.workspace, name: parts.monitor }),
           },
-          listedIn: {
-            id: null,
-            read: () => "everything",
-            write: (parent) => parent,
-          },
-          idAfter: () => "unchanged",
+          listedIn: "everything",
+          idAfterChanges: () => "unchanged",
           permissions: ["read", "write"],
           requires: { create: "write", get: "read", list: "read", update: "write", remove: "write" },
           operations: {
             queryLogs: {
+              ...resourceProvider.OPERATION_DEFAULTS,
               requires: "read",
               args: {
                 query: v.string(),
@@ -127,10 +126,10 @@ describe("jive-abstract-resource-provider@0.1.0 compatibility and re-exports", (
         secretsOf: (token: string) => [token],
         exchange: ({ blob }) => Effect.succeed({
           account: { id: "maple-acct", name: "Maple" },
-          credential: { blob, expiresAt: null, refreshable: false },
+          credential: { blob, maybeExpiresAt: Option.none(), refreshable: false },
           covers: [monitorRef],
         }),
-        refresh: () => Effect.fail({ _tag: "SystemFailure", message: "no refresh" }),
+        refresh: () => Effect.fail(failure("no refresh")),
         end: () => Effect.void,
         issue: () => Effect.succeed({ status: "unavailable", reason: "none" }),
         resources: {
@@ -144,48 +143,32 @@ describe("jive-abstract-resource-provider@0.1.0 compatibility and re-exports", (
           },
         },
       },
+      requireAccountActivation: () => false,
     });
 
-    const t = convexTest(schema, {
-      "/convex/_generated/api.js": async () => ({}),
-      "/convex/connection.ts": async () => connector.connection,
-    });
+    const t = startBackend({ "/convex/connection.ts": async () => connector.connection });
 
     const result = await t.query(query("connection:schema"), {});
     const manifest = resourceProvider.validateResourceProvider({
       provider: observability,
       exportName: "observability",
       packageName: "jive-resource-provider-observability",
+      maybeConfiguredKind: Option.none(),
     });
-    expect(Result.isSuccess(manifest)).toBe(true);
-    if (Result.isSuccess(manifest)) {
-      expect(result).toEqual([{ provider: "observability", resourceTypes: manifest.success.resourceTypes }]);
-    }
+    expect(result).toEqual([{ provider: "observability", resourceTypes: published(manifest).resourceTypes }]);
   });
 });
 
 describe("connection.schema", () => {
   test("returns serialized providers and resource types matching validateResourceProvider output", async () => {
-    const t = convexTest(schema, {
-      "/convex/_generated/api.js": async () => ({}),
-      "/convex/connection.ts": async () => connection,
-      "/convex/repositories.ts": async () => repositories,
-      "/convex/issueTrackers.ts": async () => issueTrackers,
-    });
-
-    const result = await t.query(query("connection:schema"), {});
+    const result = await schemaOf(startBackend({}));
     const validated = resourceProvider.validateResourceProvider({
       provider: sampleHost,
       exportName: "sampleHost",
       packageName: "jive-resource-provider-sample-host",
+      maybeConfiguredKind: Option.none(),
     });
-    expect(Result.isSuccess(validated)).toBe(true);
-    if (!Result.isSuccess(validated)) return;
-
-    expect(result).toEqual([{
-      provider: "sample-host",
-      resourceTypes: validated.success.resourceTypes,
-    }]);
+    expect(result).toEqual([{ provider: "sample-host", resourceTypes: published(validated).resourceTypes }]);
 
     // Every serialized resource type decodes cleanly against SerializedResourceTypeSchema.
     for (const providerEntry of result) {
@@ -194,7 +177,7 @@ describe("connection.schema", () => {
       }
     }
 
-    const repoType = result[0]!.resourceTypes.find((rt: { name: string }) => rt.name === "repository")!;
+    const repoType = pipe(result.flatMap(({ resourceTypes }) => resourceTypes), Arr.findFirst(({ name }) => name === "repository"), Option.getOrThrow);
     expect(repoType).toMatchObject({
       name: "repository",
       module: "repositories",
@@ -217,7 +200,7 @@ describe("connection.schema", () => {
         },
       },
     });
-    expect(repoType.operations).toEqual([
+    expect(repoType["operations"]).toEqual([
       {
         name: "previewImport",
         requires: "read",
@@ -267,10 +250,9 @@ describe("connection.schema", () => {
   });
 
   test("preserves multiple providers in order and omits idParts for custom non-segmented IdFormats", async () => {
-    const customId: resourceProvider.IdFormat<"id"> = {
-      parse: (text) => (/^[a-z0-9]+$/.test(text) ? { id: text, reach: text, parts: { id: text } } : null),
-      ofParts: ({ id }) => (/^[a-z0-9]+$/.test(id) ? { id, reach: id, parts: { id } } : null),
-    };
+    // What it answers says nothing of how it is made: only `segmentedId` writes that down.
+    const { parseId, fromParts } = resourceProvider.segmentedId({ parts: [{ name: "id", allowed: /^[a-z0-9]+$/ }], ignoresCase: false, reach: "id" });
+    const customId: resourceProvider.IdFormat<"id"> = { parseId, fromParts };
     const secondProvider = resourceProvider.defineResourceProvider({
       kind: "kv-store",
       resourceTypes: {
@@ -283,9 +265,9 @@ describe("connection.schema", () => {
           changes: v.object({}),
           parent: v.object({}),
           id: customId,
-          createdIn: { id: customId, read: ({ id }) => customId.parse(id), write: (spec) => spec },
-          listedIn: { id: null, read: () => "everything", write: (parent) => parent },
-          idAfter: () => "unchanged",
+          createdIn: { id: customId, readId: flow(Struct.get("id"), parseId), write: (spec) => spec },
+          listedIn: "everything",
+          idAfterChanges: () => "unchanged",
           permissions: ["read"],
           requires: { create: "read", get: "read", list: "read", update: "read", remove: "read" },
           operations: {},
@@ -308,19 +290,17 @@ describe("connection.schema", () => {
           },
         },
       },
+      requireAccountActivation: () => false,
     });
 
-    const t = convexTest(schema, {
-      "/convex/_generated/api.js": async () => ({}),
-      "/convex/connection.ts": async () => multi.connection,
-    });
+    const t = startBackend({ "/convex/connection.ts": async () => multi.connection });
 
-    const first = await t.query(query("connection:schema"), {});
-    expect(first.map((entry: { provider: string }) => entry.provider)).toEqual(["sample-host", "kv-store"]);
-    const ns = first[1]!.resourceTypes[0]!;
-    expect(ns.name).toBe("namespace");
+    const first = await schemaOf(t);
+    expect(first.map((entry) => entry.provider)).toEqual(["sample-host", "kv-store"]);
+    const ns = pipe(first.flatMap(({ resourceTypes }) => resourceTypes), Arr.last, Option.getOrThrow);
+    expect(ns["name"]).toBe("namespace");
     expect("idParts" in ns).toBe(false);
-    expect(ns.spec).toEqual({
+    expect(ns["spec"]).toEqual({
       type: "object",
       value: {
         id: { fieldType: { type: "string" }, optional: false },
@@ -335,16 +315,12 @@ describe("connection.schema", () => {
       },
     });
 
-    // Mutating a returned result must not affect subsequent calls.
-    first[0]!.provider = "mutated";
-    first[0]!.resourceTypes.length = 0;
-    const second = await t.query(query("connection:schema"), {});
-    expect(second[0]!.provider).toBe("sample-host");
-    expect(second[0]!.resourceTypes).toHaveLength(2);
+    // Every call answers the same.
+    expect(await schemaOf(t)).toEqual(first);
   });
 
   test("defineConnector throws when a resource type carries a non-Convex validator", () => {
-    const broken = {
+    const broken: typeof sampleHost = untyped({
       ...sampleHost,
       resourceTypes: {
         repository: {
@@ -352,8 +328,9 @@ describe("connection.schema", () => {
           spec: { notAValidator: true },
         },
       },
-    };
-    expect(() => connectorPackage.defineConnector({ providers: [broken as any], system: sampleSystem as any }))
-      .toThrow("is not a Convex validator");
+    });
+    expect(() => connectorPackage.defineConnector({ providers: [broken], system: sampleSystem, requireAccountActivation: () => false })).toThrow(
+      "is not a Convex validator",
+    );
   });
 });

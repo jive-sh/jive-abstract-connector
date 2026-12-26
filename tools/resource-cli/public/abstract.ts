@@ -27,7 +27,7 @@ export interface ResourceContract {
    */
   readonly componentApiType: string;
   /** For a connector, the module exporting its `defineConnector` result. */
-  readonly connectorSource?: string;
+  readonly maybeConnectorSource: Option.Option<string>;
 }
 
 /**
@@ -44,8 +44,8 @@ export interface ResourceAbstract {
    * the version recorded is whatever the registry serves, not one written down here.
    */
   readonly abstractPackageName: string;
-  /** True when the built component depends on the abstract at runtime. */
-  readonly runtimeDependency?: true;
+  /** Whether the built component imports the abstract, or only its build does. */
+  readonly dependency: "runtime" | "development";
   readonly contract: Option.Option<ResourceContract>;
   /**
    * The component's functions and the example app's, written over the files every resource gets (the

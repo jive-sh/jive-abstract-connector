@@ -1,5 +1,5 @@
 import type { FunctionReference } from "convex/server";
-import type { v } from "convex/values";
+import type { Infer, ObjectType, VNull, VObject, VString, v } from "convex/values";
 import type { ComponentApi as TemplateComponentApi } from "../../template/src/component/_generated/component";
 import type { sampleHost } from "../../testing/sample/system";
 import type { ConnectorComponentApi, ConnectorConnectionApi, ResourceTypeApi } from "../../index";
@@ -18,13 +18,17 @@ type Expected = FunctionReference<"action", "internal", {
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 type Check<T extends true> = T;
 export type ArchiveLinkMatchesCodegen = Check<Equal<ResourceTypeApi<WithArchive, "resource">["archiveLink"], Expected>>;
-export type ParentOperationMatchesCodegen = Check<Equal<ResourceTypeApi<Repository, "resource">["previewImport"], FunctionReference<"action", "internal", {
-  caller: { holder: string; organization: string };
-  connection: string;
-  id: string;
-  spec: { name: string };
-  source?: string;
-}, null | { status: "refused"; reason: string }, "resource">>>;
+/** What codegen writes for an argument a caller may leave out and for an answer of nothing, said with Convex's own types. */
+type ParentArgs = ObjectType<{
+  caller: VObject<{ holder: string; organization: string }, Record<string, VString>>;
+  connection: VString;
+  id: VString;
+  spec: VObject<{ name: string }, Record<string, VString>>;
+  source: VString<string, "optional">;
+}>;
+export type ParentOperationMatchesCodegen = Check<
+  Equal<ResourceTypeApi<Repository, "resource">["previewImport"], FunctionReference<"action", "internal", ParentArgs, Infer<VNull> | { status: "refused"; reason: string }, "resource">>
+>;
 
 type TwoProviders = readonly [
   { kind: "git-host"; resourceTypes: Pick<typeof sampleHost.resourceTypes, "repository"> },
