@@ -94,7 +94,16 @@ test("the connector template emits declarations against the installed connector 
         maybeConnectorImport: Option.some("./src/component/connector.js"),
       }),
     );
-    expect(emitDeclarations(root, {}, ["contract-check.ts"])).toEqual([]);
+    // A connector may export what it makes of a resource's functions without naming the type, which TypeScript then writes out.
+    writeFileSync(
+      join(root, "src/component/unnamed.ts"),
+      [
+        'import type { ProviderDefinition, SystemResource } from "jive-abstract-connector";',
+        'type Resource = SystemResource<ProviderDefinition["resourceTypes"][string], string>;',
+        "export const functionsOf = ({ create, get, list, update, remove }: Resource) => ({ create, get, list, update, remove });",
+      ].join("\n"),
+    );
+    expect(emitDeclarations(root, {}, ["contract-check.ts", "src/component/unnamed.ts"])).toEqual([]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -59,6 +59,6 @@ export class ReleaseImpl extends implementing(resourceModules.Release).uses(File
 
     yield* Effect.log(`Publishing ${packageJson.name}@${version} under "${distTag}" to ${Option.getOrElse(registryOf(packageJson), () => "npm's registry")}`);
     yield* ensureNpm();
-    yield* publishPackage({ packageDir: resolve(PACKAGE_OUTDIR), outDir: resolve(OUTDIR), version, distTag, provisionWithJive: Option.none() });
+    yield* publishPackage({ packageDir: resolve(PACKAGE_OUTDIR), outDir: resolve(OUTDIR), version, distTag });
   }
 }

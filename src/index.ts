@@ -123,6 +123,7 @@ export { connectionTables } from "./internal/public/tables";
 export {
   signInExpired,
   type ConnectorSystem,
+  type OnId,
   type SetupStep,
   type SignInExpired,
   type SystemCall,

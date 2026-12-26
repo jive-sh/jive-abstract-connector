@@ -181,7 +181,7 @@ export interface SetupStep<Token> {
 }
 
 /** The parsed id a call is on. */
-interface OnId {
+export interface OnId {
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
 }

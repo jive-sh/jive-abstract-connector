@@ -284,6 +284,20 @@ person's own browser and succeeds with what the component exchanges. It runs in 
 fill pages, or in the Jive app, which can only open the system's page. The person's part is that page's own one click;
 connect code approves nothing for them.
 
+## Upgrading a connector
+
+A new version of this package can add functions to every connector's component, or change what they take and answer. The
+connector's committed `src/component/_generated` then no longer describes its component, and its build fails with a line such
+as "connection.schema does not have the contract's kind, arguments or return type". To take a new version:
+
+1. Raise `jive-abstract-connector` in `package.json`, and run `bun install`.
+2. Run `bun run codegen`, and commit what it changes in `src/component/_generated`.
+3. Run `bun run jive:cicd:build`, then `bun run jive:cicd:audit`. The audit needs the build, since the example app imports the
+   connector by its package name.
+
+For 0.16.0, step 2 adds twelve lines to `component.ts` in a connector on 0.14.0, one line in one on 0.15.0, and nothing in one
+on 0.15.1. None of Jive's own connectors had to change any other code for it.
+
 ## Developing
 
 - `bun run jive:cicd:audit` type-checks, tests, [lints and format-checks](https://github.com/jive-sh/jive-abstract-library#the-shared-lint-and-format-settings)

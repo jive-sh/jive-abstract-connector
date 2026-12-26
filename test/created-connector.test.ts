@@ -94,6 +94,17 @@ async function newConnector(name: string, make: (connector: string) => void | Pr
   return connector;
 }
 
+/**
+ * The connector's package as far as a type check needs it, since a real build runs the TypeScript that this `bunx` stands in for. It
+ * is not in dist/package, so the audit still ends at the check that needs the real one, before it installs anything.
+ */
+function addBuiltPackage(connector: string): void {
+  const built = join(connector, "dist/for-type-check");
+  mkdirSync(built, { recursive: true });
+  writeFileSync(join(built, "package.json"), JSON.stringify({ name: names.packageName, exports: { "./convex.config.js": { types: "./convex.config.ts" } } }));
+  writeFileSync(join(built, "convex.config.ts"), 'export { default } from "../../src/component/convex.config";\n');
+}
+
 async function audit(connector: string): Promise<{ readonly exitCode: number; readonly output: string }> {
   expect((await run(["git", "add", "--all"], connector)).exitCode).toBe(0);
   return await run([process.execPath, CLI, "cicd", "audit"], connector);
@@ -106,17 +117,29 @@ describe("a new connector's audit", () => {
   ])(
     "passes the library's checks as $name makes it, then checks the generated code",
     async ({ name, make }) => {
-      const { output } = await audit(await newConnector(name.replaceAll(" ", "-"), make));
+      const connector = await newConnector(name.replaceAll(" ", "-"), make);
+      addBuiltPackage(connector);
+      const { output } = await audit(connector);
       expect(output).toContain("--noEmit -p tsconfig.json");
       expect(output).toContain("0 problem(s) in ");
       expect(output).not.toContain("✗ bun fmt failed");
-      expect(output).not.toContain("leave out");
       // The example app is type-checked as Convex reads it, by a tsconfig.json of its own.
-      expect(output).toContain("example/convex/tsconfig.json: 1 in example/");
-      expect(output).not.toContain("in no tsconfig");
+      expect(output).toContain("Type-checking 1 TypeScript file(s) more with the options of example/convex/tsconfig.json");
+      expect(output).not.toContain("error TS");
       // Then the connector's own checks, up to the one that needs a build.
       expect(output).toContain("bunx convex codegen --component-dir ./src/component");
       expect(output).toEndWith("✗ dist/package has no built package: run the jive:cicd:build hook first\n");
+    },
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "fails before the first build, since the example app imports the package as the build leaves it",
+    async () => {
+      const { exitCode, output } = await audit(await newConnector("not-built", fromTemplate));
+      expect(Bun.stripANSI(output)).toContain(`error TS2307: Cannot find module '${names.packageName}/convex.config.js'`);
+      expect(output).toEndWith("✗ jive-library cicd audit exited 1\n");
+      expect(exitCode).toBe(1);
     },
     TIMEOUT_MS,
   );
@@ -158,6 +181,7 @@ describe("a new connector's audit", () => {
       `fails on ${name}, before the connector's own checks`,
       async () => {
         const connector = await newConnector(`mistake-${index}`, fromTemplate);
+        addBuiltPackage(connector);
         mkdirSync(dirname(join(connector, file)), { recursive: true });
         writeFileSync(join(connector, file), text);
         const { exitCode, output } = await audit(connector);
