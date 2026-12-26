@@ -12,7 +12,10 @@ const schemaOf = async (t: Backend) =>
   );
 
 /** A provider's manifest as its package.json holds it, which is how `connection.schema` answers with it too. */
-const published = flow(Result.getOrThrow<resourceProvider.ResourceProviderManifest, unknown>, Schema.encodeSync(resourceProvider.ResourceProviderManifestSchema));
+const published = flow(
+  Result.getOrThrow<resourceProvider.ResourceProviderManifest, unknown>,
+  Schema.encodeSync(resourceProvider.ResourceProviderManifestSchema),
+);
 
 describe("jive-abstract-resource-provider's compatibility and re-exports", () => {
   test("re-exports provider, id, validator, and serializer APIs directly from jive-abstract-resource-provider", () => {
@@ -124,11 +127,12 @@ describe("jive-abstract-resource-provider's compatibility and re-exports", () =>
         credentialFor: () => ({ request: { scopes: ["monitors:read"], parameters: {} }, warning: "Can read monitors." }),
         tokenOf: (blob): string => blob,
         secretsOf: (token: string) => [token],
-        exchange: ({ blob }) => Effect.succeed({
-          account: { id: "maple-acct", name: "Maple" },
-          credential: { blob, maybeExpiresAt: Option.none(), refreshable: false },
-          covers: [monitorRef],
-        }),
+        exchange: ({ blob }) =>
+          Effect.succeed({
+            account: { id: "maple-acct", name: "Maple" },
+            credential: { blob, maybeExpiresAt: Option.none(), refreshable: false },
+            covers: [monitorRef],
+          }),
         refresh: () => Effect.fail(failure("no refresh")),
         end: () => Effect.void,
         issue: () => Effect.succeed({ status: "unavailable", reason: "none" }),
@@ -177,7 +181,11 @@ describe("connection.schema", () => {
       }
     }
 
-    const repoType = pipe(result.flatMap(({ resourceTypes }) => resourceTypes), Arr.findFirst(({ name }) => name === "repository"), Option.getOrThrow);
+    const repoType = pipe(
+      result.flatMap(({ resourceTypes }) => resourceTypes),
+      Arr.findFirst(({ name }) => name === "repository"),
+      Option.getOrThrow,
+    );
     expect(repoType).toMatchObject({
       name: "repository",
       module: "repositories",
@@ -297,7 +305,11 @@ describe("connection.schema", () => {
 
     const first = await schemaOf(t);
     expect(first.map((entry) => entry.provider)).toEqual(["sample-host", "kv-store"]);
-    const ns = pipe(first.flatMap(({ resourceTypes }) => resourceTypes), Arr.last, Option.getOrThrow);
+    const ns = pipe(
+      first.flatMap(({ resourceTypes }) => resourceTypes),
+      Arr.last,
+      Option.getOrThrow,
+    );
     expect(ns["name"]).toBe("namespace");
     expect("idParts" in ns).toBe(false);
     expect(ns["spec"]).toEqual({

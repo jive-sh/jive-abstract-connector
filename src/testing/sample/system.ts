@@ -1,8 +1,23 @@
 import { v } from "convex/values";
 import { Effect, Option, Record, Schema, Struct, flow, pipe } from "effect";
-import { defineProvider, defineResourceType, segmentedId, type ConnectorSystem, type ResourceTypeDefinition, type SystemCredential, type SystemFailure } from "../../index";
+import {
+  defineProvider,
+  defineResourceType,
+  segmentedId,
+  type ConnectorSystem,
+  type ResourceTypeDefinition,
+  type SystemCredential,
+  type SystemFailure,
+} from "../../index";
 
-const repositoryId = segmentedId({ parts: [{ name: "organization", allowed: /^[A-Za-z0-9-]+$/ }, { name: "name", allowed: /^[A-Za-z0-9._-]+$/ }], ignoresCase: true, reach: "organization" });
+const repositoryId = segmentedId({
+  parts: [
+    { name: "organization", allowed: /^[A-Za-z0-9-]+$/ },
+    { name: "name", allowed: /^[A-Za-z0-9._-]+$/ },
+  ],
+  ignoresCase: true,
+  reach: "organization",
+});
 const organizationId = segmentedId({ parts: [{ name: "organization", allowed: /^[A-Za-z0-9-]+$/ }], ignoresCase: true, reach: "organization" });
 
 /** A provider and a system standing in for an outside one: what the shared functions are tested with. */
@@ -23,7 +38,11 @@ export const sampleHost = defineProvider({
         readId: flow(Struct.pick(["organization", "name"]), repositoryId.fromParts),
         write: (spec, { parts }) => ({ ...spec, ...parts }),
       },
-      listedIn: { id: organizationId, readId: flow(Struct.get("organization"), organizationId.parseId), write: (parent, { parts }) => ({ ...parent, ...parts }) },
+      listedIn: {
+        id: organizationId,
+        readId: flow(Struct.get("organization"), organizationId.parseId),
+        write: (parent, { parts }) => ({ ...parent, ...parts }),
+      },
       idAfterChanges: ({ parts }, changes) =>
         Option.match(Option.fromUndefinedOr(changes.name), { onNone: () => "unchanged", onSome: (name) => repositoryId.fromParts({ ...parts, name }) }),
       permissions: ["read", "provision", "administer"],
@@ -68,7 +87,15 @@ type Repository = typeof sampleHost.resourceTypes.repository;
 const { issueTracker } = sampleHost.resourceTypes;
 /** The sample's repository with ids of other parts: its own, and the id creating one is decided on. */
 export type RepositoryOf<IdParts extends string, CreatedInParts extends string> = ResourceTypeDefinition<
-  Repository["spec"], Repository["resource"], Repository["changes"], Repository["parent"], Repository["permissions"][number], Repository["operations"], IdParts, CreatedInParts, "organization"
+  Repository["spec"],
+  Repository["resource"],
+  Repository["changes"],
+  Repository["parent"],
+  Repository["permissions"][number],
+  Repository["operations"],
+  IdParts,
+  CreatedInParts,
+  "organization"
 >;
 /** A repository decided on its organization's id rather than its own, so that creating one is allowed by a grant on "acme". */
 export const inOrganization: RepositoryOf<"organization" | "name", "organization"> = {
@@ -107,7 +134,11 @@ export const codedFailure = (message: string, code: string): SystemFailure => ({
 
 /** A credential as the system issues it: one that never ends, and one that does and can be refreshed. */
 export const lasting = (token: string): SystemCredential => ({ blob: blobOf(token), maybeExpiresAt: Option.none(), refreshable: false });
-export const ending = (token: string, expiresAt: number): SystemCredential => ({ blob: blobOf(token), maybeExpiresAt: Option.some(expiresAt), refreshable: true });
+export const ending = (token: string, expiresAt: number): SystemCredential => ({
+  blob: blobOf(token),
+  maybeExpiresAt: Option.some(expiresAt),
+  refreshable: true,
+});
 
 /** A job's credential that never ends. */
 export const lastingJobCredential = (variables: unknown) => ({ status: "issued", variables, maybeExpiresAt: Option.none() });
@@ -131,12 +162,24 @@ export interface Behaviour {
   exchange: (input: { readonly blob: string; readonly requested: Requested }) => Effect.Effect<unknown, SystemFailure>;
   refresh: (input: { readonly blob: string }) => Effect.Effect<unknown, SystemFailure>;
   end: (input: { readonly token: string }) => Effect.Effect<void, SystemFailure>;
-  issue: (input: { readonly token: string; readonly permission: string; readonly job: { readonly repository: { readonly name: string } } }) => Effect.Effect<unknown, SystemFailure>;
-  get: (input: { readonly token: string; readonly id: string; readonly connection: string; readonly immutableIds: unknown }) => Effect.Effect<unknown, SystemFailure>;
+  issue: (input: {
+    readonly token: string;
+    readonly permission: string;
+    readonly job: { readonly repository: { readonly name: string } };
+  }) => Effect.Effect<unknown, SystemFailure>;
+  get: (input: {
+    readonly token: string;
+    readonly id: string;
+    readonly connection: string;
+    readonly immutableIds: unknown;
+  }) => Effect.Effect<unknown, SystemFailure>;
   list: (input: { readonly token: string; readonly parent: { readonly organization: string } }) => Effect.Effect<unknown, SystemFailure>;
 }
 
-const record = (name: string, token: string, input: unknown): Effect.Effect<void> => Effect.sync(() => { calls.push({ name, token, input }); });
+const record = (name: string, token: string, input: unknown): Effect.Effect<void> =>
+  Effect.sync(() => {
+    calls.push({ name, token, input });
+  });
 const nameIn = (id: string): string => id.slice(id.indexOf("/") + 1);
 const found = (id: string) => ({ status: "found" as const, resource: { id, name: nameIn(id) } });
 
@@ -165,13 +208,19 @@ export const usual: Readonly<Behaviour> = {
   },
   end: ({ token }) => record("end", token, {}),
   issue: ({ token, permission, job }) =>
-    Effect.as(record("issue", token, { permission, job }), permission === "read"
-      ? { ...lastingJobCredential({ SAMPLE_LINK: `link-for-${job.repository.name}` }), maybeExpiresAt: Option.some(1_000) }
-      : { status: "unavailable", reason: "no credential narrower than the connection's own exists" }),
+    Effect.as(
+      record("issue", token, { permission, job }),
+      permission === "read"
+        ? { ...lastingJobCredential({ SAMPLE_LINK: `link-for-${job.repository.name}` }), maybeExpiresAt: Option.some(1_000) }
+        : { status: "unavailable", reason: "no credential narrower than the connection's own exists" },
+    ),
   get: ({ token, id, connection, immutableIds }) =>
     Effect.as(record("get", token, { connection, id, immutableIds }), id === "acme/missing" ? { status: "missing" } : found(id)),
   list: ({ token, parent }) =>
-    Effect.as(record("list", token, parent), [{ id: `${parent.organization}/one`, name: "one" }, { id: "other/two", name: "two" }]),
+    Effect.as(record("list", token, parent), [
+      { id: `${parent.organization}/one`, name: "one" },
+      { id: "other/two", name: "two" },
+    ]),
 };
 export const behaviour: Behaviour = { ...usual };
 
@@ -189,23 +238,45 @@ export const sampleSystem: ConnectorSystem<readonly [typeof sampleHost], string>
   refusals: { refused: "the account refused the credential" },
   legacyResources: [REPOSITORIES],
   credentialFor: (input) => untyped(behaviour.credentialFor(input)),
-  exchange: (input) => pipe(Effect.suspend(() => behaviour.exchange(input)), Effect.map((answer) => untyped(answer))),
+  exchange: (input) =>
+    pipe(
+      Effect.suspend(() => behaviour.exchange(input)),
+      Effect.map((answer) => untyped(answer)),
+    ),
   end: (input) => behaviour.end(input),
-  refresh: (input) => pipe(Effect.suspend(() => behaviour.refresh(input)), Effect.map((answer) => untyped(answer))),
-  issue: ({ token, grant, job }) => pipe(Effect.suspend(() => behaviour.issue({ token, permission: grant.permission, job })), Effect.map((answer) => untyped(answer))),
+  refresh: (input) =>
+    pipe(
+      Effect.suspend(() => behaviour.refresh(input)),
+      Effect.map((answer) => untyped(answer)),
+    ),
+  issue: ({ token, grant, job }) =>
+    pipe(
+      Effect.suspend(() => behaviour.issue({ token, permission: grant.permission, job })),
+      Effect.map((answer) => untyped(answer)),
+    ),
   resources: {
     repository: {
       create: ({ token, spec }) =>
         Effect.as(record("create", token, spec), { status: "ready" as const, resource: { id: `${spec.organization}/${spec.name}`, name: spec.name } }),
       get: ({ token, connection, id, maybeImmutableIds }) =>
-        pipe(Effect.suspend(() => behaviour.get({ token, id, connection, immutableIds: maybeImmutableIds })), Effect.map((answer) => untyped(answer))),
-      list: ({ token, parent }) => pipe(Effect.suspend(() => behaviour.list({ token, parent })), Effect.map((answer) => untyped(answer))),
+        pipe(
+          Effect.suspend(() => behaviour.get({ token, id, connection, immutableIds: maybeImmutableIds })),
+          Effect.map((answer) => untyped(answer)),
+        ),
+      list: ({ token, parent }) =>
+        pipe(
+          Effect.suspend(() => behaviour.list({ token, parent })),
+          Effect.map((answer) => untyped(answer)),
+        ),
       update: ({ token, id }) => Effect.as(record("update", token, { id }), { status: "ready" as const, resource: { id, name: nameIn(id) } }),
       remove: ({ token, id }) => Effect.as(record("remove", token, { id }), { status: "removed" as const }),
       previewImport: ({ token, connection, id, parts, maybeImmutableIds, spec, ...own }) =>
         record("previewImport", token, { connection, id, parts, immutableIds: maybeImmutableIds, spec, ...Struct.pick(own, ["source"]) }),
       archiveLink: ({ token, id, ref, ...own }) =>
-        Effect.as(record("archiveLink", token, { id, ref, ...Struct.pick(own, ["copiedFrom"]) }), { status: "issued" as const, url: `https://example.test/${id}/${ref}` }),
+        Effect.as(record("archiveLink", token, { id, ref, ...Struct.pick(own, ["copiedFrom"]) }), {
+          status: "issued" as const,
+          url: `https://example.test/${id}/${ref}`,
+        }),
     },
     issueTracker: {
       create: ({ token, spec }) => Effect.as(record("create", token, spec), { status: "ready" as const, resource: { id: spec.organization } }),

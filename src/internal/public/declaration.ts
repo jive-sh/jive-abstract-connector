@@ -3,17 +3,13 @@ import { Schema } from "effect";
 /** The data-only form of a named jive create input, with choices already computed. Never collect credentials here. */
 export interface ConnectorInput {
   readonly name: string;
-  readonly input:
-    | { readonly _tag: "FreeText" }
-    | { readonly _tag: "Choice"; readonly options: ReadonlyArray<string> };
+  readonly input: { readonly _tag: "FreeText" } | { readonly _tag: "Choice"; readonly options: ReadonlyArray<string> };
 }
 
 export type InteractiveSignInKind = "device-code" | "oauth-pkce";
 
 /** A supported sign-in method, in the order the server returns its steps. */
-export type ConnectorSignInSteps =
-  | readonly [{ readonly kind: InteractiveSignInKind }, { readonly kind: "done" }]
-  | readonly [{ readonly kind: "done" }];
+export type ConnectorSignInSteps = readonly [{ readonly kind: InteractiveSignInKind }, { readonly kind: "done" }] | readonly [{ readonly kind: "done" }];
 
 export interface ConnectorConnectDeclaration {
   readonly inputs: ReadonlyArray<ConnectorInput>;
@@ -24,9 +20,7 @@ export interface ConnectorConnectDeclaration {
  * Whether a person can sign in to the system from Jive, and how. Plain data rather than an `Option`: an organization's
  * convex.config.ts bundles a connector's identity, and an `Option` would bring Effect with it.
  */
-export type ConnectorSignIn =
-  | { readonly _tag: "NotOffered" }
-  | { readonly _tag: "Offered"; readonly declaration: ConnectorConnectDeclaration };
+export type ConnectorSignIn = { readonly _tag: "NotOffered" } | { readonly _tag: "Offered"; readonly declaration: ConnectorConnectDeclaration };
 
 /** A connector package extends its existing identity. */
 export interface ConnectorIdentity {

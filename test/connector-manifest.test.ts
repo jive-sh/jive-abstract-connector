@@ -15,11 +15,14 @@ import { commonScaffoldFiles } from "../tools/resource-cli/public/scaffold";
 
 /** Identities as connectors write them: GitHub's with its connect hosts, DigitalOcean's with a choice. */
 const githubIdentity = {
-  system: "github", name: "GitHub", connectHosts: ["extension", "app"],
+  system: "github",
+  name: "GitHub",
+  connectHosts: ["extension", "app"],
   signIn: { _tag: "Offered", declaration: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] } },
 };
 const digitalOceanIdentity = {
-  system: "digitalocean", name: "DigitalOcean",
+  system: "digitalocean",
+  name: "DigitalOcean",
   signIn: {
     _tag: "Offered",
     declaration: { inputs: [{ name: "region", input: { _tag: "Choice", options: ["nyc2", "ams3"] } }], steps: [{ kind: "oauth-pkce" }, { kind: "done" }] },
@@ -32,31 +35,67 @@ const component = defineComponent("github", {
 
 describe("the jive.connector block, from a built connector's modules", () => {
   test("names the one identity among the entry's exports, and the component's name and variables in order", () => {
-    const entry = { githubIdentity, credentialFor: () => {}, EVERY_RESOURCE_TYPE: ["repository"], githubOAuth: { authorizationEndpoint: "https://github.com/login/oauth/authorize", scopes: [] } };
-    expect(connectorManifestOf({ entry, component })).toEqual(Result.succeed({
-      identity: "githubIdentity", component: "github", environment: ["CONNECTION_KEY", "REQUIRE_ACCOUNT_ACTIVATION", "GITHUB_API_URL"],
-    }));
+    const entry = {
+      githubIdentity,
+      credentialFor: () => {},
+      EVERY_RESOURCE_TYPE: ["repository"],
+      githubOAuth: { authorizationEndpoint: "https://github.com/login/oauth/authorize", scopes: [] },
+    };
+    expect(connectorManifestOf({ entry, component })).toEqual(
+      Result.succeed({
+        identity: "githubIdentity",
+        component: "github",
+        environment: ["CONNECTION_KEY", "REQUIRE_ACCOUNT_ACTIVATION", "GITHUB_API_URL"],
+      }),
+    );
   });
 
   test("takes an identity whose name isn't its system's, and a component that declares no variables", () => {
-    expect(connectorManifestOf({ entry: { digitalOceanIdentity }, component: defineComponent("computeDigitalocean") }))
-      .toEqual(Result.succeed({ identity: "digitalOceanIdentity", component: "computeDigitalocean", environment: [] }));
+    expect(connectorManifestOf({ entry: { digitalOceanIdentity }, component: defineComponent("computeDigitalocean") })).toEqual(
+      Result.succeed({ identity: "digitalOceanIdentity", component: "computeDigitalocean", environment: [] }),
+    );
   });
 
   test.each([
     { name: "no export", entry: {}, reason: NO_IDENTITY },
     { name: "a value with no signIn", entry: { almostIdentity: { system: "github", name: "GitHub" } }, reason: NO_IDENTITY },
-    { name: "an identity as versions before 0.13.0 wrote it", entry: { almostIdentity: { system: "github", name: "GitHub", connect: { inputs: [], steps: [{ kind: "done" }] } } }, reason: NO_IDENTITY },
-    { name: "sign-in steps out of order", entry: { almostIdentity: { ...githubIdentity, signIn: { _tag: "Offered", declaration: { inputs: [], steps: [{ kind: "done" }, { kind: "device-code" }] } } } }, reason: NO_IDENTITY },
-    { name: "two identities", entry: { githubIdentity, legacyIdentity: digitalOceanIdentity }, reason: "The main entry exports more than one ConnectorIdentity (githubIdentity, legacyIdentity): export only the connector's own" },
+    {
+      name: "an identity as versions before 0.13.0 wrote it",
+      entry: { almostIdentity: { system: "github", name: "GitHub", connect: { inputs: [], steps: [{ kind: "done" }] } } },
+      reason: NO_IDENTITY,
+    },
+    {
+      name: "sign-in steps out of order",
+      entry: {
+        almostIdentity: { ...githubIdentity, signIn: { _tag: "Offered", declaration: { inputs: [], steps: [{ kind: "done" }, { kind: "device-code" }] } } },
+      },
+      reason: NO_IDENTITY,
+    },
+    {
+      name: "two identities",
+      entry: { githubIdentity, legacyIdentity: digitalOceanIdentity },
+      reason: "The main entry exports more than one ConnectorIdentity (githubIdentity, legacyIdentity): export only the connector's own",
+    },
   ])("refuses an entry with $name", ({ entry, reason }) => {
     expect(connectorManifestOf({ entry, component })).toEqual(Result.fail(reason));
   });
 
   test("refuses a component config whose default export isn't a component definition", () => {
-    for (const notComponent of [JSON.parse("null"), {}, { export: () => ({ nameless: true }) }, { export: () => { throw new Error("no"); } }]) {
-      expect(connectorManifestOf({ entry: { githubIdentity }, component: notComponent }))
-        .toEqual(Result.fail(`The default export of src/component/convex.config.ts isn't a component definition this Convex can analyze: export default defineComponent("<name>", { env })`));
+    for (const notComponent of [
+      JSON.parse("null"),
+      {},
+      { export: () => ({ nameless: true }) },
+      {
+        export: () => {
+          throw new Error("no");
+        },
+      },
+    ]) {
+      expect(connectorManifestOf({ entry: { githubIdentity }, component: notComponent })).toEqual(
+        Result.fail(
+          `The default export of src/component/convex.config.ts isn't a component definition this Convex can analyze: export default defineComponent("<name>", { env })`,
+        ),
+      );
     }
   });
 
@@ -76,13 +115,16 @@ describe("reading the built files", () => {
   const root = mkdtempSync(join(scratch, "connector-manifest-"));
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-  const read = (input: { readonly entry: string; readonly componentConfig: string }) => Effect.runPromise(pipe(
-    Effect.gen(function* () {
-      return yield* (yield* resourceModules.ConnectorManifest).read(input);
-    }),
-    Effect.provide(ConnectorManifestImpl.Layer),
-    Effect.result,
-  ));
+  const read = (input: { readonly entry: string; readonly componentConfig: string }) =>
+    Effect.runPromise(
+      pipe(
+        Effect.gen(function* () {
+          return yield* (yield* resourceModules.ConnectorManifest).read(input);
+        }),
+        Effect.provide(ConnectorManifestImpl.Layer),
+        Effect.result,
+      ),
+    );
 
   test("loads the built main entry and component config as an installing app imports them", async () => {
     mkdirSync(join(root, "dist/client"), { recursive: true });
@@ -90,14 +132,18 @@ describe("reading the built files", () => {
     writeFileSync(join(root, "dist/identity.js"), `export const sampleIdentity = { system: "sample", name: "Sample", signIn: { _tag: "NotOffered" } };\n`);
     // Extensionless, as tsc emits a connector's relative imports.
     writeFileSync(join(root, "dist/client/index.js"), `export { sampleIdentity } from "../identity";\nexport const sampleScopes = ["read"];\n`);
-    writeFileSync(join(root, "dist/component/convex.config.js"), [
-      `import { defineComponent } from "convex/server";`,
-      `import { v } from "convex/values";`,
-      `export default defineComponent("sample", { env: { CONNECTION_KEY: v.optional(v.string()), SAMPLE_API_URL: v.optional(v.string()) } });`,
-      "",
-    ].join("\n"));
-    expect(await read({ entry: join(root, "dist/client/index.js"), componentConfig: join(root, "dist/component/convex.config.js") }))
-      .toEqual(Result.succeed({ identity: "sampleIdentity", component: "sample", environment: ["CONNECTION_KEY", "SAMPLE_API_URL"] }));
+    writeFileSync(
+      join(root, "dist/component/convex.config.js"),
+      [
+        `import { defineComponent } from "convex/server";`,
+        `import { v } from "convex/values";`,
+        `export default defineComponent("sample", { env: { CONNECTION_KEY: v.optional(v.string()), SAMPLE_API_URL: v.optional(v.string()) } });`,
+        "",
+      ].join("\n"),
+    );
+    expect(await read({ entry: join(root, "dist/client/index.js"), componentConfig: join(root, "dist/component/convex.config.js") })).toEqual(
+      Result.succeed({ identity: "sampleIdentity", component: "sample", environment: ["CONNECTION_KEY", "SAMPLE_API_URL"] }),
+    );
   });
 
   test("refuses a main entry the build didn't emit", async () => {
@@ -124,7 +170,9 @@ describe("the published manifest", () => {
   });
 
   test("a source package.json may not set jive.connector, which the build writes", () => {
-    expect(() => Schema.decodeUnknownSync(PackageJsonSchema)({ ...source, jive: { ...source.jive, connector: { identity: "x", component: "x", environment: [] } } })).toThrow();
+    expect(() =>
+      Schema.decodeUnknownSync(PackageJsonSchema)({ ...source, jive: { ...source.jive, connector: { identity: "x", component: "x", environment: [] } } }),
+    ).toThrow();
   });
 });
 
@@ -139,9 +187,15 @@ describe("the build", () => {
       mkdirSync(join(root, "src/component/_generated"), { recursive: true });
       writeFileSync(join(root, "src/component/convex.config.ts"), fileIn(scaffolded, "src/component/convex.config.ts"));
       writeFileSync(join(root, "src/component/_generated/component.ts"), "export type ComponentApi = {};\n");
-      const built = Bun.spawnSync(["bun", resolve(import.meta.dir, "../src/entrypoints/jive-connector.ts"), "cicd", "build"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+      const built = Bun.spawnSync(["bun", resolve(import.meta.dir, "../src/entrypoints/jive-connector.ts"), "cicd", "build"], {
+        cwd: root,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
       expect(built.exitCode).not.toBe(0);
-      expect(`${built.stdout.toString()}${built.stderr.toString()}`).toContain("src/client/index.ts is missing: a connector's main entry exports its identity, which its published manifest names");
+      expect(`${built.stdout.toString()}${built.stderr.toString()}`).toContain(
+        "src/client/index.ts is missing: a connector's main entry exports its identity, which its published manifest names",
+      );
       expect(existsSync(join(root, "dist"))).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });

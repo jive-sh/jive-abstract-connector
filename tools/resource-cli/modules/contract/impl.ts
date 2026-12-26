@@ -7,29 +7,43 @@ import { resourceModules } from "../index";
 import { contractCheckSource } from "./check-source";
 import type { IContract } from "./interface";
 
-export class ContractImpl extends implementing(resourceModules.Contract)
-  .uses(FileSystem.FileSystem, resourceModules.TypeScript)
-  implements IContract {
+export class ContractImpl extends implementing(resourceModules.Contract).uses(FileSystem.FileSystem, resourceModules.TypeScript) implements IContract {
   *check(input: { readonly contract: ResourceContract; readonly abstractPackageName: string }): EffectGen<void, string> {
     const fs = this.getDependency(FileSystem.FileSystem);
-    const write = (path: string, text: string) => pipe(fs.writeFileString(path, text), Effect.mapError((e) => e.message));
+    const write = (path: string, text: string) =>
+      pipe(
+        fs.writeFileString(path, text),
+        Effect.mapError((e) => e.message),
+      );
     const componentApiImport = `./${relative(resolve(OUTDIR), resolve(COMPONENT_GENERATED_DIR, "component.js"))}`;
 
-    yield* pipe(fs.makeDirectory(OUTDIR, { recursive: true }), Effect.mapError((e) => e.message));
+    yield* pipe(
+      fs.makeDirectory(OUTDIR, { recursive: true }),
+      Effect.mapError((e) => e.message),
+    );
     const { componentApiType, maybeConnectorSource } = input.contract;
     const maybeConnectorImport = Option.map(maybeConnectorSource, (source) => `./${relative(resolve(OUTDIR), resolve(source))}`);
-    yield* write(CONTRACT_CHECK_FILE, contractCheckSource({ componentApiType, abstractPackageName: input.abstractPackageName, componentApiImport, maybeConnectorImport }));
-    yield* write(CONTRACT_TSCONFIG_FILE, `${Formatter.formatJson({
-      compilerOptions: {
-        target: "ESNext",
-        module: "ESNext",
-        moduleResolution: "Bundler",
-        strict: true,
-        skipLibCheck: true,
-        noEmit: true,
-      },
-      files: [basename(CONTRACT_CHECK_FILE)],
-    }, { space: 2 })}\n`);
+    yield* write(
+      CONTRACT_CHECK_FILE,
+      contractCheckSource({ componentApiType, abstractPackageName: input.abstractPackageName, componentApiImport, maybeConnectorImport }),
+    );
+    yield* write(
+      CONTRACT_TSCONFIG_FILE,
+      `${Formatter.formatJson(
+        {
+          compilerOptions: {
+            target: "ESNext",
+            module: "ESNext",
+            moduleResolution: "Bundler",
+            strict: true,
+            skipLibCheck: true,
+            noEmit: true,
+          },
+          files: [basename(CONTRACT_CHECK_FILE)],
+        },
+        { space: 2 },
+      )}\n`,
+    );
     yield* Effect.log(`Checking the component against ${input.contract.componentApiType} from ${input.abstractPackageName}`);
     yield* this.dependencies.TypeScript.compile({
       project: CONTRACT_TSCONFIG_FILE,

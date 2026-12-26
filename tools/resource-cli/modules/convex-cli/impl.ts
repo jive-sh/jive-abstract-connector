@@ -3,9 +3,7 @@ import { COMPONENT_DIR, LOCAL_DEPLOYMENT_ENV } from "../../common/constants";
 import { resourceModules } from "../index";
 import type { IConvexCli } from "./interface";
 
-export class ConvexCliImpl extends implementing(resourceModules.ConvexCli)
-  .uses(resourceModules.Process)
-  implements IConvexCli {
+export class ConvexCliImpl extends implementing(resourceModules.ConvexCli).uses(resourceModules.Process) implements IConvexCli {
   *codegenComponent(packageDir: string): EffectGen<void, string> {
     yield* this.convex(packageDir, ["init"], "configure a local Convex deployment");
     yield* this.convex(packageDir, ["codegen", "--component-dir", `./${COMPONENT_DIR}`], "regenerate the component's code");

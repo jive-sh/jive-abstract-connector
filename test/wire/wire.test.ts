@@ -80,17 +80,20 @@ function recorded(input: { readonly active: boolean }) {
     modules,
     entries,
     backend,
-    action: (name: string, args: Record<string, unknown>) => note(`${name} ${JSON.stringify(args)}`, () => backend.action(makeFunctionReference<"action", Record<string, unknown>, unknown>(name), args)),
+    action: (name: string, args: Record<string, unknown>) =>
+      note(`${name} ${JSON.stringify(args)}`, () => backend.action(makeFunctionReference<"action", Record<string, unknown>, unknown>(name), args)),
     mutation: (name: string, args: Record<string, unknown>) =>
       note(`${name} ${JSON.stringify(args)}`, () => backend.mutation(makeFunctionReference<"mutation", Record<string, unknown>, unknown>(name), args)),
-    query: (name: string, args: Record<string, unknown>) => note(`${name} ${JSON.stringify(args)}`, () => backend.query(makeFunctionReference<"query", Record<string, unknown>, unknown>(name), args)),
+    query: (name: string, args: Record<string, unknown>) =>
+      note(`${name} ${JSON.stringify(args)}`, () => backend.query(makeFunctionReference<"query", Record<string, unknown>, unknown>(name), args)),
     stored: (step: string) =>
       note(`stored ${step}`, async () => {
-        const documents = await backend.run(async ({ db }) => await Promise.all(tables.map(async (table) => ({ table, rows: await db.query(table).collect() }))));
+        const documents = await backend.run(
+          async ({ db }) => await Promise.all(tables.map(async (table) => ({ table, rows: await db.query(table).collect() }))),
+        );
         return documents.filter(({ rows }) => rows.length > 0);
       }),
-    reached: (step: string) =>
-      note(`the system was called ${step}`, async () => calls.splice(0).map(({ name, token }) => ({ name, token }))),
+    reached: (step: string) => note(`the system was called ${step}`, async () => calls.splice(0).map(({ name, token }) => ({ name, token }))),
   };
 }
 
@@ -109,7 +112,10 @@ const connectionId = (reply: unknown): string => {
 
 /** What Convex reads off a function and off the tables when an app is deployed. Its types leave these out. */
 const isRegistered = (value: unknown): value is { exportArgs(): string; exportReturns(): string } =>
-  Predicate.hasProperty(value, "exportArgs") && Predicate.isFunction(value.exportArgs) && Predicate.hasProperty(value, "exportReturns") && Predicate.isFunction(value.exportReturns);
+  Predicate.hasProperty(value, "exportArgs") &&
+  Predicate.isFunction(value.exportArgs) &&
+  Predicate.hasProperty(value, "exportReturns") &&
+  Predicate.isFunction(value.exportReturns);
 const isExported = (value: unknown): value is { export(): string } => Predicate.hasProperty(value, "export") && Predicate.isFunction(value.export);
 
 /** The validators of each function, which decide what an app may send and what it gets, and the tables' own. */
@@ -131,7 +137,13 @@ async function connections(): Promise<ReadonlyArray<Entry>> {
   await query("connection:offers", {});
   await query("connection:types", {});
   await query("connection:schema", {});
-  for (const requested of [[REPOSITORIES], [ISSUE_TRACKERS, REPOSITORIES], [], [{ provider: "sample-host", resourceType: "wiki" }], [REPOSITORIES, REPOSITORIES]]) {
+  for (const requested of [
+    [REPOSITORIES],
+    [ISSUE_TRACKERS, REPOSITORIES],
+    [],
+    [{ provider: "sample-host", resourceType: "wiki" }],
+    [REPOSITORIES, REPOSITORIES],
+  ]) {
     await query("connection:request", { requested });
   }
   await query("connection:ofOrganization", { organization: "org" });
@@ -156,14 +168,18 @@ async function connections(): Promise<ReadonlyArray<Entry>> {
     await query("connection:sealedOf", { connection, organization: "org", target: { resourceType: "repository", id: "other/site" } });
   }
 
-  const allow = (connection: string, grants: ReadonlyArray<unknown>) => mutation("connection:allow", { connection, organization: "org", holder: READER.holder, grants });
-  await allow(lasting, [repository("ACME/Site", "read"), { ...repository("acme/pinned", "read"), immutableId: "42" }, { ...repository("acme/pinned", "read"), immutableId: "43" }]);
-  await allow(expiring, [...["read", "provision", "administer"].map((permission) => repository("*", permission)), { resourceType: "issueTracker", instance: "*", permission: "read" }]);
-  for (const grants of [
-    [repository("acme/a/b", "read")],
-    [repository("acme/site", "own")],
-    [{ ...repository("*", "read"), immutableId: "42" }],
-  ]) {
+  const allow = (connection: string, grants: ReadonlyArray<unknown>) =>
+    mutation("connection:allow", { connection, organization: "org", holder: READER.holder, grants });
+  await allow(lasting, [
+    repository("ACME/Site", "read"),
+    { ...repository("acme/pinned", "read"), immutableId: "42" },
+    { ...repository("acme/pinned", "read"), immutableId: "43" },
+  ]);
+  await allow(expiring, [
+    ...["read", "provision", "administer"].map((permission) => repository("*", permission)),
+    { resourceType: "issueTracker", instance: "*", permission: "read" },
+  ]);
+  for (const grants of [[repository("acme/a/b", "read")], [repository("acme/site", "own")], [{ ...repository("*", "read"), immutableId: "42" }]]) {
     await allow(lasting, grants);
   }
   await allow("no-id", []);
@@ -195,10 +211,15 @@ async function connections(): Promise<ReadonlyArray<Entry>> {
 async function resources(): Promise<ReadonlyArray<Entry>> {
   const { entries, action, mutation, query, stored, reached } = recorded({ active: false });
   const connection = connectionId(await action("connection:connect", connect("lasting", [REPOSITORIES, ISSUE_TRACKERS])));
-  const grants = [...["read", "provision", "administer"].map((permission) => repository("*", permission)), repository("acme/site", "read"), { resourceType: "issueTracker", instance: "*", permission: "read" }];
+  const grants = [
+    ...["read", "provision", "administer"].map((permission) => repository("*", permission)),
+    repository("acme/site", "read"),
+    { resourceType: "issueTracker", instance: "*", permission: "read" },
+  ];
   await mutation("connection:allow", { connection, organization: "org", holder: READER.holder, grants });
   const on = (name: string, args: Record<string, unknown>) => action(name, { connection, caller: READER, ...args });
-  for (const name of ["new", "slow", "person", "unregistered", "registered", "denied", "failing", "../x"]) await on("repositories:create", { spec: { organization: "Acme", name } });
+  for (const name of ["new", "slow", "person", "unregistered", "registered", "denied", "failing", "../x"])
+    await on("repositories:create", { spec: { organization: "Acme", name } });
   await on("repositories:create", { spec: { organization: "other", name: "new" } });
   for (const id of ["Acme/Site", "acme/missing", "acme/person", "other/site", "acme"]) {
     await on("repositories:get", { id });
@@ -250,7 +271,8 @@ async function resources(): Promise<ReadonlyArray<Entry>> {
 
 async function shared(): Promise<ReadonlyArray<Entry>> {
   const { entries, action, mutation, query, stored, reached } = recorded({ active: true });
-  const share = (code: string, uses: ReadonlyArray<unknown>) => action("connection:connectShared", { owner: "owner", uses, blob: JSON.stringify({ code }), requested: [REPOSITORIES] });
+  const share = (code: string, uses: ReadonlyArray<unknown>) =>
+    action("connection:connectShared", { owner: "owner", uses, blob: JSON.stringify({ code }), requested: [REPOSITORIES] });
   const both = [
     { organization: "org", reach: ["Acme"] },
     { organization: "other-org", reach: ["Other"] },
@@ -285,11 +307,28 @@ async function older(): Promise<ReadonlyArray<Entry>> {
     for (const row of await db.query("connections").collect()) {
       await db.replace(row._id, Struct.omit(row, ["_id", "_creationTime", "resources"]));
       await db.insert("deviceSignIns", {
-        owner: "older", organization: "org", requestId: "older-request", expiresAt: START + 60_000,
-        state: { status: "waiting", userCode: "OLD", sealed: row.sealed, keyVersion: 1, verificationUrl: "https://example.test/device", intervalMs: 1000, pollAt: START },
+        owner: "older",
+        organization: "org",
+        requestId: "older-request",
+        expiresAt: START + 60_000,
+        state: {
+          status: "waiting",
+          userCode: "OLD",
+          sealed: row.sealed,
+          keyVersion: 1,
+          verificationUrl: "https://example.test/device",
+          intervalMs: 1000,
+          pollAt: START,
+        },
       });
     }
-    await db.insert("deviceSignIns", { owner: "finished", organization: "org", requestId: "finished-request", expiresAt: START + 60_000, state: { status: "finished", result: { status: "connected", account: "Sample" } } });
+    await db.insert("deviceSignIns", {
+      owner: "finished",
+      organization: "org",
+      requestId: "finished-request",
+      expiresAt: START + 60_000,
+      state: { status: "finished", result: { status: "connected", account: "Sample" } },
+    });
   });
   await stored("as an older version left it");
   await query("connection:forOrganization", { organization: "org" });
@@ -309,7 +348,8 @@ async function devices(): Promise<ReadonlyArray<Entry>> {
   const requested = [REPOSITORIES];
   const uses = [{ organization: "org", reach: ["*"] }];
   const requestIdOf = (reply: unknown): string => (Predicate.hasProperty(reply, "requestId") ? String(reply.requestId) : "no-request");
-  const start = async (owner: string, inputs: Record<string, string>) => requestIdOf(await action("deviceSignIn:start", { owner, organization: "org", inputs, requested }));
+  const start = async (owner: string, inputs: Record<string, string>) =>
+    requestIdOf(await action("deviceSignIn:start", { owner, organization: "org", inputs, requested }));
   await action("deviceSignIn:start", { owner: "nothing", organization: "org", requested: [] });
   await start("refused", { begin: "refused" });
   await start("failed", { begin: "failed" });
@@ -350,9 +390,25 @@ async function devices(): Promise<ReadonlyArray<Entry>> {
   await mutation("deviceSignIn:reserve", { owner: "direct", organization: "org", requestId: "other", requested });
   await stored("while a sign-in starts");
   await mutation("deviceSignIn:cancelStart", { owner: "direct", requestId: "other" });
-  await mutation("deviceSignIn:activate", { owner: "direct", requestId: "direct", userCode: "A", intervalMs: 1000, expiresAt: now, sealed: "x.y", keyVersion: 1 });
+  await mutation("deviceSignIn:activate", {
+    owner: "direct",
+    requestId: "direct",
+    userCode: "A",
+    intervalMs: 1000,
+    expiresAt: now,
+    sealed: "x.y",
+    keyVersion: 1,
+  });
   await mutation("deviceSignIn:cancelStart", { owner: "direct", requestId: "direct" });
-  await mutation("deviceSignIn:activate", { owner: "direct", requestId: "direct", userCode: "A", intervalMs: 1000, expiresAt: now + 100_000, sealed: "x.y", keyVersion: 1 });
+  await mutation("deviceSignIn:activate", {
+    owner: "direct",
+    requestId: "direct",
+    userCode: "A",
+    intervalMs: 1000,
+    expiresAt: now + 100_000,
+    sealed: "x.y",
+    keyVersion: 1,
+  });
   await stored("at the end");
   return entries;
 }

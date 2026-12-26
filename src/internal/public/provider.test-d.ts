@@ -9,13 +9,19 @@ type Archive = Repository["operations"]["archiveLink"];
 type WithArchive = Omit<Repository, "operations"> & {
   readonly operations: { readonly archiveLink: Omit<Archive, "args"> & { readonly args: { readonly ref: ReturnType<typeof v.string> } } };
 };
-type Expected = FunctionReference<"action", "internal", {
-  caller: { holder: string; organization: string };
-  connection: string;
-  id: string;
-  ref: string;
-}, { status: "issued"; url: string } | { status: "refused"; reason: string }, "resource">;
-type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+type Expected = FunctionReference<
+  "action",
+  "internal",
+  {
+    caller: { holder: string; organization: string };
+    connection: string;
+    id: string;
+    ref: string;
+  },
+  { status: "issued"; url: string } | { status: "refused"; reason: string },
+  "resource"
+>;
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 type Check<T extends true> = T;
 export type ArchiveLinkMatchesCodegen = Check<Equal<ResourceTypeApi<WithArchive, "resource">["archiveLink"], Expected>>;
 /** What codegen writes for an argument a caller may leave out and for an answer of nothing, said with Convex's own types. */
@@ -27,7 +33,10 @@ type ParentArgs = ObjectType<{
   source: VString<string, "optional">;
 }>;
 export type ParentOperationMatchesCodegen = Check<
-  Equal<ResourceTypeApi<Repository, "resource">["previewImport"], FunctionReference<"action", "internal", ParentArgs, Infer<VNull> | { status: "refused"; reason: string }, "resource">>
+  Equal<
+    ResourceTypeApi<Repository, "resource">["previewImport"],
+    FunctionReference<"action", "internal", ParentArgs, Infer<VNull> | { status: "refused"; reason: string }, "resource">
+  >
 >;
 
 type TwoProviders = readonly [
@@ -37,7 +46,6 @@ type TwoProviders = readonly [
 type Component = ConnectorComponentApi<TwoProviders, "resource">;
 export type ConnectorChecksEveryProvider = Check<Equal<keyof Component, "connection" | "repositories" | "issueTrackers">>;
 export type ConnectorChecksProviderFunctions = Check<Equal<Component["repositories"], ResourceTypeApi<Repository, "resource">>>;
-export type TemplateSchemaMatchesConnectorConnectionApi = Check<Equal<
-  TemplateComponentApi<"resource">["connection"]["schema"],
-  ConnectorConnectionApi<"resource">["schema"]
->>;
+export type TemplateSchemaMatchesConnectorConnectionApi = Check<
+  Equal<TemplateComponentApi<"resource">["connection"]["schema"], ConnectorConnectionApi<"resource">["schema"]>
+>;

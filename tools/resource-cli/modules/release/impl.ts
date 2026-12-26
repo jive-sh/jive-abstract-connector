@@ -20,9 +20,7 @@ function registryOf(packageJson: PackageJson): Option.Option<string> {
 /** The built manifest, with every field it has, in its order. */
 const decodeManifest = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)));
 
-export class ReleaseImpl extends implementing(resourceModules.Release)
-  .uses(FileSystem.FileSystem)
-  implements IRelease {
+export class ReleaseImpl extends implementing(resourceModules.Release).uses(FileSystem.FileSystem) implements IRelease {
   *plan({ packageJson, environment, context }: ReleaseInput): EffectGen<DeployPlan, string> {
     return yield* planNpmRelease({
       name: packageJson.name,
@@ -45,7 +43,10 @@ export class ReleaseImpl extends implementing(resourceModules.Release)
       return yield* Effect.fail(`${packageJson.name}@${version} is already published. Bump "version" in package.json.`);
     }
 
-    const manifest = yield* pipe(decodeManifest(text), Effect.mapError((error) => `${manifestPath} is not a JSON object: ${error.message}`));
+    const manifest = yield* pipe(
+      decodeManifest(text),
+      Effect.mapError((error) => `${manifestPath} is not a JSON object: ${error.message}`),
+    );
     // npm's provenance check for trusted publishing compares this with the repository that ran the workflow.
     const repository = {
       type: "git",

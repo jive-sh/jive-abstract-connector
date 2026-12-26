@@ -48,7 +48,10 @@ export const ConnectorIdentitySchema = Schema.Struct({
   name: Schema.String,
   signIn: Schema.Union([
     Schema.Struct({ _tag: Schema.Literal("NotOffered") }),
-    Schema.Struct({ _tag: Schema.Literal("Offered"), declaration: Schema.Struct({ inputs: Schema.Array(ConnectorInputSchema), steps: ConnectorSignInStepsSchema }) }),
+    Schema.Struct({
+      _tag: Schema.Literal("Offered"),
+      declaration: Schema.Struct({ inputs: Schema.Array(ConnectorInputSchema), steps: ConnectorSignInStepsSchema }),
+    }),
   ]),
 });
 
@@ -86,19 +89,30 @@ const analysisOf = (component: unknown): Result.Result<typeof ComponentAnalysisS
 export const connectorManifestOf = (input: {
   readonly entry: Readonly<Record<string, unknown>>;
   readonly component: unknown;
-}): Result.Result<ConnectorManifest, string> => Result.gen(function* () {
-  const identities = Object.entries(input.entry).filter(([, value]) => isIdentity(value)).map(([name]) => name).sort();
-  if (Arr.isArrayEmpty(identities)) {
-    return yield* Result.fail(`The main entry exports no ConnectorIdentity: export the connector's identity (its system, name and signIn) from ${CLIENT_ENTRYPOINT}`);
-  }
-  if (!Predicate.isTupleOf(identities, 1)) {
-    return yield* Result.fail(`The main entry exports more than one ConnectorIdentity (${identities.join(", ")}): export only the connector's own`);
-  }
-  const [identity] = identities;
-  const analysis = yield* analysisOf(input.component);
-  const declared = pipe(analysis.envVars, Option.getOrElse(() => []), Arr.map(([name]) => name));
-  return yield* Result.mapError(
-    Schema.decodeUnknownResult(ConnectorManifestSchema)({ identity, component: analysis.name, environment: declared }),
-    () => `The identity's export (${identity}), the component's name (${analysis.name}) and its environment variables (${declared.join(", ")}) must be names an organization can import and mount`,
-  );
-});
+}): Result.Result<ConnectorManifest, string> =>
+  Result.gen(function* () {
+    const identities = Object.entries(input.entry)
+      .filter(([, value]) => isIdentity(value))
+      .map(([name]) => name)
+      .sort();
+    if (Arr.isArrayEmpty(identities)) {
+      return yield* Result.fail(
+        `The main entry exports no ConnectorIdentity: export the connector's identity (its system, name and signIn) from ${CLIENT_ENTRYPOINT}`,
+      );
+    }
+    if (!Predicate.isTupleOf(identities, 1)) {
+      return yield* Result.fail(`The main entry exports more than one ConnectorIdentity (${identities.join(", ")}): export only the connector's own`);
+    }
+    const [identity] = identities;
+    const analysis = yield* analysisOf(input.component);
+    const declared = pipe(
+      analysis.envVars,
+      Option.getOrElse(() => []),
+      Arr.map(([name]) => name),
+    );
+    return yield* Result.mapError(
+      Schema.decodeUnknownResult(ConnectorManifestSchema)({ identity, component: analysis.name, environment: declared }),
+      () =>
+        `The identity's export (${identity}), the component's name (${analysis.name}) and its environment variables (${declared.join(", ")}) must be names an organization can import and mount`,
+    );
+  });

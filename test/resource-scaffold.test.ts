@@ -38,8 +38,7 @@ test("the scaffolded package.json satisfies the schema the hooks decode it with"
 test("the schema refuses a manifest without convex as a peer dependency, or with fields the build generates", () => {
   const files = commonScaffoldFiles(exampleProvider, { packageName: "jive-connector-example", componentName: "example" });
   const packageJson = manifestIn(files);
-  expect(() => Schema.decodeUnknownSync(PackageJsonSchema)({ ...packageJson, peerDependencies: {} }))
-    .toThrow(`"convex" must be in peerDependencies`);
+  expect(() => Schema.decodeUnknownSync(PackageJsonSchema)({ ...packageJson, peerDependencies: {} })).toThrow(`"convex" must be in peerDependencies`);
   expect(() => Schema.decodeUnknownSync(PackageJsonSchema)({ ...packageJson, exports: { ".": "./x.js" } })).toThrow();
   expect(() => Schema.decodeUnknownSync(PackageJsonSchema)({ ...packageJson, sideEffects: true })).toThrow();
 });
@@ -55,6 +54,8 @@ describe("providerAbstract", () => {
     expect(abstract.abstractPackageName).toBe("jive-abstract-resource-provider-code-hosting");
     expect(abstract.cliName).toBe("jive-resource-provider-code-hosting");
     const files = abstract.scaffold({ packageName: "jive-connector-code-hosting-example", componentName: "codeHostingExample" });
-    expect(Option.getOrThrow(Record.get(files, "src/component/connector.ts"))).toContain('import { gitHost } from "jive-abstract-resource-provider-code-hosting";');
+    expect(Option.getOrThrow(Record.get(files, "src/component/connector.ts"))).toContain(
+      'import { gitHost } from "jive-abstract-resource-provider-code-hosting";',
+    );
   });
 });

@@ -18,10 +18,18 @@ const replies: ReadonlyArray<{ readonly name: string; readonly reply: ConnectorS
   },
   {
     name: "a redirect",
-    reply: { status: "waiting", requestId: "r", step: { kind: "oauth-pkce", authorizationUrl: "https://example.test/authorize", expiresAt: 5, pollAfterMs: 1000 } },
+    reply: {
+      status: "waiting",
+      requestId: "r",
+      step: { kind: "oauth-pkce", authorizationUrl: "https://example.test/authorize", expiresAt: 5, pollAfterMs: 1000 },
+    },
     json: '{"status":"waiting","requestId":"r","step":{"kind":"oauth-pkce","authorizationUrl":"https://example.test/authorize","expiresAt":5,"pollAfterMs":1000}}',
   },
-  { name: "a finished sign-in", reply: { status: "completed", step: { kind: "done", connectionId: "c" } }, json: '{"status":"completed","step":{"kind":"done","connectionId":"c"}}' },
+  {
+    name: "a finished sign-in",
+    reply: { status: "completed", step: { kind: "done", connectionId: "c" } },
+    json: '{"status":"completed","step":{"kind":"done","connectionId":"c"}}',
+  },
   { name: "a refusal", reply: { status: "refused", reason: "no" }, json: '{"status":"refused","reason":"no"}' },
 ];
 

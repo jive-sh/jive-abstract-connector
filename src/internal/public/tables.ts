@@ -33,7 +33,8 @@ export const connectionTables = {
      * stored before 0.10.0 has none, and is read as having its system's `legacyResources`.
      */
     resources: v.optional(v.array(resourceTypeRef)),
-  }).index("by_organization_and_system", ["organization", "system"])
+  })
+    .index("by_organization_and_system", ["organization", "system"])
     .index("by_owner_system_and_account", ["organization", "system", "account.id"]),
 
   connectionUses: defineTable({
@@ -41,7 +42,8 @@ export const connectionTables = {
     system: v.string(),
     organization: v.string(),
     reach: v.array(v.string()),
-  }).index("by_organization_and_system", ["organization", "system"])
+  })
+    .index("by_organization_and_system", ["organization", "system"])
     .index("by_connection", ["connection"])
     .index("by_organization_system_and_connection", ["organization", "system", "connection"]),
 

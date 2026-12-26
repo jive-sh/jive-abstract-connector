@@ -89,11 +89,7 @@ export {
   type Shape,
   type TypesOf,
 } from "jive-abstract-resource-provider";
-export {
-  providerSchema,
-  type ConnectorConnectionApi,
-  type ConnectorProviderSchema,
-} from "./internal/public/provider-schema";
+export { providerSchema, type ConnectorConnectionApi, type ConnectorProviderSchema } from "./internal/public/provider-schema";
 export { defineConnector } from "./internal/public/connector";
 export { connectionTables } from "./internal/public/tables";
 export type {

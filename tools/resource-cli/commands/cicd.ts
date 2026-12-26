@@ -10,14 +10,10 @@ import { JivePackageConfig } from "../public/manifest";
  * between resource kinds, by the contract it checks.
  */
 export function cicdCommands(abstract: ResourceAbstract) {
-  const getConfig = makeCicdCommand(
-    "get-config",
-    "print this package's validated jive config as JSON for the pipeline's context job",
-    function* () {
-      const { jive } = yield* (yield* resourceModules.Package).load();
-      process.stdout.write(`${JSON.stringify(Schema.encodeUnknownSync(JivePackageConfig)(jive))}\n`);
-    },
-  );
+  const getConfig = makeCicdCommand("get-config", "print this package's validated jive config as JSON for the pipeline's context job", function* () {
+    const { jive } = yield* (yield* resourceModules.Package).load();
+    process.stdout.write(`${JSON.stringify(Schema.encodeUnknownSync(JivePackageConfig)(jive))}\n`);
+  });
 
   const build = makeCicdCommand(
     "build",
@@ -59,22 +55,14 @@ export function cicdCommands(abstract: ResourceAbstract) {
     },
   );
 
-  const uploadArtifacts = makePipelineCommand(
-    "upload-artifacts",
-    "no-op: the package is published in deploy, per environment",
-    function* (context) {
-      yield* Effect.log(`Nothing to upload for ${context.repository.owner}/${context.repository.name}`);
-    },
-  );
+  const uploadArtifacts = makePipelineCommand("upload-artifacts", "no-op: the package is published in deploy, per environment", function* (context) {
+    yield* Effect.log(`Nothing to upload for ${context.repository.owner}/${context.repository.name}`);
+  });
 
-  const deploy = makeDeployCommand(
-    "deploy",
-    "publish the built package to npm under this environment's version and dist-tag",
-    function* (input) {
-      const packageJson = yield* (yield* resourceModules.Package).load();
-      yield* (yield* resourceModules.Release).publish({ packageJson, ...input });
-    },
-  );
+  const deploy = makeDeployCommand("deploy", "publish the built package to npm under this environment's version and dist-tag", function* (input) {
+    const packageJson = yield* (yield* resourceModules.Package).load();
+    yield* (yield* resourceModules.Release).publish({ packageJson, ...input });
+  });
 
   return {
     "get-config": getConfig,

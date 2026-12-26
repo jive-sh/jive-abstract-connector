@@ -97,9 +97,15 @@ export type SystemJobCredential =
  */
 export type SystemResource<Type extends AnyResourceType, Token> = {
   readonly create: (input: SystemCall<Token> & { readonly spec: Infer<Type["spec"]> }) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>>, SystemFailure>;
-  readonly get: (input: SystemCall<Token> & OnId) => Effect.Effect<{ readonly status: "found"; readonly resource: Infer<Type["resource"]> } | Missing, SystemFailure>;
-  readonly list: (input: SystemCall<Token> & { readonly parent: Infer<Type["parent"]> }) => Effect.Effect<ReadonlyArray<Infer<Type["resource"]>>, SystemFailure>;
-  readonly update: (input: SystemCall<Token> & OnId & { readonly changes: Infer<Type["changes"]> }) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>> | Missing, SystemFailure>;
+  readonly get: (
+    input: SystemCall<Token> & OnId,
+  ) => Effect.Effect<{ readonly status: "found"; readonly resource: Infer<Type["resource"]> } | Missing, SystemFailure>;
+  readonly list: (
+    input: SystemCall<Token> & { readonly parent: Infer<Type["parent"]> },
+  ) => Effect.Effect<ReadonlyArray<Infer<Type["resource"]>>, SystemFailure>;
+  readonly update: (
+    input: SystemCall<Token> & OnId & { readonly changes: Infer<Type["changes"]> },
+  ) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>> | Missing, SystemFailure>;
   readonly remove: (input: SystemCall<Token> & OnId) => Effect.Effect<{ readonly status: "removed" } | Missing | PersonNeeded | Refused, SystemFailure>;
 } & {
   [Operation in keyof Type["operations"]]: (
@@ -128,16 +134,19 @@ export interface ConnectorSystem<Providers extends ReadonlyArray<ProviderDefinit
    * component seals, and whose account it is. A one-time code is exchanged here, so a token first exists inside the
    * component.
    */
-  exchange(input: { readonly blob: string; readonly requested: ReadonlyArray<ResourceTypeRef> }): Effect.Effect<{
-    readonly credential: SystemCredential;
-    readonly account: { readonly id: string; readonly name: string };
-    /**
-     * The resource types the issued credential covers, read from what the system says it granted (GitHub's `scope`
-     * answer), never copied from `requested`: a person can approve less than was asked. The component refuses a sign-in
-     * that covers less than `requested`.
-     */
-    readonly covers: ReadonlyArray<ResourceTypeRef>;
-  }, SystemFailure>;
+  exchange(input: { readonly blob: string; readonly requested: ReadonlyArray<ResourceTypeRef> }): Effect.Effect<
+    {
+      readonly credential: SystemCredential;
+      readonly account: { readonly id: string; readonly name: string };
+      /**
+       * The resource types the issued credential covers, read from what the system says it granted (GitHub's `scope`
+       * answer), never copied from `requested`: a person can approve less than was asked. The component refuses a sign-in
+       * that covers less than `requested`.
+       */
+      readonly covers: ReadonlyArray<ResourceTypeRef>;
+    },
+    SystemFailure
+  >;
   /**
    * What the system must be asked for so its credential covers `requested`, and a plain-language `warning` of what that
    * credential can do. Pure: it runs before any sign-in starts, for the connector's page and for the sign-in itself.
@@ -162,6 +171,10 @@ export interface ConnectorSystem<Providers extends ReadonlyArray<ProviderDefinit
    * The narrowest credential the system can make for one job and grant, as short-lived as it allows. The connection's own
    * token is never returned.
    */
-  readonly issue: (input: SystemCall<Token> & { readonly grant: Infer<typeof grant>; readonly job: Infer<typeof job> }) => Effect.Effect<SystemJobCredential, SystemFailure>;
-  readonly resources: { readonly [Type in keyof TypesOf<Providers>]: TypesOf<Providers>[Type] extends AnyResourceType ? SystemResource<TypesOf<Providers>[Type], Token> : never };
+  readonly issue: (
+    input: SystemCall<Token> & { readonly grant: Infer<typeof grant>; readonly job: Infer<typeof job> },
+  ) => Effect.Effect<SystemJobCredential, SystemFailure>;
+  readonly resources: {
+    readonly [Type in keyof TypesOf<Providers>]: TypesOf<Providers>[Type] extends AnyResourceType ? SystemResource<TypesOf<Providers>[Type], Token> : never;
+  };
 }

@@ -5,7 +5,12 @@ const EXPIRES_AFTER_MS = 600_000;
 
 /** What `approve` answers for each device code, one for each way a sign-in can go. */
 const attempts: Readonly<Record<string, DeviceSignInAttempt>> = {
-  connected: { status: "connected", account: "Sample", maybeConnectionId: Option.some("connection-1"), maybePreviousNotEnded: Option.some("the old one is still valid") },
+  connected: {
+    status: "connected",
+    account: "Sample",
+    maybeConnectionId: Option.some("connection-1"),
+    maybePreviousNotEnded: Option.some("the old one is still valid"),
+  },
   bare: { status: "connected", account: "Sample", maybeConnectionId: Option.none(), maybePreviousNotEnded: Option.none() },
   denied: { status: "denied", reason: "the person said no" },
   expired: { status: "expired" },

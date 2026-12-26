@@ -23,15 +23,18 @@ export enum ResourceModules {
   Scaffold = "Scaffold",
 }
 
-export const resourceModules = interfaces<ResourceModules, {
-  Process: IProcess;
-  Package: IPackage;
-  TypeScript: ITypeScript;
-  ConvexCli: IConvexCli;
-  ComponentPackage: IComponentPackage;
-  ConnectorManifest: IConnectorManifest;
-  Contract: IContract;
-  ExampleApp: IExampleApp;
-  Release: IRelease;
-  Scaffold: IScaffold;
-}>(ResourceModules);
+export const resourceModules = interfaces<
+  ResourceModules,
+  {
+    Process: IProcess;
+    Package: IPackage;
+    TypeScript: ITypeScript;
+    ConvexCli: IConvexCli;
+    ComponentPackage: IComponentPackage;
+    ConnectorManifest: IConnectorManifest;
+    Contract: IContract;
+    ExampleApp: IExampleApp;
+    Release: IRelease;
+    Scaffold: IScaffold;
+  }
+>(ResourceModules);

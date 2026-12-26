@@ -180,9 +180,7 @@ export function componentConfigSource(input: ScaffoldInput & { readonly env: Rea
  */
 export function exampleAppConfigSource(input: ScaffoldInput & { readonly env: Readonly<Record<string, string>> }): string {
   const variables = Object.entries(input.env);
-  const options = variables.length === 0
-    ? ""
-    : `, {\n  env: {\n${variables.map(([name, value]) => `    ${name}: ${value},`).join("\n")}\n  },\n}`;
+  const options = variables.length === 0 ? "" : `, {\n  env: {\n${variables.map(([name, value]) => `    ${name}: ${value},`).join("\n")}\n  },\n}`;
   return lines(
     `import { defineApp } from "convex/server";`,
     `import ${input.componentName} from ${JSON.stringify(`${input.packageName}/convex.config.js`)};`,
@@ -251,7 +249,11 @@ const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
  * not a JavaScript identifier, since an app reaches the component as `components.<name>`.
  */
 export function componentNameFor(packageName: string): Option.Option<string> {
-  const words = packageName.replace(/^@[^/]+\//, "").replace(/^jive-connector-/, "").split(/[-_.]+/).filter((word) => word.length > 0);
+  const words = packageName
+    .replace(/^@[^/]+\//, "")
+    .replace(/^jive-connector-/, "")
+    .split(/[-_.]+/)
+    .filter((word) => word.length > 0);
   const name = words.map((word, index) => (index === 0 ? word : Str.capitalize(word))).join("");
   return IDENTIFIER.test(name) ? Option.some(name) : Option.none();
 }

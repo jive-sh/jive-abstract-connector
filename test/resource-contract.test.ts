@@ -24,17 +24,22 @@ const REF = (kind: string, args: string, returns: string) =>
   `{ _type: ${JSON.stringify(kind)}; _visibility: "internal"; _args: ${args}; _returnType: ${returns}; _componentPath: Name }`;
 
 writeFileSync(join(dir, "node_modules/contract-abstract/package.json"), JSON.stringify({ name: "contract-abstract", types: "index.d.ts" }));
-writeFileSync(join(dir, "node_modules/contract-abstract/index.d.ts"),
-  `export type Contract<Name extends string | undefined = string | undefined> = { registry: { exists: ${REF("action", "{ name: string }", "boolean")} } };\n`);
+writeFileSync(
+  join(dir, "node_modules/contract-abstract/index.d.ts"),
+  `export type Contract<Name extends string | undefined = string | undefined> = { registry: { exists: ${REF("action", "{ name: string }", "boolean")} } };\n`,
+);
 
 function check(componentApi: string): { exitCode: number; output: string } {
   writeFileSync(join(dir, "component.ts"), `export type ComponentApi<Name extends string | undefined = string | undefined> = ${componentApi};\n`);
-  writeFileSync(join(dir, "check.ts"), contractCheckSource({
-    componentApiType: "Contract",
-    abstractPackageName: "contract-abstract",
-    componentApiImport: "./component.js",
-    maybeConnectorImport: Option.none(),
-  }));
+  writeFileSync(
+    join(dir, "check.ts"),
+    contractCheckSource({
+      componentApiType: "Contract",
+      abstractPackageName: "contract-abstract",
+      componentApiImport: "./component.js",
+      maybeConnectorImport: Option.none(),
+    }),
+  );
   const result = Bun.spawnSync(
     [resolve(dir, "node_modules/typescript/bin/tsc"), "--noEmit", "--strict", "--moduleResolution", "bundler", "--module", "esnext", "check.ts"],
     { cwd: dir, stdout: "pipe", stderr: "pipe" },

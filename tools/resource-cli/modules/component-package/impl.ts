@@ -22,34 +22,43 @@ const ROOT_FILES = ["README.md", "LICENSE"] as const;
 function emitTsconfig(): string {
   // Paths in a tsconfig are relative to the file itself, which lives in dist/.
   const fromOutdir = (path: string) => relative(resolve(OUTDIR), resolve(path));
-  return `${Formatter.formatJson({
-    compilerOptions: {
-      target: "ESNext",
-      lib: ["ES2023", "dom"],
-      module: "ESNext",
-      moduleResolution: "Bundler",
-      strict: true,
-      skipLibCheck: true,
-      isolatedModules: true,
-      declaration: true,
-      declarationMap: true,
-      sourceMap: true,
-      noEmit: false,
-      rootDir: fromOutdir("src"),
-      outDir: fromOutdir(`${PACKAGE_OUTDIR}/dist`),
+  return `${Formatter.formatJson(
+    {
+      compilerOptions: {
+        target: "ESNext",
+        lib: ["ES2023", "dom"],
+        module: "ESNext",
+        moduleResolution: "Bundler",
+        strict: true,
+        skipLibCheck: true,
+        isolatedModules: true,
+        declaration: true,
+        declarationMap: true,
+        sourceMap: true,
+        noEmit: false,
+        rootDir: fromOutdir("src"),
+        outDir: fromOutdir(`${PACKAGE_OUTDIR}/dist`),
+      },
+      include: [`${fromOutdir("src")}/**/*.ts`],
+      exclude: [`${fromOutdir("src")}/**/*.test.ts`],
     },
-    include: [`${fromOutdir("src")}/**/*.ts`],
-    exclude: [`${fromOutdir("src")}/**/*.test.ts`],
-  }, { space: 2 })}\n`;
+    { space: 2 },
+  )}\n`;
 }
 
 /** Where the build emits the main entry and the component's config, which it loads to read `jive.connector`. */
 const BUILT_ENTRY = `${PACKAGE_OUTDIR}/dist/client/index.js`;
 const BUILT_COMPONENT_CONFIG = `${PACKAGE_OUTDIR}/dist/component/convex.config.js`;
 
-export class ComponentPackageImpl extends implementing(resourceModules.ComponentPackage)
-  .uses(FileSystem.FileSystem, resourceModules.TypeScript, resourceModules.ConvexCli, resourceModules.ConnectorManifest)
-  implements IComponentPackage {
+export class ComponentPackageImpl
+  extends implementing(resourceModules.ComponentPackage).uses(
+    FileSystem.FileSystem,
+    resourceModules.TypeScript,
+    resourceModules.ConvexCli,
+    resourceModules.ConnectorManifest,
+  )
+  implements IComponentPackage
+{
   *build(packageJson: PackageJson): EffectGen<void, string> {
     const fs = this.getDependency(FileSystem.FileSystem);
     if (!(yield* this.exists(COMPONENT_CONFIG_FILE))) {
@@ -95,8 +104,7 @@ export class ComponentPackageImpl extends implementing(resourceModules.Component
       .sort();
     if (changed.length > 0) {
       return yield* Effect.fail(
-        `The committed ${COMPONENT_GENERATED_DIR} did not match the component; regenerating changed `
-        + `${changed.join(", ")}. Commit the regenerated files.`,
+        `The committed ${COMPONENT_GENERATED_DIR} did not match the component; regenerating changed ` + `${changed.join(", ")}. Commit the regenerated files.`,
       );
     }
     yield* Effect.log(`${COMPONENT_GENERATED_DIR} matches the component`);
@@ -118,6 +126,9 @@ export class ComponentPackageImpl extends implementing(resourceModules.Component
   }
 
   private *fsOp<A>(operation: Effect.Effect<A, { readonly message: string }>): EffectGen<A, string> {
-    return yield* pipe(operation, Effect.mapError((e) => e.message));
+    return yield* pipe(
+      operation,
+      Effect.mapError((e) => e.message),
+    );
   }
 }

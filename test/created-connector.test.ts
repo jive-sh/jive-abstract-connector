@@ -45,18 +45,27 @@ const names = { packageName: "jive-connector-continuous-integration", componentN
 /** The sample as `jive create connector` renders it: each literal of `jive.abstract.replacements`, replaced. */
 function fromTemplate(connector: string): void {
   const template = join(checkout, "src/template");
-  const literals = Object.entries(jive.abstract.replacements).map(([literal, input]) => ({ literal, value: input === "packageName" ? names.packageName : names.componentName }));
+  const literals = Object.entries(jive.abstract.replacements).map(([literal, input]) => ({
+    literal,
+    value: input === "packageName" ? names.packageName : names.componentName,
+  }));
   for (const entry of readdirSync(template, { recursive: true, withFileTypes: true }).filter((each) => each.isFile())) {
     const from = join(entry.parentPath, entry.name);
     const to = join(connector, relative(template, from));
     mkdirSync(dirname(to), { recursive: true });
-    writeFileSync(to, literals.reduce((text, { literal, value }) => text.replaceAll(literal, value), readFileSync(from, "utf8")));
+    writeFileSync(
+      to,
+      literals.reduce((text, { literal, value }) => text.replaceAll(literal, value), readFileSync(from, "utf8")),
+    );
   }
 }
 
 /** What `jive-connector create` writes, before it installs anything, with the code Convex generates for it. */
 async function fromCli(connector: string): Promise<void> {
-  const { exitCode, output } = await run([process.execPath, CLI, "create", connector, "--name", names.packageName, "--component", names.componentName, "--no-install"], checkout);
+  const { exitCode, output } = await run(
+    [process.execPath, CLI, "create", connector, "--name", names.packageName, "--component", names.componentName, "--no-install"],
+    checkout,
+  );
   expect({ exitCode, output: exitCode === 0 ? "" : output }).toEqual({ exitCode: 0, output: "" });
   cpSync(join(checkout, "src/template/src/component/_generated"), join(connector, "src/component/_generated"), { recursive: true });
 }
@@ -65,7 +74,10 @@ async function fromCli(connector: string): Promise<void> {
 function installAbstract(connector: string): void {
   const installed = join(connector, "node_modules", ABSTRACT);
   mkdirSync(installed);
-  writeFileSync(join(installed, "package.json"), JSON.stringify({ name: ABSTRACT, version, type: "module", exports: { ".": "./src/index.ts", "./tsconfig.package.json": "./tsconfig.package.json" } }));
+  writeFileSync(
+    join(installed, "package.json"),
+    JSON.stringify({ name: ABSTRACT, version, type: "module", exports: { ".": "./src/index.ts", "./tsconfig.package.json": "./tsconfig.package.json" } }),
+  );
   for (const shipped of ["src", "tsconfig.package.json"]) symlinkSync(join(checkout, shipped), join(installed, shipped));
 }
 
@@ -110,7 +122,12 @@ describe("a new connector's audit", () => {
   );
 
   const mistakes: ReadonlyArray<{ readonly name: string; readonly file: string; readonly text: string; readonly says: ReadonlyArray<string> }> = [
-    { name: "a null", file: "src/component/broken.ts", text: "export const broken = null;\n", says: ["null is banned", "src/component/broken.ts:1:23", "✗ bun lint failed"] },
+    {
+      name: "a null",
+      file: "src/component/broken.ts",
+      text: "export const broken = null;\n",
+      says: ["null is banned", "src/component/broken.ts:1:23", "✗ bun lint failed"],
+    },
     {
       name: "a document used as Convex gives it",
       file: "src/component/broken.ts",
@@ -123,8 +140,18 @@ describe("a new connector's audit", () => {
       text: 'import { Option } from "effect";\n\nexport const broken = Option.some(1);\n',
       says: ["start its name with maybe, as in maybeBroken.  maybe-prefix", "✗ type-aware rules failed"],
     },
-    { name: "a file that isn't formatted", file: "src/component/broken.ts", text: "export const broken = [1,2]\n", says: ["src/component/broken.ts\n", "✗ bun fmt failed"] },
-    { name: "a type error in a test", file: "test/broken.ts", text: "export const broken: string = 1;\n", says: ["test/broken.ts(1,14): error TS2322", "✗ tsc exited"] },
+    {
+      name: "a file that isn't formatted",
+      file: "src/component/broken.ts",
+      text: "export const broken = [1,2]\n",
+      says: ["src/component/broken.ts\n", "✗ bun fmt failed"],
+    },
+    {
+      name: "a type error in a test",
+      file: "test/broken.ts",
+      text: "export const broken: string = 1;\n",
+      says: ["test/broken.ts(1,14): error TS2322", "✗ tsc exited"],
+    },
   ];
   mistakes.forEach(({ name, file, text, says }, index) => {
     test.concurrent(

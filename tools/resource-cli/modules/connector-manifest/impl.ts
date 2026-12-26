@@ -9,7 +9,7 @@ import type { IConnectorManifest } from "./interface";
 /** A built module's exports by name, loaded the way an installing app's bundler resolves it: by its file. */
 const exportsOf = (path: string): Effect.Effect<Readonly<Record<string, unknown>>, string> =>
   Effect.tryPromise({
-    try: async (): Promise<Readonly<Record<string, unknown>>> => ({ ...await import(pathToFileURL(resolve(path)).href) }),
+    try: async (): Promise<Readonly<Record<string, unknown>>> => ({ ...(await import(pathToFileURL(resolve(path)).href)) }),
     catch: (error) => `${path} couldn't be loaded: ${error instanceof Error ? error.message : String(error)}`,
   });
 

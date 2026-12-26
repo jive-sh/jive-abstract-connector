@@ -185,9 +185,21 @@ describe("defineDeviceSignIn multi-origin support (US and EU)", () => {
     { name: "URL with username", verificationUrl: "https://user@app.maple.dev/device", maybeComplete: Option.none<string>() },
     { name: "URL with username and password", verificationUrl: "https://user:pass@app.eu.maple.dev/device", maybeComplete: Option.none<string>() },
     { name: "non-default port on approved host", verificationUrl: "https://app.maple.dev:8443/device", maybeComplete: Option.none<string>() },
-    { name: "approved verificationUrl with unapproved verificationUrlComplete", verificationUrl: "https://app.maple.dev/device", maybeComplete: Option.some("https://evil.example/complete") },
-    { name: "approved verificationUrl with non-https verificationUrlComplete", verificationUrl: "https://app.eu.maple.dev/device", maybeComplete: Option.some("http://app.eu.maple.dev/complete") },
-    { name: "approved verificationUrl with credentials in verificationUrlComplete", verificationUrl: "https://app.maple.dev/device", maybeComplete: Option.some("https://u:p@app.maple.dev/complete") },
+    {
+      name: "approved verificationUrl with unapproved verificationUrlComplete",
+      verificationUrl: "https://app.maple.dev/device",
+      maybeComplete: Option.some("https://evil.example/complete"),
+    },
+    {
+      name: "approved verificationUrl with non-https verificationUrlComplete",
+      verificationUrl: "https://app.eu.maple.dev/device",
+      maybeComplete: Option.some("http://app.eu.maple.dev/complete"),
+    },
+    {
+      name: "approved verificationUrl with credentials in verificationUrlComplete",
+      verificationUrl: "https://app.maple.dev/device",
+      maybeComplete: Option.some("https://u:p@app.maple.dev/complete"),
+    },
     { name: "empty verificationUrl", verificationUrl: "", maybeComplete: Option.none<string>() },
   ])("strictly rejects $name", async ({ verificationUrl, maybeComplete }) => {
     const t = setup(onOrigins(...MAPLE_ORIGINS), { ...page(verificationUrl), maybeVerificationUrlComplete: maybeComplete });

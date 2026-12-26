@@ -5,12 +5,17 @@ import { commonScaffoldFiles } from "../../public/scaffold";
 import { resourceModules } from "../index";
 import type { CreateInput, IScaffold } from "./interface";
 
-export class ScaffoldImpl extends implementing(resourceModules.Scaffold)
-  .uses(FileSystem.FileSystem, resourceModules.Process, resourceModules.ConvexCli)
-  implements IScaffold {
+export class ScaffoldImpl
+  extends implementing(resourceModules.Scaffold).uses(FileSystem.FileSystem, resourceModules.Process, resourceModules.ConvexCli)
+  implements IScaffold
+{
   *create({ abstract, directory, scaffold, install }: CreateInput): EffectGen<ReadonlyArray<string>, string> {
     const fs = this.getDependency(FileSystem.FileSystem);
-    const fsOp = <A>(operation: Effect.Effect<A, { readonly message: string }>) => pipe(operation, Effect.mapError((e) => e.message));
+    const fsOp = <A>(operation: Effect.Effect<A, { readonly message: string }>) =>
+      pipe(
+        operation,
+        Effect.mapError((e) => e.message),
+      );
 
     if (yield* fsOp(fs.exists(directory))) {
       if ((yield* fsOp(fs.readDirectory(directory))).length > 0) {

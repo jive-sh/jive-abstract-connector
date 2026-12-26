@@ -18,7 +18,10 @@ export function contractCheckSource(input: {
   return [
     `import type { ComponentApi } from ${JSON.stringify(input.componentApiImport)};`,
     `import type { ${componentApiType} } from ${JSON.stringify(input.abstractPackageName)};`,
-    ...Option.match(maybeConnectorImport, { onNone: () => [], onSome: (connectorImport) => [`import type { connector } from ${JSON.stringify(connectorImport)};`] }),
+    ...Option.match(maybeConnectorImport, {
+      onNone: () => [],
+      onSome: (connectorImport) => [`import type { connector } from ${JSON.stringify(connectorImport)};`],
+    }),
     ``,
     `type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;`,
     ``,

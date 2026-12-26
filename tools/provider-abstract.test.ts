@@ -11,17 +11,20 @@ import { contractCheckSource } from "./resource-cli/modules/contract/check-sourc
 setDefaultTimeout(240_000);
 
 function emitDeclarations(root: string, paths: ts.CompilerOptions["paths"] = {}, checkFiles: ReadonlyArray<string> = []) {
-  const program = ts.createProgram(["src/component/connection.ts", ...checkFiles].map((file) => join(root, file)), {
-    target: ts.ScriptTarget.ESNext,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
-    skipLibCheck: true,
-    declaration: true,
-    emitDeclarationOnly: true,
-    outDir: join(root, "declarations"),
-    paths,
-  });
+  const program = ts.createProgram(
+    ["src/component/connection.ts", ...checkFiles].map((file) => join(root, file)),
+    {
+      target: ts.ScriptTarget.ESNext,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      strict: true,
+      skipLibCheck: true,
+      declaration: true,
+      emitDeclarationOnly: true,
+      outDir: join(root, "declarations"),
+      paths,
+    },
+  );
   const emitted = program.emit();
   return [...ts.getPreEmitDiagnostics(program), ...emitted.diagnostics]
     .filter(({ category }) => category === ts.DiagnosticCategory.Error)
@@ -43,19 +46,26 @@ test("a generated connection emits declarations against the candidate connector 
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, text);
   }
-  writeFileSync(join(root, "provider.ts"), [
-    'import { defineProvider } from "jive-abstract-connector";',
-    'export const sampleHost = defineProvider({ kind: "sample-host", resourceTypes: {} });',
-  ].join("\n"));
-  writeFileSync(join(root, "src/component/system.ts"), [
-    'import type { ConnectorSystem } from "jive-abstract-connector";',
-    'import type { sampleHost } from "jive-abstract-connector-sample-host";',
-    'export declare const system: ConnectorSystem<readonly [typeof sampleHost], string>;',
-  ].join("\n"));
-  expect(emitDeclarations(root, {
-    "jive-abstract-connector": [resolve("src/index.ts")],
-    "jive-abstract-connector-sample-host": [join(root, "provider.ts")],
-  })).toEqual([]);
+  writeFileSync(
+    join(root, "provider.ts"),
+    ['import { defineProvider } from "jive-abstract-connector";', 'export const sampleHost = defineProvider({ kind: "sample-host", resourceTypes: {} });'].join(
+      "\n",
+    ),
+  );
+  writeFileSync(
+    join(root, "src/component/system.ts"),
+    [
+      'import type { ConnectorSystem } from "jive-abstract-connector";',
+      'import type { sampleHost } from "jive-abstract-connector-sample-host";',
+      "export declare const system: ConnectorSystem<readonly [typeof sampleHost], string>;",
+    ].join("\n"),
+  );
+  expect(
+    emitDeclarations(root, {
+      "jive-abstract-connector": [resolve("src/index.ts")],
+      "jive-abstract-connector-sample-host": [join(root, "provider.ts")],
+    }),
+  ).toEqual([]);
 });
 
 test("the connector template emits declarations against the installed connector library", () => {
@@ -65,19 +75,25 @@ test("the connector template emits declarations against the installed connector 
   try {
     const installed = join(root, "node_modules/jive-abstract-connector");
     mkdirSync(join(installed, "src/internal"), { recursive: true });
-    writeFileSync(join(installed, "package.json"), JSON.stringify({
-      name: "jive-abstract-connector",
-      exports: { ".": { types: "./src/index.ts" } },
-    }));
+    writeFileSync(
+      join(installed, "package.json"),
+      JSON.stringify({
+        name: "jive-abstract-connector",
+        exports: { ".": { types: "./src/index.ts" } },
+      }),
+    );
     cpSync(resolve("src/index.ts"), join(installed, "src/index.ts"));
     cpSync(resolve("src/internal/public"), join(installed, "src/internal/public"), { recursive: true });
     cpSync(resolve("src/template/src"), join(root, "src"), { recursive: true });
-    writeFileSync(join(root, "contract-check.ts"), contractCheckSource({
-      abstractPackageName: "jive-abstract-connector",
-      componentApiType: "ConnectorComponentApi",
-      componentApiImport: "./src/component/_generated/component.js",
-      maybeConnectorImport: Option.some("./src/component/connector.js"),
-    }));
+    writeFileSync(
+      join(root, "contract-check.ts"),
+      contractCheckSource({
+        abstractPackageName: "jive-abstract-connector",
+        componentApiType: "ConnectorComponentApi",
+        componentApiImport: "./src/component/_generated/component.js",
+        maybeConnectorImport: Option.some("./src/component/connector.js"),
+      }),
+    );
     expect(emitDeclarations(root, {}, ["contract-check.ts"])).toEqual([]);
   } finally {
     rmSync(root, { recursive: true, force: true });

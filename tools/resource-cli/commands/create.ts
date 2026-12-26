@@ -28,8 +28,8 @@ export function createCommand(abstract: ResourceAbstract) {
         effunct(function* () {
           if (Option.isNone(maybeComponentName) || !isComponentName(maybeComponentName.value)) {
             return yield* Effect.fail(
-              `"${Option.getOrElse(maybeComponentName, () => packageName)}" cannot name a Convex component, which an app reaches as components.<name>; `
-              + `pass --component <identifier>`,
+              `"${Option.getOrElse(maybeComponentName, () => packageName)}" cannot name a Convex component, which an app reaches as components.<name>; ` +
+                `pass --component <identifier>`,
             );
           }
           const written = yield* (yield* resourceModules.Scaffold).create({

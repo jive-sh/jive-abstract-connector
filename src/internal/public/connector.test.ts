@@ -3,10 +3,43 @@ import { internalMutationGeneric } from "convex/server";
 import { type PropertyValidators, v } from "convex/values";
 import { Array as Arr, Effect, Option, Schema, Struct, flow } from "effect";
 import { OPERATION_DEFAULTS, type ProviderDefinition, segmentedId } from "jive-abstract-resource-provider";
-import { JOB, READER, action, callsOn, connectedIn, connectionKey, importable, may, mutation, query, sampleModules, startBackend, withSampleSystem, type Backend } from "../../testing/backend";
+import {
+  JOB,
+  READER,
+  action,
+  callsOn,
+  connectedIn,
+  connectionKey,
+  importable,
+  may,
+  mutation,
+  query,
+  sampleModules,
+  startBackend,
+  withSampleSystem,
+  type Backend,
+} from "../../testing/backend";
 import * as connection from "../../testing/sample/connection";
 import { connector as sampleConnector } from "../../testing/sample/connector";
-import { ISSUE_TRACKERS, REPOSITORIES, behaviour, calls, ending, exchanges, failure, inOrganization, lasting, lastingJobCredential, sampleBlob, sampleHost, sampleSecondToken, sampleSystem, sampleToken, untyped, usual } from "../../testing/sample/system";
+import {
+  ISSUE_TRACKERS,
+  REPOSITORIES,
+  behaviour,
+  calls,
+  ending,
+  exchanges,
+  failure,
+  inOrganization,
+  lasting,
+  lastingJobCredential,
+  sampleBlob,
+  sampleHost,
+  sampleSecondToken,
+  sampleSystem,
+  sampleToken,
+  untyped,
+  usual,
+} from "../../testing/sample/system";
 import { answered, conforms } from "./answers";
 import { defineConnector } from "./connector";
 
@@ -33,8 +66,16 @@ const noNull = (value: unknown) => JSON.stringify(value);
 const latest = () => Option.getOrThrow(Arr.last(calls));
 
 test("one sign-in serves two organizations, with grants and disconnect local to each", async () => {
-  const uses = [{ organization: "org", reach: ["Acme"] }, { organization: "other-org", reach: ["Other"] }];
-  const result = await t.action(action("connection:connectShared"), { requested: REQUESTED, owner: "account", uses, blob: JSON.stringify({ code: "lasting" }) });
+  const uses = [
+    { organization: "org", reach: ["Acme"] },
+    { organization: "other-org", reach: ["Other"] },
+  ];
+  const result = await t.action(action("connection:connectShared"), {
+    requested: REQUESTED,
+    owner: "account",
+    uses,
+    blob: JSON.stringify({ code: "lasting" }),
+  });
   const id = connectedIn(result).connection;
   expect(exchanges).toEqual(["lasting"]);
   for (const { organization } of uses) {
@@ -58,7 +99,7 @@ test("one sign-in serves two organizations, with grants and disconnect local to 
 describe("a call without a grant", () => {
   test("is refused, and never reaches the system", async () => {
     const id = await connect();
-    expect(await get(id)).toMatchObject({ status: "refused", reason: expect.stringContaining("has no grant of \"read\"") });
+    expect(await get(id)).toMatchObject({ status: "refused", reason: expect.stringContaining('has no grant of "read"') });
     expect(calls).toEqual([]);
   });
 
@@ -78,7 +119,9 @@ test("a caller of another organization is refused, holding the same grant, in th
   const id = await connect();
   await allow(id, READER.holder, reads("acme/site"));
   expect(await get(id, "acme/site", { ...READER, organization: "other-org" })).toEqual({ status: "refused", reason: "the connection doesn't exist" });
-  expect(await t.action(action("connection:issue"), { connection: id, caller: { ...READER, organization: "other-org" }, grant: may("read", "acme/site"), job: JOB })).toMatchObject({ status: "refused" });
+  expect(
+    await t.action(action("connection:issue"), { connection: id, caller: { ...READER, organization: "other-org" }, grant: may("read", "acme/site"), job: JOB }),
+  ).toMatchObject({ status: "refused" });
   expect(calls).toEqual([]);
 });
 
@@ -96,7 +139,7 @@ describe("a call with a grant", () => {
     expect(await get(id, "acme/SITE")).toMatchObject({ status: "found", resource: { id: "acme/site" } });
   });
 
-  test("of \"*\" covers every resource of its type and no other permission", async () => {
+  test('of "*" covers every resource of its type and no other permission', async () => {
     const id = await connect();
     await allow(id, READER.holder, reads("*"));
     expect(await get(id, "acme/anything")).toMatchObject({ status: "found" });
@@ -122,18 +165,22 @@ describe("a connection's reach", () => {
     const id = await connect();
     await allow(id, READER.holder, reads("*"));
     expect(await get(id, "other/site")).toMatchObject({ status: "refused", reason: expect.stringContaining("doesn't reach") });
-    expect(await t.action(action("repositories:list"), { connection: id, caller: READER, parent: { organization: "other" } })).toMatchObject({ status: "refused" });
+    expect(await t.action(action("repositories:list"), { connection: id, caller: READER, parent: { organization: "other" } })).toMatchObject({
+      status: "refused",
+    });
     expect(calls).toEqual([]);
   });
 
-  test("of \"*\" reaches every name", async () => {
+  test('of "*" reaches every name', async () => {
     const id = await connect("lasting", ["*"]);
     await allow(id, READER.holder, reads("*"));
     expect(await get(id, "other/site")).toMatchObject({ status: "found" });
   });
 
   test("can't be empty", async () => {
-    expect(await t.action(action("connection:connect"), { requested: REQUESTED, organization: "org", reach: [], blob: JSON.stringify({ code: "lasting" }) })).toMatchObject({ status: "refused" });
+    expect(
+      await t.action(action("connection:connect"), { requested: REQUESTED, organization: "org", reach: [], blob: JSON.stringify({ code: "lasting" }) }),
+    ).toMatchObject({ status: "refused" });
   });
 });
 
@@ -199,7 +246,8 @@ describe("the sealed credential", () => {
   });
 
   test("is refused, and nothing is stored, when the system refuses it or there is no key", async () => {
-    const connectWith = (code: string) => t.action(action("connection:connect"), { requested: REQUESTED, organization: "org", reach: ["acme"], blob: JSON.stringify({ code }) });
+    const connectWith = (code: string) =>
+      t.action(action("connection:connect"), { requested: REQUESTED, organization: "org", reach: ["acme"], blob: JSON.stringify({ code }) });
     expect(await connectWith("bad")).toEqual({ status: "refused", reason: "connecting failed: the account refused the credential" });
     delete process.env["CONNECTION_KEY"];
     expect(await connectWith("lasting")).toMatchObject({ status: "refused" });
@@ -211,7 +259,10 @@ describe("the sealed credential", () => {
     await allow(id, READER.holder, reads("*"));
     const { sealed: before } = await callsOn(t).stored();
     expect(await get(id)).toMatchObject({ status: "found" });
-    expect(calls.map(({ name, token }) => ({ name, token }))).toEqual([{ name: "refresh", token: sampleToken }, { name: "get", token: `${sampleToken}-renewed` }]);
+    expect(calls.map(({ name, token }) => ({ name, token }))).toEqual([
+      { name: "refresh", token: sampleToken },
+      { name: "get", token: `${sampleToken}-renewed` },
+    ]);
     expect((await callsOn(t).stored()).sealed).not.toBe(before);
     expect(await get(id)).toMatchObject({ status: "found" });
     expect(calls.filter(({ name }) => name === "refresh")).toHaveLength(1);
@@ -234,8 +285,14 @@ describe("connector-owned cleanup", () => {
     await allow(connection, READER.holder, reads("acme/site"));
     await allow(connection, READER.holder, []);
     const used: string[] = [];
-    const cleanup = () => t.action((ctx) => sampleConnector.maintainStoredResource(ctx, { ...recordedRepository, connection },
-      ({ token }) => Effect.sync(() => { used.push(token); })));
+    const cleanup = () =>
+      t.action((ctx) =>
+        sampleConnector.maintainStoredResource(ctx, { ...recordedRepository, connection }, ({ token }) =>
+          Effect.sync(() => {
+            used.push(token);
+          }),
+        ),
+      );
     expect(await get(connection)).toMatchObject({ status: "refused" });
     expect(await cleanup()).toEqual({ status: "maintained" });
     expect(await cleanup()).toEqual({ status: "maintained" });
@@ -250,8 +307,14 @@ describe("connector-owned cleanup", () => {
   test("refuses another organization and never substitutes a remaining connection after disconnect", async () => {
     const connection = await connect();
     await connect("second");
-    const cleanup = (organization: string) => t.action((ctx) => sampleConnector.maintainStoredResource(ctx, { ...recordedRepository, connection, organization },
-      ({ token }) => Effect.sync(() => { calls.push({ name: "cleanup", token, input: {} }); })));
+    const cleanup = (organization: string) =>
+      t.action((ctx) =>
+        sampleConnector.maintainStoredResource(ctx, { ...recordedRepository, connection, organization }, ({ token }) =>
+          Effect.sync(() => {
+            calls.push({ name: "cleanup", token, input: {} });
+          }),
+        ),
+      );
     expect(await cleanup("other")).toMatchObject({ status: "refused" });
     expect(await t.action(action("connection:disconnect"), { connection, organization: "org" })).toEqual({ status: "disconnected" });
     expect(await cleanup("org")).toMatchObject({ status: "refused" });
@@ -260,8 +323,8 @@ describe("connector-owned cleanup", () => {
 
   test("checks the organization's attachment to a shared connection", async () => {
     const shared = connectedIn(await callsOn(t).share("lasting", [{ organization: "org", reach: ["acme"] }], "owner"));
-    const cleanup = (organization: string) => t.action((ctx) => sampleConnector.maintainStoredResource(ctx,
-      { ...recordedRepository, connection: shared.connection, organization }, () => Effect.void));
+    const cleanup = (organization: string) =>
+      t.action((ctx) => sampleConnector.maintainStoredResource(ctx, { ...recordedRepository, connection: shared.connection, organization }, () => Effect.void));
     expect(await cleanup("org")).toEqual({ status: "maintained" });
     expect(await cleanup("owner")).toMatchObject({ status: "refused" });
     expect(await t.action(action("connection:disconnect"), { connection: shared.connection, organization: "org" })).toEqual({ status: "disconnected" });
@@ -276,8 +339,13 @@ describe("connector-owned cleanup", () => {
       { ...recordedRepository, id: "*" },
       { ...recordedRepository, resourceType: "unknown" },
     ]) {
-      const result = await t.action((ctx) => sampleConnector.maintainStoredResource(ctx, { ...target, connection },
-        ({ token }) => Effect.sync(() => { calls.push({ name: "cleanup", token, input: {} }); })));
+      const result = await t.action((ctx) =>
+        sampleConnector.maintainStoredResource(ctx, { ...target, connection }, ({ token }) =>
+          Effect.sync(() => {
+            calls.push({ name: "cleanup", token, input: {} });
+          }),
+        ),
+      );
       expect(result).toEqual({ status: "refused", reason: "the connection doesn't exist" });
     }
     expect(calls).toEqual([]);
@@ -292,38 +360,60 @@ describe("connector-owned cleanup", () => {
     const connection = await connect("expiring");
     const replaced = await t.action(action("connection:connect"), { organization: "org", reach, requested, blob: JSON.stringify({ code: "expiring" }) });
     expect(replaced).toMatchObject({ status: "connected", connection });
-    const result = await t.action((ctx) => sampleConnector.maintainStoredResource(ctx, { ...recordedRepository, connection },
-      ({ token }) => Effect.sync(() => { calls.push({ name: "cleanup", token, input: {} }); })));
+    const result = await t.action((ctx) =>
+      sampleConnector.maintainStoredResource(ctx, { ...recordedRepository, connection }, ({ token }) =>
+        Effect.sync(() => {
+          calls.push({ name: "cleanup", token, input: {} });
+        }),
+      ),
+    );
     expect(result).toEqual({ status: "refused", reason: "the connection doesn't exist" });
     expect(calls).toEqual([]);
   });
 
   test.each(narrowed)("rechecks $name after refresh before calling cleanup", async ({ reach, requested }) => {
     const connection = await connect("expiring");
-    const result = await t.action((ctx) => sampleConnector.maintainStoredResource({
-      runQuery: ctx.runQuery,
-      runMutation: async (ref, ...args) => {
-        const answer = await ctx.runMutation(ref, ...args);
-        // Replace the same sign-in after resealing and before the helper rereads the connection.
-        if (answer === "kept") {
-          const replaced = await ctx.runAction(action("connection:connect"), { organization: "org", reach, requested, blob: JSON.stringify({ code: "expiring" }) });
-          expect(replaced).toMatchObject({ status: "connected", connection });
-        }
-        return answer;
-      },
-    }, { ...recordedRepository, connection },
-    ({ token }) => Effect.sync(() => { calls.push({ name: "cleanup", token, input: {} }); })));
+    const result = await t.action((ctx) =>
+      sampleConnector.maintainStoredResource(
+        {
+          runQuery: ctx.runQuery,
+          runMutation: async (ref, ...args) => {
+            const answer = await ctx.runMutation(ref, ...args);
+            // Replace the same sign-in after resealing and before the helper rereads the connection.
+            if (answer === "kept") {
+              const replaced = await ctx.runAction(action("connection:connect"), {
+                organization: "org",
+                reach,
+                requested,
+                blob: JSON.stringify({ code: "expiring" }),
+              });
+              expect(replaced).toMatchObject({ status: "connected", connection });
+            }
+            return answer;
+          },
+        },
+        { ...recordedRepository, connection },
+        ({ token }) =>
+          Effect.sync(() => {
+            calls.push({ name: "cleanup", token, input: {} });
+          }),
+      ),
+    );
     expect(result).toEqual({ status: "refused", reason: "the connection doesn't exist" });
     expect(calls.map(({ name }) => name)).toEqual(["refresh", "end"]);
   });
 
   test("never returns a callback's failure text or unexpected success value", async () => {
     const target = { ...recordedRepository, connection: await connect() };
-    const failed = await t.action((ctx) => sampleConnector.maintainStoredResource(ctx, target,
-      ({ token }) => Effect.fail(failure(token))));
-    const unexpected = await t.action((ctx) => sampleConnector.maintainStoredResource(ctx, target,
-      // A connector written in JavaScript can answer something where the contract has nothing.
-      ({ token }) => Effect.map(Effect.succeed(token), (answer) => untyped(answer))));
+    const failed = await t.action((ctx) => sampleConnector.maintainStoredResource(ctx, target, ({ token }) => Effect.fail(failure(token))));
+    const unexpected = await t.action((ctx) =>
+      sampleConnector.maintainStoredResource(
+        ctx,
+        target,
+        // A connector written in JavaScript can answer something where the contract has nothing.
+        ({ token }) => Effect.map(Effect.succeed(token), (answer) => untyped(answer)),
+      ),
+    );
     for (const answer of [failed, unexpected]) {
       expect(answer).toMatchObject({ status: "refused" });
       expect(JSON.stringify(answer)).not.toContain(sampleToken);
@@ -360,15 +450,34 @@ describe("issue", () => {
 });
 
 describe("an id", () => {
-  const hostile = ["acme/../other/site", "acme/..", "acme/a/b", "acme/%2e%2e", "acme/a%2fb", "acme\\site", "acme/si te", "acme/site\u0000", "acme/*", "*", " *", "acme/", "/site", ""];
+  const hostile = [
+    "acme/../other/site",
+    "acme/..",
+    "acme/a/b",
+    "acme/%2e%2e",
+    "acme/a%2fb",
+    "acme\\site",
+    "acme/si te",
+    "acme/site\u0000",
+    "acme/*",
+    "*",
+    " *",
+    "acme/",
+    "/site",
+    "",
+  ];
   test("that is no name the system allows is refused everywhere, and never reaches the system", async () => {
     const id = await connect("lasting", ["*"]);
     await allow(id, READER.holder, [...reads("*"), { resourceType: "repository", instance: "*", permission: "administer" }]);
     for (const text of hostile) {
       expect(await get(id, text)).toMatchObject({ status: "refused" });
       expect(await t.action(action("repositories:remove"), { connection: id, caller: READER, id: text })).toMatchObject({ status: "refused" });
-      expect(await t.action(action("repositories:archiveLink"), { connection: id, caller: READER, id: text, ref: "main" })).toMatchObject({ status: "refused" });
-      expect(await t.action(action("connection:issue"), { connection: id, caller: READER, grant: may("read", text), job: JOB })).toMatchObject({ status: "refused" });
+      expect(await t.action(action("repositories:archiveLink"), { connection: id, caller: READER, id: text, ref: "main" })).toMatchObject({
+        status: "refused",
+      });
+      expect(await t.action(action("connection:issue"), { connection: id, caller: READER, grant: may("read", text), job: JOB })).toMatchObject({
+        status: "refused",
+      });
     }
     expect(calls).toEqual([]);
   });
@@ -381,8 +490,14 @@ describe("an id", () => {
   test("of a spec is the one the system gets, however its fields divide it", async () => {
     const id = await connect("lasting", ["*"]);
     await allow(id, READER.holder, [{ resourceType: "repository", instance: "*", permission: "provision" }]);
-    const create = (organization: string, name: string) => t.action(action("repositories:create"), { connection: id, caller: READER, spec: { organization, name } });
-    for (const spec of [{ organization: "acme/a", name: "b" }, { organization: "acme", name: "a/b" }, { organization: "acme", name: ".." }]) expect(await create(spec.organization, spec.name)).toMatchObject({ status: "refused" });
+    const create = (organization: string, name: string) =>
+      t.action(action("repositories:create"), { connection: id, caller: READER, spec: { organization, name } });
+    for (const spec of [
+      { organization: "acme/a", name: "b" },
+      { organization: "acme", name: "a/b" },
+      { organization: "acme", name: ".." },
+    ])
+      expect(await create(spec.organization, spec.name)).toMatchObject({ status: "refused" });
     expect(await create("acme", "New")).toMatchObject({ status: "ready" });
     expect(calls).toMatchObject([{ name: "create", input: { organization: "acme", name: "New" } }]);
   });
@@ -390,7 +505,9 @@ describe("an id", () => {
   test("a listing is under is parsed too", async () => {
     const id = await connect("lasting", ["*"]);
     await allow(id, READER.holder, reads("*"));
-    expect(await t.action(action("repositories:list"), { connection: id, caller: READER, parent: { organization: "acme/../other" } })).toMatchObject({ status: "refused" });
+    expect(await t.action(action("repositories:list"), { connection: id, caller: READER, parent: { organization: "acme/../other" } })).toMatchObject({
+      status: "refused",
+    });
     expect(calls).toEqual([]);
   });
 });
@@ -411,7 +528,8 @@ describe("a call that touches another resource", () => {
   test("an operation needs it for each argument that is an id", async () => {
     const id = await connect();
     await allow(id, READER.holder, reads("acme/site"));
-    const link = (copiedFrom: string) => t.action(action("repositories:archiveLink"), { connection: id, caller: READER, id: "acme/site", ref: "main", copiedFrom });
+    const link = (copiedFrom: string) =>
+      t.action(action("repositories:archiveLink"), { connection: id, caller: READER, id: "acme/site", ref: "main", copiedFrom });
     expect(await link("acme/secret")).toMatchObject({ status: "refused" });
     expect(await link("other/site")).toMatchObject({ status: "refused" });
     expect(calls).toEqual([]);
@@ -440,17 +558,16 @@ describe("a connection changed while a call is under way", () => {
   test("a disconnect also ends a new sign-in for the same account", async () => {
     const id = await connect();
     const ended: Array<string> = [];
-    const keep: typeof behaviour.end = ({ token }) => Effect.promise(async () => {
-      if (ended.push(token) === 1) {
-        behaviour.end = usual.end;
-        behaviour.exchange = () => Effect.succeed({ covers: REQUESTED,
-          account: { id: "account-of-lasting", name: "Sample" },
-          credential: lasting(sampleSecondToken),
-        });
-        expect(await connect("second")).toBe(id);
-        behaviour.end = keep;
-      }
-    });
+    const keep: typeof behaviour.end = ({ token }) =>
+      Effect.promise(async () => {
+        if (ended.push(token) === 1) {
+          behaviour.end = usual.end;
+          behaviour.exchange = () =>
+            Effect.succeed({ covers: REQUESTED, account: { id: "account-of-lasting", name: "Sample" }, credential: lasting(sampleSecondToken) });
+          expect(await connect("second")).toBe(id);
+          behaviour.end = keep;
+        }
+      });
     behaviour.end = keep;
     expect(await t.action(action("connection:disconnect"), { connection: id, organization: "org" })).toEqual({ status: "disconnected" });
     expect(ended).toEqual([sampleToken, sampleSecondToken]);
@@ -474,26 +591,47 @@ describe("a connection changed while a call is under way", () => {
   test("a refresh that can't be sealed is ended", async () => {
     const id = await connect("expiring");
     await allow(id, READER.holder, reads("*"));
-    behaviour.refresh = () => Effect.sync(() => { delete process.env["CONNECTION_KEY"]; return lasting("renewed-token"); });
+    behaviour.refresh = () =>
+      Effect.sync(() => {
+        delete process.env["CONNECTION_KEY"];
+        return lasting("renewed-token");
+      });
     expect(await get(id)).toMatchObject({ status: "refused" });
     expect(calls).toMatchObject([{ name: "end", token: "renewed-token" }]);
   });
 });
 
 describe("what a system throws, fails with or answers", () => {
-  const thrown = () => { throw new Error(`boom ${sampleToken} ${sampleBlob}`); };
+  const thrown = () => {
+    throw new Error(`boom ${sampleToken} ${sampleBlob}`);
+  };
   const failed = () => Effect.fail(failure(`GitHub said ${sampleToken}`));
-  const silent = (answer: unknown) => { expect(answer).toMatchObject({ status: "refused" }); expect(JSON.stringify(answer)).not.toContain(sampleToken); };
+  const silent = (answer: unknown) => {
+    expect(answer).toMatchObject({ status: "refused" });
+    expect(JSON.stringify(answer)).not.toContain(sampleToken);
+  };
 
   test("never carries the credential out of a call", async () => {
     const id = await connect();
     await allow(id, READER.holder, reads("*"));
     const issue = () => t.action(action("connection:issue"), { connection: id, caller: READER, grant: may("read", "acme/site"), job: JOB });
-    for (const make of [thrown, failed, () => Effect.die(sampleToken), () => Effect.succeed({ status: "found", resource: { id: "acme/site", name: sampleToken } }), () => Effect.succeed({ status: "found", resource: { id: "acme/site", name: 7, extra: sampleToken } }), () => Effect.succeed(sampleToken)]) {
+    for (const make of [
+      thrown,
+      failed,
+      () => Effect.die(sampleToken),
+      () => Effect.succeed({ status: "found", resource: { id: "acme/site", name: sampleToken } }),
+      () => Effect.succeed({ status: "found", resource: { id: "acme/site", name: 7, extra: sampleToken } }),
+      () => Effect.succeed(sampleToken),
+    ]) {
       behaviour.get = make;
       silent(await get(id));
     }
-    for (const make of [thrown, failed, () => Effect.succeed(lastingJobCredential({ TOKEN: `x-${sampleToken}` })), () => Effect.succeed(lastingJobCredential(sampleToken))]) {
+    for (const make of [
+      thrown,
+      failed,
+      () => Effect.succeed(lastingJobCredential({ TOKEN: `x-${sampleToken}` })),
+      () => Effect.succeed(lastingJobCredential(sampleToken)),
+    ]) {
       behaviour.issue = make;
       silent(await issue());
     }
@@ -503,8 +641,11 @@ describe("what a system throws, fails with or answers", () => {
   });
 
   test("never carries it out of connecting, refreshing or ending", async () => {
-    const connectWith = (code: string) => t.action(action("connection:connect"), { requested: REQUESTED, organization: "org", reach: ["acme"], blob: JSON.stringify({ code }) });
-    behaviour.exchange = ({ blob }) => { throw new Error(blob); };
+    const connectWith = (code: string) =>
+      t.action(action("connection:connect"), { requested: REQUESTED, organization: "org", reach: ["acme"], blob: JSON.stringify({ code }) });
+    behaviour.exchange = ({ blob }) => {
+      throw new Error(blob);
+    };
     const answer = await connectWith("one-time-code");
     expect(answer).toMatchObject({ status: "refused" });
     expect(JSON.stringify(answer)).not.toContain("one-time-code");
@@ -536,7 +677,18 @@ describe("what a system throws, fails with or answers", () => {
   test("is checked against the declared shape without being printed", () => {
     const shape = v.object({ a: v.string(), b: v.optional(v.union(v.literal("x"), v.null())), c: v.array(v.number()), d: v.record(v.string(), v.boolean()) });
     expect(conforms(shape, { a: "1", c: [1], d: { k: true } })).toBe(true);
-    for (const wrong of [{ a: 1, c: [], d: {} }, { a: "1", c: ["1"], d: {} }, { a: "1", c: [], d: { k: 1 } }, { a: "1", b: "y", c: [], d: {} }, { a: "1", c: [], d: {}, extra: 1 }, { c: [], d: {} }, JSON.parse("null"), "a", []]) expect(conforms(shape, wrong)).toBe(false);
+    for (const wrong of [
+      { a: 1, c: [], d: {} },
+      { a: "1", c: ["1"], d: {} },
+      { a: "1", c: [], d: { k: 1 } },
+      { a: "1", b: "y", c: [], d: {} },
+      { a: "1", c: [], d: {}, extra: 1 },
+      { c: [], d: {} },
+      JSON.parse("null"),
+      "a",
+      [],
+    ])
+      expect(conforms(shape, wrong)).toBe(false);
   });
 });
 
@@ -557,18 +709,36 @@ test("a sealed credential moved to another organization's row doesn't open", asy
   await allow(id, READER.holder, reads("*"));
   const { _id } = await callsOn(t).stored();
   await t.run((ctx) => ctx.db.patch(_id, { organization: "other-org" }));
-  expect(await get(id, "acme/site", { ...READER, organization: "other-org" })).toMatchObject({ status: "refused", reason: expect.stringContaining("can't be opened") });
+  expect(await get(id, "acme/site", { ...READER, organization: "other-org" })).toMatchObject({
+    status: "refused",
+    reason: expect.stringContaining("can't be opened"),
+  });
 });
 
-test("a reach is names, or \"*\" alone", async () => {
-  for (const reach of [[""], ["acme", "*"], [" acme"], []]) expect(await t.action(action("connection:connect"), { requested: REQUESTED, organization: "org", reach, blob: JSON.stringify({ code: "lasting" }) })).toMatchObject({ status: "refused" });
+test('a reach is names, or "*" alone', async () => {
+  for (const reach of [[""], ["acme", "*"], [" acme"], []])
+    expect(
+      await t.action(action("connection:connect"), { requested: REQUESTED, organization: "org", reach, blob: JSON.stringify({ code: "lasting" }) }),
+    ).toMatchObject({ status: "refused" });
 });
 
 test("an operation can't take the name of a function or an argument every call has", () => {
-  const withOperation = (name: string, args: PropertyValidators) => () => defineConnector<ReadonlyArray<ProviderDefinition>, string>({
-    providers: [{ ...sampleHost, resourceTypes: { repository: { ...sampleHost.resourceTypes.repository, operations: { [name]: { ...OPERATION_DEFAULTS, args, returns: v.null(), requires: "read" } } } } }],
-    system: untyped(sampleSystem), requireAccountActivation: () => false,
-  });
+  const withOperation = (name: string, args: PropertyValidators) => () =>
+    defineConnector<ReadonlyArray<ProviderDefinition>, string>({
+      providers: [
+        {
+          ...sampleHost,
+          resourceTypes: {
+            repository: {
+              ...sampleHost.resourceTypes.repository,
+              operations: { [name]: { ...OPERATION_DEFAULTS, args, returns: v.null(), requires: "read" } },
+            },
+          },
+        },
+      ],
+      system: untyped(sampleSystem),
+      requireAccountActivation: () => false,
+    });
   expect(withOperation("get", {})).toThrow("every type has");
   for (const argument of ["id", "caller", "connection", "token", "spec"]) expect(withOperation("copy", { [argument]: v.any() })).toThrow("every call has");
   const type = sampleHost.resourceTypes.repository;
@@ -583,7 +753,11 @@ test("an operation can't take the name of a function or an argument every call h
 
 describe("the follow-up security review", () => {
   const useType = (type: typeof sampleHost.resourceTypes.repository) => {
-    const connector = defineConnector({ providers: [{ ...sampleHost, resourceTypes: { ...sampleHost.resourceTypes, repository: type } }], system: sampleSystem, requireAccountActivation: () => false });
+    const connector = defineConnector({
+      providers: [{ ...sampleHost, resourceTypes: { ...sampleHost.resourceTypes, repository: type } }],
+      system: sampleSystem,
+      requireAccountActivation: () => false,
+    });
     t = startBackend({
       "/convex/connection.ts": async () => connector.connection,
       "/convex/repositories.ts": async () => connector.resourceType("repository"),
@@ -602,10 +776,13 @@ describe("the follow-up security review", () => {
       await allow(second, READER.holder, reads("acme"));
       expect(await preview({ connection: first, id: "Acme" })).toMatchObject({ status: "refused" });
       expect(noNull(await preview({ connection: second, id: "Acme" }))).toBe("null");
-      expect(calls).toEqual([{
-        name: "previewImport", token: sampleSecondToken,
-        input: { connection: second, id: "acme", parts: { organization: "Acme" }, immutableIds: Option.none(), spec: { name: "site" } },
-      }]);
+      expect(calls).toEqual([
+        {
+          name: "previewImport",
+          token: sampleSecondToken,
+          input: { connection: second, id: "acme", parts: { organization: "Acme" }, immutableIds: Option.none(), spec: { name: "site" } },
+        },
+      ]);
     });
 
     test("legacy authorization accepts a wildcard for creation but a bound operation requires the named parent", async () => {
@@ -620,11 +797,7 @@ describe("the follow-up security review", () => {
 
     test("requires the operation permission on that exact parent within reach", async () => {
       const connection = await connect("lasting", ["acme", "sibling"]);
-      for (const grants of [
-        reads("sibling"),
-        reads("acme/site"),
-        [{ resourceType: "repository", instance: "acme", permission: "provision" }],
-      ]) {
+      for (const grants of [reads("sibling"), reads("acme/site"), [{ resourceType: "repository", instance: "acme", permission: "provision" }]]) {
         await allow(connection, READER.holder, grants);
         expect(await preview({ connection, id: "acme" })).toMatchObject({ status: "refused", reason: expect.stringContaining("no grant") });
       }
@@ -658,7 +831,9 @@ describe("the follow-up security review", () => {
       await allow(connection, READER.holder, [...reads("*"), { resourceType: "repository", instance: "*", permission: "provision" }]);
       expect(await archive("acme")).toMatchObject({ status: "refused" });
       expect(await archive("acme/site")).toMatchObject({ status: "issued" });
-      expect(await t.action(action("repositories:create"), { connection, caller: READER, spec: { organization: "acme", name: "site" } })).toMatchObject({ status: "ready" });
+      expect(await t.action(action("repositories:create"), { connection, caller: READER, spec: { organization: "acme", name: "site" } })).toMatchObject({
+        status: "ready",
+      });
     });
   });
 
@@ -678,7 +853,10 @@ describe("the follow-up security review", () => {
 
   test("a custom format cannot change id or reach when rebuilt from its parts", async () => {
     const type = sampleHost.resourceTypes.repository;
-    const elsewhere = flow(type.id.parseId, Option.map((parsed) => ({ ...parsed, reach: "other" })));
+    const elsewhere = flow(
+      type.id.parseId,
+      Option.map((parsed) => ({ ...parsed, reach: "other" })),
+    );
     useType({ ...type, id: { ...type.id, parseId: elsewhere } });
     const id = await connect("lasting", ["*"]);
     await allow(id, READER.holder, reads("*"));
@@ -688,17 +866,50 @@ describe("the follow-up security review", () => {
 
   test("create and list refuse a writer that moves the checked resource", async () => {
     const { repository: type, issueTracker: organization } = sampleHost.resourceTypes;
-    useType({ ...type, createdIn: { ...type.createdIn, write: (spec) => ({ ...spec, name: "other" }) }, listedIn: { id: organization.id, readId: organization.createdIn.readId, write: () => ({ organization: "other" }) } });
+    useType({
+      ...type,
+      createdIn: { ...type.createdIn, write: (spec) => ({ ...spec, name: "other" }) },
+      listedIn: { id: organization.id, readId: organization.createdIn.readId, write: () => ({ organization: "other" }) },
+    });
     const id = await connect("lasting", ["*"]);
     await allow(id, READER.holder, [{ resourceType: "repository", instance: "*", permission: "provision" }, ...reads("*")]);
-    expect(await t.action(action("repositories:create"), { connection: id, caller: READER, spec: { organization: "acme", name: "site" } })).toEqual({ status: "refused", reason: "that is no repository id" });
-    expect(await t.action(action("repositories:list"), { connection: id, caller: READER, parent: { organization: "acme" } })).toEqual({ status: "refused", reason: "that is no repository id" });
+    expect(await t.action(action("repositories:create"), { connection: id, caller: READER, spec: { organization: "acme", name: "site" } })).toEqual({
+      status: "refused",
+      reason: "that is no repository id",
+    });
+    expect(await t.action(action("repositories:list"), { connection: id, caller: READER, parent: { organization: "acme" } })).toEqual({
+      status: "refused",
+      reason: "that is no repository id",
+    });
     expect(calls).toEqual([]);
   });
 
   test("an id argument must name a string and an existing type's permission", () => {
     const type = sampleHost.resourceTypes.repository;
-    const build = (args: PropertyValidators, resourceType: string) => defineConnector<ReadonlyArray<ProviderDefinition>, string>({ providers: [{ ...sampleHost, resourceTypes: { repository: { ...type, operations: { copy: { args, returns: v.null(), requires: "read", authorizeOn: "resource", idArguments: [{ argument: "source", resourceType, permission: "read" }] } } } } }], system: untyped(sampleSystem), requireAccountActivation: () => false });
+    const build = (args: PropertyValidators, resourceType: string) =>
+      defineConnector<ReadonlyArray<ProviderDefinition>, string>({
+        providers: [
+          {
+            ...sampleHost,
+            resourceTypes: {
+              repository: {
+                ...type,
+                operations: {
+                  copy: {
+                    args,
+                    returns: v.null(),
+                    requires: "read",
+                    authorizeOn: "resource",
+                    idArguments: [{ argument: "source", resourceType, permission: "read" }],
+                  },
+                },
+              },
+            },
+          },
+        ],
+        system: untyped(sampleSystem),
+        requireAccountActivation: () => false,
+      });
     expect(() => build({ source: v.array(v.string()) }, "repository")).toThrow("no text argument");
     expect(() => build({ source: v.string() }, "missing")).toThrow("no resource type");
     expect(() => build({ source: v.optional(v.string()) }, "repository")).not.toThrow();
@@ -708,16 +919,25 @@ describe("the follow-up security review", () => {
     const type = sampleHost.resourceTypes.repository;
     const operation = type.operations.archiveLink;
     const [declaration] = operation.idArguments;
-    expect(() => defineConnector<ReadonlyArray<ProviderDefinition>, string>({ providers: [{ ...sampleHost, resourceTypes: { repository: { ...type, operations: { archiveLink: { ...operation, idArguments: [declaration, declaration] } } } } }], system: untyped(sampleSystem), requireAccountActivation: () => false })).toThrow("more than once");
+    expect(() =>
+      defineConnector<ReadonlyArray<ProviderDefinition>, string>({
+        providers: [
+          { ...sampleHost, resourceTypes: { repository: { ...type, operations: { archiveLink: { ...operation, idArguments: [declaration, declaration] } } } } },
+        ],
+        system: untyped(sampleSystem),
+        requireAccountActivation: () => false,
+      }),
+    ).toThrow("more than once");
   });
 
   test("secondary aliases reach the system only as their checked canonical ids", async () => {
     const type = sampleHost.resourceTypes.repository;
-    const idFormat = { ...type.id, parseId: flow((text: string) => text === "alias" ? "acme/other" : text, type.id.parseId) };
+    const idFormat = { ...type.id, parseId: flow((text: string) => (text === "alias" ? "acme/other" : text), type.id.parseId) };
     useType({ ...type, id: idFormat, createdIn: { ...type.createdIn, id: idFormat } });
     const id = await connect();
     await allow(id, READER.holder, [...reads("acme/site"), ...reads("acme/other")]);
-    const archive = (copiedFrom: string) => t.action(action("repositories:archiveLink"), { connection: id, caller: READER, id: "acme/site", ref: "main", copiedFrom });
+    const archive = (copiedFrom: string) =>
+      t.action(action("repositories:archiveLink"), { connection: id, caller: READER, id: "acme/site", ref: "main", copiedFrom });
     expect(await archive("alias")).toMatchObject({ status: "issued" });
     expect(latest().input).toEqual({ id: "acme/site", ref: "main", copiedFrom: "acme/other" });
     calls.length = 0;
@@ -735,7 +955,10 @@ describe("the follow-up security review", () => {
   test("ids refuse Unicode folding and patterns without a whole stable match", () => {
     const format = (allowed: RegExp) => segmentedId({ parts: [{ name: "name", allowed }], ignoresCase: true, reach: "name" });
     for (const pattern of [/[a-z]+/, /^[a-z]+$/g, /^[a-z]+$/y, /^[a-z]+$/m, /^[a-z]+$/iu]) expect(() => format(pattern)).toThrow();
-    const idOf = flow(format(/^[A-Za-z]+$/).parseId, Option.map(({ id }) => id));
+    const idOf = flow(
+      format(/^[A-Za-z]+$/).parseId,
+      Option.map(({ id }) => id),
+    );
     // The first letter is the Kelvin sign, which lower case folds into "k".
     expect(idOf("\u212Aube")).toEqual(Option.none());
     expect(idOf("Kube")).toEqual(Option.some("kube"));
@@ -743,8 +966,15 @@ describe("the follow-up security review", () => {
 
   test("all lasting ids reach the system, independent of grant order", async () => {
     const id = await connect();
-    for (const pins of [["42", "43"], ["43", "42"]]) {
-      await allow(id, READER.holder, pins.map((immutableId) => ({ ...may("read", "acme/site"), immutableId })));
+    for (const pins of [
+      ["42", "43"],
+      ["43", "42"],
+    ]) {
+      await allow(
+        id,
+        READER.holder,
+        pins.map((immutableId) => ({ ...may("read", "acme/site"), immutableId })),
+      );
       await get(id);
       expect(latest().input).toEqual({ connection: id, id: "acme/site", immutableIds: Option.some(pins) });
     }
@@ -756,16 +986,15 @@ describe("the follow-up security review", () => {
   test("a secondary pinned id cannot pass by name alone", async () => {
     const id = await connect();
     await allow(id, READER.holder, [...reads("acme/site"), { ...may("read", "acme/other"), immutableId: "43" }]);
-    expect(await t.action(action("repositories:archiveLink"), { connection: id, caller: READER, id: "acme/site", ref: "main", copiedFrom: "acme/other" })).toMatchObject({ status: "refused" });
+    expect(
+      await t.action(action("repositories:archiveLink"), { connection: id, caller: READER, id: "acme/site", ref: "main", copiedFrom: "acme/other" }),
+    ).toMatchObject({ status: "refused" });
     expect(calls).toEqual([]);
   });
 
   test("credential-producing failures and refusal-shaped successes disclose no new secret", async () => {
     const hidden = "newly-issued-secret-not-in-the-code";
-    for (const make of [
-      () => Effect.fail(failure(hidden)),
-      () => Effect.succeed({ status: "refused", reason: hidden, credentialLeak: hidden }),
-    ]) {
+    for (const make of [() => Effect.fail(failure(hidden)), () => Effect.succeed({ status: "refused", reason: hidden, credentialLeak: hidden })]) {
       behaviour.exchange = make;
       const answer = await t.action(action("connection:connect"), { requested: REQUESTED, organization: "org", reach: ["acme"], blob: "code" });
       expect(JSON.stringify(answer)).not.toContain(hidden);
@@ -782,7 +1011,10 @@ describe("the follow-up security review", () => {
 
   test("nonfinite credential expiry is refused before storage", async () => {
     behaviour.exchange = () => Effect.succeed({ covers: REQUESTED, credential: ending(sampleToken, NaN), account: { id: "a", name: "A" } });
-    expect(await t.action(action("connection:connect"), { requested: REQUESTED, organization: "org", reach: ["acme"], blob: "code" })).toEqual({ status: "refused", reason: "connecting gave no credential" });
+    expect(await t.action(action("connection:connect"), { requested: REQUESTED, organization: "org", reach: ["acme"], blob: "code" })).toEqual({
+      status: "refused",
+      reason: "connecting gave no credential",
+    });
     expect(await t.run((ctx) => ctx.db.query("connections").collect())).toEqual([]);
     expect(calls).toMatchObject([{ name: "end", token: sampleToken }]);
   });
@@ -800,7 +1032,12 @@ describe("the follow-up security review", () => {
   });
 
   test("a refreshed credential is ended when resealing throws, and releases its lock", async () => {
-    const reseal = internalMutationGeneric({ args: v.any(), handler: async () => { throw new Error("storage failed"); } });
+    const reseal = internalMutationGeneric({
+      args: v.any(),
+      handler: async () => {
+        throw new Error("storage failed");
+      },
+    });
     t = startBackend({ "/convex/connection.ts": async () => ({ ...connection, reseal }) });
     const brokenId = await connect("expiring");
     await allow(brokenId, READER.holder, reads("*"));
@@ -811,7 +1048,8 @@ describe("the follow-up security review", () => {
 
   test("bytes cannot leave even through an any validator", () => {
     const secret = new TextEncoder().encode(sampleToken);
-    for (const bytes of [secret, secret.buffer]) expect(answered("reading", v.any(), [sampleToken], { bytes })).toEqual({ status: "refused", reason: "reading gave an answer that can't be returned" });
+    for (const bytes of [secret, secret.buffer])
+      expect(answered("reading", v.any(), [sampleToken], { bytes })).toEqual({ status: "refused", reason: "reading gave an answer that can't be returned" });
     expect(answered("reading", v.any(), [sampleToken], { name: "safe" })).toEqual({ name: "safe" });
   });
 });
@@ -827,9 +1065,8 @@ describe("a connection's life", () => {
     const original = await connect();
     await allow(original, READER.holder, [{ ...may("read", "acme/site"), immutableId: "legacy-repository" }]);
     gated = true;
-    const openAnother = () => t.action(action("connection:connect"), { requested: REQUESTED,
-      organization: "org", reach: ["acme"], blob: JSON.stringify({ code: "second" }),
-    });
+    const openAnother = () =>
+      t.action(action("connection:connect"), { requested: REQUESTED, organization: "org", reach: ["acme"], blob: JSON.stringify({ code: "second" }) });
     const list = () => t.query(query("connection:forOrganization"), { organization: "org" });
     expect(await openAnother()).toMatchObject({ status: "refused" });
     expect(calls).toContainEqual(expect.objectContaining({ name: "end", token: sampleSecondToken }));
@@ -851,9 +1088,13 @@ describe("a connection's life", () => {
     let gated = false;
     const connector = defineConnector({ providers: [sampleHost], system: sampleSystem, requireAccountActivation: () => gated });
     t = startBackend({ "/convex/connection.ts": async () => connector.connection });
-    const connectShared = (owner: string, code: string, organizations: string[]) => t.action(action("connection:connectShared"), { requested: REQUESTED,
-      owner, blob: JSON.stringify({ code }), uses: organizations.map((organization) => ({ organization, reach: ["acme"] })),
-    });
+    const connectShared = (owner: string, code: string, organizations: string[]) =>
+      t.action(action("connection:connectShared"), {
+        requested: REQUESTED,
+        owner,
+        blob: JSON.stringify({ code }),
+        uses: organizations.map((organization) => ({ organization, reach: ["acme"] })),
+      });
     const first = connectedIn(await connectShared("legacy", "lasting", ["org"]));
 
     gated = true;
@@ -882,29 +1123,30 @@ describe("a connection's life", () => {
   });
 
   test("distinct credentials for the same provider account keep grants, pins and cleanup on the recorded connection", async () => {
-    behaviour.exchange = () => Effect.succeed({ covers: REQUESTED,
-      account: { id: "42", name: "Same account" },
-      credential: lasting(sampleToken),
-    });
+    behaviour.exchange = () => Effect.succeed({ covers: REQUESTED, account: { id: "42", name: "Same account" }, credential: lasting(sampleToken) });
     const first = await connect();
-    behaviour.exchange = () => Effect.succeed({ covers: REQUESTED,
-      account: { id: "42", name: "Same account" },
-      credential: lasting(sampleSecondToken),
-    });
+    behaviour.exchange = () => Effect.succeed({ covers: REQUESTED, account: { id: "42", name: "Same account" }, credential: lasting(sampleSecondToken) });
     const shared = connectedIn(await callsOn(t).share("second", [{ organization: "org", reach: ["acme"] }], "different-owner"));
     expect(shared).toMatchObject({ account: { id: "42" } });
     const second = shared.connection;
     expect(second).not.toBe(first);
 
-    expect((await listed()).map(({ connection, account }) => ({ connection, accountId: account.id }))
-      .sort((left, right) => left.connection.localeCompare(right.connection))).toEqual([first, second].sort().map((connection) => ({ connection, accountId: "42" })));
+    expect(
+      (await listed())
+        .map(({ connection, account }) => ({ connection, accountId: account.id }))
+        .sort((left, right) => left.connection.localeCompare(right.connection)),
+    ).toEqual([first, second].sort().map((connection) => ({ connection, accountId: "42" })));
 
     await allow(first, READER.holder, [{ ...may("read", "acme/site"), immutableId: "first-repository" }]);
     await allow(second, READER.holder, [{ ...may("read", "acme/other"), immutableId: "second-repository" }]);
     expect(await get(first)).toMatchObject({ status: "found" });
     expect(await get(second)).toMatchObject({ status: "refused" });
     expect(await get(second, "acme/other")).toMatchObject({ status: "found" });
-    const sharedRead = { name: "get", token: sampleSecondToken, input: { connection: second, id: "acme/other", immutableIds: Option.some(["second-repository"]) } };
+    const sharedRead = {
+      name: "get",
+      token: sampleSecondToken,
+      input: { connection: second, id: "acme/other", immutableIds: Option.some(["second-repository"]) },
+    };
     expect(calls).toEqual([
       { name: "get", token: sampleToken, input: { connection: first, id: "acme/site", immutableIds: Option.some(["first-repository"]) } },
       sharedRead,
@@ -913,8 +1155,14 @@ describe("a connection's life", () => {
     await allow(first, READER.holder, []);
     expect(await get(first)).toMatchObject({ status: "refused" });
     const used: string[] = [];
-    const cleanup = () => t.action((ctx) => sampleConnector.maintainStoredResource(ctx, { ...recordedRepository, connection: first },
-      ({ token }) => Effect.sync(() => { used.push(token); })));
+    const cleanup = () =>
+      t.action((ctx) =>
+        sampleConnector.maintainStoredResource(ctx, { ...recordedRepository, connection: first }, ({ token }) =>
+          Effect.sync(() => {
+            used.push(token);
+          }),
+        ),
+      );
     expect(await cleanup()).toEqual({ status: "maintained" });
     expect(used).toEqual([sampleToken]);
     expect(await t.action(action("connection:disconnect"), { organization: "org", connection: first })).toEqual({ status: "disconnected" });
@@ -945,12 +1193,19 @@ describe("a connection's life", () => {
 
   test("with no usable key exchanges no code, so the system issues nothing that would be left open", async () => {
     process.env["CONNECTION_KEY"] = "malformed";
-    expect(await t.action(action("connection:connect"), { requested: REQUESTED, organization: "org", reach: ["acme"], blob: JSON.stringify({ code: "lasting" }) })).toMatchObject({ status: "refused" });
+    expect(
+      await t.action(action("connection:connect"), { requested: REQUESTED, organization: "org", reach: ["acme"], blob: JSON.stringify({ code: "lasting" }) }),
+    ).toMatchObject({ status: "refused" });
     expect(exchanges).toEqual([]);
   });
 
   test("that can't be stored ends the credential the system just issued", async () => {
-    const answer = t.action(action("connection:connect"), { requested: REQUESTED, organization: "org", reach: ["acme"], blob: JSON.stringify({ code: "unstorable" }) });
+    const answer = t.action(action("connection:connect"), {
+      requested: REQUESTED,
+      organization: "org",
+      reach: ["acme"],
+      blob: JSON.stringify({ code: "unstorable" }),
+    });
     expect(await answer).toMatchObject({ status: "refused" });
     expect(calls).toMatchObject([{ name: "end", token: sampleToken }]);
     expect(await t.run(async (ctx) => await ctx.db.query("connections").collect())).toEqual([]);
@@ -958,7 +1213,8 @@ describe("a connection's life", () => {
 
   test("reconnecting the same account ends its previous credential once the new one is stored", async () => {
     const id = await connect();
-    behaviour.exchange = () => Effect.succeed({ covers: REQUESTED, account: { id: "account-of-lasting", name: "Sample" }, credential: lasting(sampleSecondToken) });
+    behaviour.exchange = () =>
+      Effect.succeed({ covers: REQUESTED, account: { id: "account-of-lasting", name: "Sample" }, credential: lasting(sampleSecondToken) });
     await connect("second");
     expect(calls).toMatchObject([{ name: "end", token: sampleToken }]);
     await allow(id, READER.holder, reads("*"));
@@ -969,10 +1225,13 @@ describe("a connection's life", () => {
   test("isn't overwritten by a refresh of the one it replaced", async () => {
     const id = await connect("expiring");
     const old = (await callsOn(t).stored()).sealed;
-    behaviour.exchange = () => Effect.succeed({ covers: REQUESTED, account: { id: "account-of-expiring", name: "Sample" }, credential: lasting(sampleSecondToken) });
+    behaviour.exchange = () =>
+      Effect.succeed({ covers: REQUESTED, account: { id: "account-of-expiring", name: "Sample" }, credential: lasting(sampleSecondToken) });
     await connect("second");
     const replaced = (await callsOn(t).stored()).sealed;
-    expect(await t.mutation(mutation("connection:reseal"), { connection: id, was: old, sealed: "late-refresh", keyVersion: 1, expiresAt: 1, refreshable: false })).toBe("gone");
+    expect(
+      await t.mutation(mutation("connection:reseal"), { connection: id, was: old, sealed: "late-refresh", keyVersion: 1, expiresAt: 1, refreshable: false }),
+    ).toBe("gone");
     expect((await callsOn(t).stored()).sealed).toBe(replaced);
   });
 
@@ -981,7 +1240,10 @@ describe("a connection's life", () => {
     await allow(id, READER.holder, reads("*"));
     expect(await t.action(action("connection:disconnect"), { connection: id, organization: "org" })).toEqual({ status: "disconnected" });
     expect(calls).toMatchObject([{ name: "end", token: sampleToken }]);
-    expect(await t.run(async (ctx) => ({ connections: await ctx.db.query("connections").collect(), grants: await ctx.db.query("grants").collect() }))).toEqual({ connections: [], grants: [] });
+    expect(await t.run(async (ctx) => ({ connections: await ctx.db.query("connections").collect(), grants: await ctx.db.query("grants").collect() }))).toEqual({
+      connections: [],
+      grants: [],
+    });
     expect(await t.action(action("connection:disconnect"), { connection: id, organization: "org" })).toEqual({ status: "missing" });
     expect(await get(id)).toMatchObject({ status: "refused" });
   });
@@ -999,8 +1261,20 @@ describe("requested resources", () => {
 
   test("offers every resource type with its provider's label, description and permissions, and types follows them", async () => {
     expect(await t.query(query("connection:offers"), {})).toEqual([
-      { provider: "sample-host", resourceType: "repository", label: "Repositories", description: "Repositories in the account's organizations", permissions: ["read", "provision", "administer"] },
-      { provider: "sample-host", resourceType: "issueTracker", label: "Issue trackers", description: "The issue tracker of each organization", permissions: ["read"] },
+      {
+        provider: "sample-host",
+        resourceType: "repository",
+        label: "Repositories",
+        description: "Repositories in the account's organizations",
+        permissions: ["read", "provision", "administer"],
+      },
+      {
+        provider: "sample-host",
+        resourceType: "issueTracker",
+        label: "Issue trackers",
+        description: "The issue tracker of each organization",
+        permissions: ["read"],
+      },
     ]);
     expect(await t.query(query("connection:types"), {})).toEqual([
       { provider: "sample-host", type: "repository", permissions: ["read", "provision", "administer"] },
@@ -1024,14 +1298,16 @@ describe("requested resources", () => {
       request: { scopes: ["issues"], parameters: {} },
       warning: "The sample credential can change issueTracker. If you replace this sign-in, you’ll lose access to Repositories.",
     });
-    expect(await warning({ requested: [REPOSITORIES, ISSUE_TRACKERS], replacing }))
-      .toBe("The sample credential can change repository and issueTracker.");
-    expect(await t.query(query("connection:request"), { requested: [ISSUE_TRACKERS], replacing: { ...replacing, organization: "other-org" } }))
-      .toEqual({ status: "refused", reason: "the connection doesn't exist" });
+    expect(await warning({ requested: [REPOSITORIES, ISSUE_TRACKERS], replacing })).toBe("The sample credential can change repository and issueTracker.");
+    expect(await t.query(query("connection:request"), { requested: [ISSUE_TRACKERS], replacing: { ...replacing, organization: "other-org" } })).toEqual({
+      status: "refused",
+      reason: "the connection doesn't exist",
+    });
     expect(await connectRequesting([ISSUE_TRACKERS])).toMatchObject({ status: "connected", connection: answer.connection });
     expect(await stored()).toMatchObject([{ resources: [ISSUE_TRACKERS] }]);
-    expect(await warning({ requested: [REPOSITORIES], replacing }))
-      .toBe("The sample credential can change repository. If you replace this sign-in, you’ll lose access to Issue trackers.");
+    expect(await warning({ requested: [REPOSITORIES], replacing })).toBe(
+      "The sample credential can change repository. If you replace this sign-in, you’ll lose access to Issue trackers.",
+    );
   });
 
   test("request names both dropped resource types when neither stays selected", async () => {
@@ -1062,16 +1338,29 @@ describe("requested resources", () => {
   });
 
   test("request refuses nothing requested, a type the connector doesn't offer, and a type asked twice", async () => {
-    for (const requested of [[], [{ provider: "sample-host", resourceType: "wiki" }], [{ provider: "other-host", resourceType: "repository" }], [REPOSITORIES, REPOSITORIES]]) {
+    for (const requested of [
+      [],
+      [{ provider: "sample-host", resourceType: "wiki" }],
+      [{ provider: "other-host", resourceType: "repository" }],
+      [REPOSITORIES, REPOSITORIES],
+    ]) {
       expect(await t.query(query("connection:request"), { requested })).toMatchObject({ status: "refused" });
     }
   });
 
   test("request refuses a system request that throws or isn't a request", async () => {
-    behaviour.credentialFor = () => { throw new Error(sampleToken); };
-    expect(await t.query(query("connection:request"), { requested: REQUESTED })).toEqual({ status: "refused", reason: "sample gave no request for those resource types" });
+    behaviour.credentialFor = () => {
+      throw new Error(sampleToken);
+    };
+    expect(await t.query(query("connection:request"), { requested: REQUESTED })).toEqual({
+      status: "refused",
+      reason: "sample gave no request for those resource types",
+    });
     behaviour.credentialFor = () => ({ request: { scopes: "repo" }, warning: "w" });
-    expect(await t.query(query("connection:request"), { requested: REQUESTED })).toEqual({ status: "refused", reason: "sample gave no request for those resource types" });
+    expect(await t.query(query("connection:request"), { requested: REQUESTED })).toEqual({
+      status: "refused",
+      reason: "sample gave no request for those resource types",
+    });
   });
 
   test("connect refuses what request refuses, before the system exchanges anything", async () => {
@@ -1098,7 +1387,8 @@ describe("requested resources", () => {
 
   test("connect refuses a credential that covers less than was requested, ends it, and stores nothing", async () => {
     expect(await connectRequesting([REPOSITORIES, ISSUE_TRACKERS], "narrow")).toEqual({
-      status: "refused", reason: "the credential sample issued doesn't cover Issue trackers",
+      status: "refused",
+      reason: "the credential sample issued doesn't cover Issue trackers",
     });
     expect(await stored()).toEqual([]);
     expect(calls).toMatchObject([{ name: "end", token: sampleToken }]);
@@ -1114,7 +1404,12 @@ describe("requested resources", () => {
   });
 
   test("a shared sign-in stores what it requested", async () => {
-    const answer = await t.action(action("connection:connectShared"), { requested: [ISSUE_TRACKERS], owner: "account", uses: [{ organization: "org", reach: ["acme"] }], blob: JSON.stringify({ code: "lasting" }) });
+    const answer = await t.action(action("connection:connectShared"), {
+      requested: [ISSUE_TRACKERS],
+      owner: "account",
+      uses: [{ organization: "org", reach: ["acme"] }],
+      blob: JSON.stringify({ code: "lasting" }),
+    });
     expect(answer).toMatchObject({ status: "connected" });
     expect(await stored()).toMatchObject([{ resources: [ISSUE_TRACKERS] }]);
   });
@@ -1124,7 +1419,10 @@ describe("requested resources", () => {
       const id = await connect();
       await allow(id, READER.holder, [...trackerReads("acme"), ...reads("acme/site")]);
       expect(await getTracker(id)).toEqual({ status: "refused", reason: "Issue trackers isn't enabled on this connection" });
-      expect(await t.action(action("connection:issue"), { connection: id, caller: READER, grant: mayTracker("acme"), job: JOB })).toEqual({ status: "refused", reason: "Issue trackers isn't enabled on this connection" });
+      expect(await t.action(action("connection:issue"), { connection: id, caller: READER, grant: mayTracker("acme"), job: JOB })).toEqual({
+        status: "refused",
+        reason: "Issue trackers isn't enabled on this connection",
+      });
       expect(calls).toEqual([]);
       expect(await get(id)).toMatchObject({ status: "found" });
     });
@@ -1145,14 +1443,20 @@ describe("requested resources", () => {
       expect(await get(id)).toMatchObject({ status: "found" });
       expect(await getTracker(id)).toEqual({ status: "refused", reason: "Issue trackers isn't enabled on this connection" });
       expect(await t.query(query("connection:forOrganization"), { organization: "org" })).toMatchObject([{ resources: [REPOSITORIES] }]);
-      expect(await warning({ requested: [ISSUE_TRACKERS], replacing: { connection: id, organization: "org" } }))
-        .toBe("The sample credential can change issueTracker. If you replace this sign-in, you’ll lose access to Repositories.");
+      expect(await warning({ requested: [ISSUE_TRACKERS], replacing: { connection: id, organization: "org" } })).toBe(
+        "The sample credential can change issueTracker. If you replace this sign-in, you’ll lose access to Repositories.",
+      );
     });
   });
 
   test("a system whose legacy resources its connector doesn't offer can't be defined", () => {
-    expect(() => defineConnector({ providers: [sampleHost], system: { ...sampleSystem, legacyResources: [{ provider: "sample-host", resourceType: "wiki" }] }, requireAccountActivation: () => false }))
-      .toThrow("legacyResources");
+    expect(() =>
+      defineConnector({
+        providers: [sampleHost],
+        system: { ...sampleSystem, legacyResources: [{ provider: "sample-host", resourceType: "wiki" }] },
+        requireAccountActivation: () => false,
+      }),
+    ).toThrow("legacyResources");
   });
 });
 
@@ -1168,7 +1472,13 @@ describe("moving a connection to another connector component", () => {
   const exported = async () => {
     const id = await connect("lasting", ["Acme"]);
     const value = await t.query(query("connection:exportSealed"), { connection: id, organization: "org" });
-    expect(value).toMatchObject({ organization: "org", system: "sample", account: { id: "account-of-lasting", name: "Sample" }, reach: ["acme"], resources: [REPOSITORIES] });
+    expect(value).toMatchObject({
+      organization: "org",
+      system: "sample",
+      account: { id: "account-of-lasting", name: "Sample" },
+      reach: ["acme"],
+      resources: [REPOSITORIES],
+    });
     return importable(value);
   };
   const importInto = (target: Backend, value: Readonly<Record<string, unknown>>, changes: Record<string, unknown> = {}) =>
@@ -1186,18 +1496,33 @@ describe("moving a connection to another connector component", () => {
     const target = startBackend(mergedModules);
     const answer = connectedIn(await importInto(target, value, { resources: [REPOSITORIES, ISSUE_TRACKERS] }));
     expect(answer).toMatchObject({ account: { id: "account-of-lasting", name: "Sample" } });
-    expect(await callsOn(target).connections()).toMatchObject([{ system: "sample-merged", organization: "org", reach: ["acme"], resources: [REPOSITORIES, ISSUE_TRACKERS] }]);
+    expect(await callsOn(target).connections()).toMatchObject([
+      { system: "sample-merged", organization: "org", reach: ["acme"], resources: [REPOSITORIES, ISSUE_TRACKERS] },
+    ]);
     expect((await callsOn(target).stored()).sealed).not.toBe(value["sealed"]);
-    await target.mutation(mutation("connection:allow"), { connection: answer.connection, organization: "org", holder: READER.holder, grants: reads("acme/site") });
-    expect(await target.action(action("repositories:get"), { connection: answer.connection, caller: READER, id: "acme/site" })).toMatchObject({ status: "found" });
+    await target.mutation(mutation("connection:allow"), {
+      connection: answer.connection,
+      organization: "org",
+      holder: READER.holder,
+      grants: reads("acme/site"),
+    });
+    expect(await target.action(action("repositories:get"), { connection: answer.connection, caller: READER, id: "acme/site" })).toMatchObject({
+      status: "found",
+    });
     expect(calls).toMatchObject([{ name: "get", token: sampleToken }]);
   });
 
   test("an import refuses a value sealed for another system, another organization or another key, and ends nothing", async () => {
     const value = await exported();
     const target = startBackend(mergedModules);
-    expect(await importInto(target, value, { fromSystem: "other" })).toEqual({ status: "refused", reason: "the sealed credential can't be opened with CONNECTION_KEY" });
-    expect(await importInto(target, value, { organization: "other-org" })).toEqual({ status: "refused", reason: "the sealed credential can't be opened with CONNECTION_KEY" });
+    expect(await importInto(target, value, { fromSystem: "other" })).toEqual({
+      status: "refused",
+      reason: "the sealed credential can't be opened with CONNECTION_KEY",
+    });
+    expect(await importInto(target, value, { organization: "other-org" })).toEqual({
+      status: "refused",
+      reason: "the sealed credential can't be opened with CONNECTION_KEY",
+    });
     process.env["CONNECTION_KEY"] = connectionKey({ version: "1", byte: 8, length: 32 });
     expect(await importInto(target, value)).toEqual({ status: "refused", reason: "the sealed credential can't be opened with CONNECTION_KEY" });
     expect(await target.run(async (ctx) => await ctx.db.query("connections").collect())).toEqual([]);
@@ -1213,11 +1538,29 @@ describe("moving a connection to another connector component", () => {
   });
 
   test("a shared connection exports every organization it serves, and imports with them", async () => {
-    const shared = connectedIn(await callsOn(t).share("lasting", [{ organization: "org", reach: ["acme"] }, { organization: "other-org", reach: ["other"] }], "account"));
+    const shared = connectedIn(
+      await callsOn(t).share(
+        "lasting",
+        [
+          { organization: "org", reach: ["acme"] },
+          { organization: "other-org", reach: ["other"] },
+        ],
+        "account",
+      ),
+    );
     const value = await t.query(query("connection:exportSealed"), { connection: shared.connection, organization: "other-org" });
-    expect(value).toMatchObject({ organization: "account:account", uses: [{ organization: "org", reach: ["acme"] }, { organization: "other-org", reach: ["other"] }] });
+    expect(value).toMatchObject({
+      organization: "account:account",
+      uses: [
+        { organization: "org", reach: ["acme"] },
+        { organization: "other-org", reach: ["other"] },
+      ],
+    });
     const target = startBackend(mergedModules);
     const answer = connectedIn(await importInto(target, importable(value)));
-    expect(await target.query(query("connection:ofOrganization"), { organization: "other-org" })).toEqual({ status: "connected", connection: answer.connection });
+    expect(await target.query(query("connection:ofOrganization"), { organization: "other-org" })).toEqual({
+      status: "connected",
+      connection: answer.connection,
+    });
   });
 });

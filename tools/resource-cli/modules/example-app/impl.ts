@@ -8,12 +8,17 @@ import type { IExampleApp } from "./interface";
 
 const TARBALL = "audit-package.tgz";
 
-export class ExampleAppImpl extends implementing(resourceModules.ExampleApp)
-  .uses(FileSystem.FileSystem, resourceModules.Process, resourceModules.ConvexCli)
-  implements IExampleApp {
+export class ExampleAppImpl
+  extends implementing(resourceModules.ExampleApp).uses(FileSystem.FileSystem, resourceModules.Process, resourceModules.ConvexCli)
+  implements IExampleApp
+{
   *pushWithBuiltPackage(packageJson: PackageJson): EffectGen<void, string> {
     const fs = this.getDependency(FileSystem.FileSystem);
-    const fsOp = <A>(operation: Effect.Effect<A, { readonly message: string }>) => pipe(operation, Effect.mapError((e) => e.message));
+    const fsOp = <A>(operation: Effect.Effect<A, { readonly message: string }>) =>
+      pipe(
+        operation,
+        Effect.mapError((e) => e.message),
+      );
 
     if (!(yield* fsOp(fs.exists(`${PACKAGE_OUTDIR}/package.json`)))) {
       return yield* Effect.fail(`${PACKAGE_OUTDIR} has no built package: run the jive:cicd:build hook first`);
@@ -37,16 +42,24 @@ export class ExampleAppImpl extends implementing(resourceModules.ExampleApp)
 
     const devDependency = (name: string) => Option.flatMap(packageJson.devDependencies, Record.get(name));
     const maybeTypescript = devDependency("typescript");
-    yield* fsOp(fs.writeFileString(`${AUDIT_APP_DIR}/package.json`, `${Formatter.formatJson({
-      name: "audit-app",
-      private: true,
-      type: "module",
-      dependencies: {
-        convex: Option.getOrElse(devDependency("convex"), () => "*"),
-        [packageJson.name]: `file:../${TARBALL}`,
-      },
-      ...Option.match(maybeTypescript, { onNone: () => ({}), onSome: (range) => ({ devDependencies: { typescript: range } }) }),
-    }, { space: 2 })}\n`));
+    yield* fsOp(
+      fs.writeFileString(
+        `${AUDIT_APP_DIR}/package.json`,
+        `${Formatter.formatJson(
+          {
+            name: "audit-app",
+            private: true,
+            type: "module",
+            dependencies: {
+              convex: Option.getOrElse(devDependency("convex"), () => "*"),
+              [packageJson.name]: `file:../${TARBALL}`,
+            },
+            ...Option.match(maybeTypescript, { onNone: () => ({}), onSome: (range) => ({ devDependencies: { typescript: range } }) }),
+          },
+          { space: 2 },
+        )}\n`,
+      ),
+    );
 
     yield* Effect.log(`Installing the built ${packageJson.name} into ${AUDIT_APP_DIR}, a copy of ${EXAMPLE_APP_DIR}`);
     yield* this.dependencies.Process.run({

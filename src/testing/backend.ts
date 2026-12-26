@@ -46,7 +46,9 @@ export const startBackend = (modules: Readonly<Record<string, Module>>) => conve
 export type Backend = ReturnType<typeof startBackend>;
 
 /** The id a sign-in answered with, and its other fields; throws for a reply that has none. */
-export const connectedIn = Schema.decodeUnknownSync(Schema.StructWithRest(Schema.Struct({ status: Schema.Literal("connected"), connection: Schema.String }), [Schema.Record(Schema.String, Schema.Unknown)]));
+export const connectedIn = Schema.decodeUnknownSync(
+  Schema.StructWithRest(Schema.Struct({ status: Schema.Literal("connected"), connection: Schema.String }), [Schema.Record(Schema.String, Schema.Unknown)]),
+);
 
 const Fields = Schema.Record(Schema.String, Schema.Unknown);
 /** An object as it crosses to a component, where a field can be null, from its JSON. */
@@ -62,13 +64,15 @@ export const may = (permission: string, instance: string) => ({ resourceType: "r
 
 /** The calls most tests make, on one backend. */
 export function callsOn(t: Backend) {
-  const signIn = (code: string, more: Args) => t.action(action("connection:connect"), { requested: [REPOSITORIES], organization: "org", reach: ["acme"], blob: JSON.stringify({ code }), ...more });
+  const signIn = (code: string, more: Args) =>
+    t.action(action("connection:connect"), { requested: [REPOSITORIES], organization: "org", reach: ["acme"], blob: JSON.stringify({ code }), ...more });
   return {
     signIn,
     connect: async (code: string, more: Args = {}) => connectedIn(await signIn(code, more)).connection,
     share: (code: string, uses: ReadonlyArray<{ readonly organization: string; readonly reach: ReadonlyArray<string> }>, owner: string) =>
       t.action(action("connection:connectShared"), { requested: [REPOSITORIES], owner, uses, blob: JSON.stringify({ code }) }),
-    allow: (id: string, grants: ReadonlyArray<Args>, organization = "org") => t.mutation(mutation("connection:allow"), { connection: id, organization, holder: READER.holder, grants }),
+    allow: (id: string, grants: ReadonlyArray<Args>, organization = "org") =>
+      t.mutation(mutation("connection:allow"), { connection: id, organization, holder: READER.holder, grants }),
     get: (id: string, repository = "acme/site", caller = READER) => t.action(action("repositories:get"), { connection: id, caller, id: repository }),
     on: (name: string, id: string, args: Args) => t.action(action(name), { connection: id, caller: READER, ...args }),
     disconnect: (id: string, organization = "org") => t.action(action("connection:disconnect"), { connection: id, organization }),

@@ -76,10 +76,9 @@ export interface ConnectorProviderSchema {
  * query for dynamic CLI and app discovery. Uses `Infer<typeof providerSchema>` so the function reference matches what
  * `convex codegen` emits in `_generated/component.ts`, and takes no arguments, as `offers` does.
  */
-export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> =
-  ConnectionApi<Name> & {
-    schema: FunctionReference<"query", "internal", ConnectionApi<Name>["offers"]["_args"], Array<Infer<typeof providerSchema>>, Name>;
-  };
+export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> = ConnectionApi<Name> & {
+  schema: FunctionReference<"query", "internal", ConnectionApi<Name>["offers"]["_args"], Array<Infer<typeof providerSchema>>, Name>;
+};
 
 /** The component a function reference is in, as Convex types it. */
 type ComponentPath = FunctionReference<"query">["_componentPath"];
@@ -92,11 +91,7 @@ function unwrap<T>(result: Result.Result<T, string>): T {
 /** Whether the operation's `id` is the place its resource is created in, rather than the resource. */
 export const isAtCreationParent = ({ authorizeOn }: OperationDefinition): boolean => authorizeOn === "createdIn";
 
-function serializeOperation(
-  path: string,
-  operationName: string,
-  operation: OperationDefinition,
-): Infer<typeof serializedOperation> {
+function serializeOperation(path: string, operationName: string, operation: OperationDefinition): Infer<typeof serializedOperation> {
   const opPath = `${path}.operations.${operationName}`;
   return {
     name: operationName,
@@ -112,11 +107,7 @@ function serializeOperation(
   };
 }
 
-function serializeResourceType(
-  providerKind: string,
-  typeName: string,
-  type: ResourceTypeDefinition,
-): Infer<typeof serializedResourceType> {
+function serializeResourceType(providerKind: string, typeName: string, type: ResourceTypeDefinition): Infer<typeof serializedResourceType> {
   const path = `${providerKind}.resourceTypes.${typeName}`;
   const maybeIdMetadata = getSegmentedIdMetadata(type.id);
   return {
@@ -137,16 +128,12 @@ function serializeResourceType(
     changes: unwrap(serializeValidator(type.changes, `${path}.changes`)),
     parent: unwrap(serializeValidator(type.parent, `${path}.parent`)),
     ...Option.match(maybeIdMetadata, { onNone: () => ({}), onSome: ({ parts }) => ({ idParts: parts.map((part) => part.name) }) }),
-    operations: Object.entries(type.operations).map(([operationName, operation]) =>
-      serializeOperation(path, operationName, operation),
-    ),
+    operations: Object.entries(type.operations).map(([operationName, operation]) => serializeOperation(path, operationName, operation)),
   };
 }
 
 /** Serializes every provider and resource type of a connector for `connection.schema`. */
-export function serializeProviderSchemas(
-  providers: ReadonlyArray<ProviderDefinition>,
-): Array<Infer<typeof providerSchema>> {
+export function serializeProviderSchemas(providers: ReadonlyArray<ProviderDefinition>): Array<Infer<typeof providerSchema>> {
   return providers.map((provider) => ({
     provider: provider.kind,
     resourceTypes: Object.entries<ResourceTypeDefinition>(provider.resourceTypes).map(([typeName, type]) =>

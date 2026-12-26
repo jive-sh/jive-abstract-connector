@@ -16,7 +16,11 @@ export type SealingFailure = "keyUnusable" | "keyVersionDiffers" | "unreadable";
 
 const NONCE_BYTES = 12;
 
-const toBase64Url = (bytes: Uint8Array): string => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const toBase64Url = (bytes: Uint8Array): string =>
+  btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
 
 const fromBase64Url = (text: string): Uint8Array<ArrayBuffer> => {
   const base64 = text.replace(/-/g, "+").replace(/_/g, "/");
@@ -24,7 +28,9 @@ const fromBase64Url = (text: string): Uint8Array<ArrayBuffer> => {
 };
 
 /** Parses `<version>:<base64 32-byte key>`, or says it is unset or malformed, so nothing seals under a bad key. */
-function parsedKey(maybeConnectionKey: Option.Option<string>): Result.Result<{ readonly version: number; readonly key: Uint8Array<ArrayBuffer> }, "keyUnusable"> {
+function parsedKey(
+  maybeConnectionKey: Option.Option<string>,
+): Result.Result<{ readonly version: number; readonly key: Uint8Array<ArrayBuffer> }, "keyUnusable"> {
   if (Option.isNone(maybeConnectionKey)) return Result.fail("keyUnusable");
   const { value } = maybeConnectionKey;
   const separator = value.indexOf(":");
@@ -42,16 +48,28 @@ const importKey = (key: Uint8Array<ArrayBuffer>, usage: "encrypt" | "decrypt"): 
   crypto.subtle.importKey("raw", key, { name: "AES-GCM" }, false, [usage]);
 
 /** Seals under the component's `CONNECTION_KEY`, bound to `binding` (moved to another row, it doesn't open), or says the key is unusable: nothing is stored in the clear. */
-export async function sealCredential(maybeConnectionKey: Option.Option<string>, plaintext: string, binding: string): Promise<SealedCredential | SealingFailure> {
+export async function sealCredential(
+  maybeConnectionKey: Option.Option<string>,
+  plaintext: string,
+  binding: string,
+): Promise<SealedCredential | SealingFailure> {
   const parsed = parsedKey(maybeConnectionKey);
   if (Result.isFailure(parsed)) return parsed.failure;
   const key = parsed.success;
   const nonce = crypto.getRandomValues(new Uint8Array(NONCE_BYTES));
-  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: new TextEncoder().encode(binding) }, await importKey(key.key, "encrypt"), new TextEncoder().encode(plaintext));
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: nonce, additionalData: new TextEncoder().encode(binding) },
+    await importKey(key.key, "encrypt"),
+    new TextEncoder().encode(plaintext),
+  );
   return { sealed: `${toBase64Url(nonce)}.${toBase64Url(new Uint8Array(ciphertext))}`, keyVersion: key.version };
 }
 
-export async function openCredential(maybeConnectionKey: Option.Option<string>, value: SealedCredential, binding: string): Promise<{ readonly plaintext: string } | SealingFailure> {
+export async function openCredential(
+  maybeConnectionKey: Option.Option<string>,
+  value: SealedCredential,
+  binding: string,
+): Promise<{ readonly plaintext: string } | SealingFailure> {
   const parsed = parsedKey(maybeConnectionKey);
   if (Result.isFailure(parsed)) return parsed.failure;
   const key = parsed.success;
@@ -60,7 +78,11 @@ export async function openCredential(maybeConnectionKey: Option.Option<string>, 
   if (!Predicate.isTupleOf(parts, 2)) return "unreadable";
   const [nonce, ciphertext] = parts;
   try {
-    const plaintext = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromBase64Url(nonce), additionalData: new TextEncoder().encode(binding) }, await importKey(key.key, "decrypt"), fromBase64Url(ciphertext));
+    const plaintext = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: fromBase64Url(nonce), additionalData: new TextEncoder().encode(binding) },
+      await importKey(key.key, "decrypt"),
+      fromBase64Url(ciphertext),
+    );
     return { plaintext: new TextDecoder().decode(plaintext) };
   } catch {
     return "unreadable";

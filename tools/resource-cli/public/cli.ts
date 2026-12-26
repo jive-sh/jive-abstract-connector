@@ -25,9 +25,10 @@ export function runResourceCli({ abstract, version }: ResourceCliInput): void {
   BunRuntime.runMain(pipe(Cli.run(makeResourceCli(abstract), { version }), Effect.provide(Cli.terminalLogger), Effect.provide(BunServices.layer)), {
     // Exit as soon as the command is done, whatever it leaves open (an HTTP client's idle connections): a pipeline
     // step waits for the process, not for the command.
-    teardown: (exit, onExit) => Runtime.defaultTeardown(exit, (code) => {
-      onExit(code);
-      process.exit(code);
-    }),
+    teardown: (exit, onExit) =>
+      Runtime.defaultTeardown(exit, (code) => {
+        onExit(code);
+        process.exit(code);
+      }),
   });
 }
