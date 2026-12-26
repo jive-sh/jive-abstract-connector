@@ -1,8 +1,25 @@
 import type { GenericActionCtx } from "convex/server";
 import type { Infer } from "convex/values";
 import type { Effect } from "effect";
-import type { OperationArgs, OperationDefinition, ProviderDefinition, ResourceTypeDefinition, ResourceTypeRef } from "./provider";
-import type { caller, connection, grant, job, missing, passkeyApproval, personNeeded, refused, systemRequest } from "./validators";
+import type {
+  caller,
+  connection,
+  grant,
+  job,
+  missing,
+  OperationArgs,
+  OperationDefinition,
+  passkeyApproval,
+  personNeeded,
+  ProviderDefinition,
+  refused,
+  ResourceTypeDefinition,
+  ResourceTypeRef,
+  systemRequest,
+  TypesOf,
+} from "jive-abstract-resource-provider";
+
+export type { TypesOf };
 
 /** What a sign-in asks the outside system for, in its own terms. */
 export type SystemRequest = Infer<typeof systemRequest>;
@@ -80,11 +97,6 @@ interface OnId {
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
 }
-
-type UnionToIntersection<U> = (U extends unknown ? (value: U) => void : never) extends (value: infer I) => void ? I : never;
-
-/** Every resource type of several providers, by name. Names are unique across them: `defineConnector` refuses a duplicate. */
-export type TypesOf<Providers extends ReadonlyArray<ProviderDefinition>> = UnionToIntersection<Providers[number]["resourceTypes"]>;
 
 /**
  * Everything a connector is for one system: one account, one credential, whose `Token` only this code sees, and the

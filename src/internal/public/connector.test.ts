@@ -4,7 +4,7 @@ import { makeFunctionReference } from "convex/server";
 import { Effect } from "effect";
 import { v } from "convex/values";
 import { answered, conforms } from "./answers";
-import { segmentedId } from "./ids";
+import { segmentedId } from "jive-abstract-resource-provider";
 import { defineConnector } from "./connector";
 import { ISSUE_TRACKERS, REPOSITORIES, calls, exchanges, overrides, sampleBlob, sampleHost, sampleSystem, sampleSecondToken, sampleToken } from "../../testing/sample/system";
 

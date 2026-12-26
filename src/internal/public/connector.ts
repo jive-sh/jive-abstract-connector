@@ -1,13 +1,39 @@
 import { actionGeneric, defineSchema, internalMutationGeneric, internalQueryGeneric, makeFunctionReference, mutationGeneric, queryGeneric, type ActionBuilder, type DataModelFromSchemaDefinition, type GenericActionCtx, type GenericMutationCtx, type GenericQueryCtx, type MutationBuilder, type QueryBuilder, type RegisteredAction } from "convex/server";
 import { v, type GenericValidator, type Infer } from "convex/values";
 import type { Effect } from "effect";
+import {
+  caller,
+  connected,
+  connection,
+  credentialRequest,
+  disconnected,
+  ensuredOf,
+  exportedConnection,
+  grant,
+  importedConnection,
+  isSafeId,
+  issued,
+  job,
+  listedOf,
+  missing,
+  offer,
+  personNeeded,
+  refused,
+  resourceTypeRef,
+  unavailable,
+  type IdFormat,
+  type OperationDefinition,
+  type ParsedId,
+  type ProviderDefinition,
+  type ResourceTypeDefinition,
+  type ResourceTypeRef,
+  type TypesOf,
+} from "jive-abstract-resource-provider";
 import { answered, conforms, inDeclaredWords, inItsWords, isRefused, refusedBecause, runSystem, type Refused } from "./answers";
-import { isSafeId, type IdFormat, type ParsedId } from "./ids";
-import type { OperationDefinition, ProviderDefinition, ResourceTypeDefinition, ResourceTypeRef } from "./provider";
+import { providerSchema, serializeProviderSchemas } from "./provider-schema";
 import { open, seal, type SealingFailure } from "./sealing";
 import { connectionTables } from "./tables";
-import type { ConnectorSystem, SystemCall, SystemCredential, SystemCtx, SystemFailure, TypesOf } from "./system";
-import { caller, connected, connection, credentialRequest, disconnected, ensuredOf, exportedConnection, grant, importedConnection, issued, job, listedOf, missing, offer, personNeeded, refused, resourceTypeRef, unavailable } from "./validators";
+import type { ConnectorSystem, SystemCall, SystemCredential, SystemCtx, SystemFailure } from "./system";
 
 /**
  * A connector's Convex functions. The component keeps every connection sealed under `CONNECTION_KEY` and every grant.
@@ -180,6 +206,8 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
   const offers: ReadonlyArray<Infer<typeof offer>> = providers.flatMap((provider) => Object.entries(provider.resourceTypes).map(([resourceType, type]) => ({
     provider: provider.kind, resourceType, label: type.label, description: type.description, permissions: [...type.permissions],
   })));
+  /** Serialized providers and resource types with Convex validator JSON, served by `connection.schema`. */
+  const providerSchemas = serializeProviderSchemas(providers);
   const offerOf = (asked: ResourceTypeRef): Infer<typeof offer> | undefined =>
     offers.find((one) => one.provider === asked.provider && one.resourceType === asked.resourceType);
   /** The provider each resource type belongs to; names are unique across providers. */
@@ -664,6 +692,12 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
       args: {},
       returns: v.array(v.object({ provider: v.string(), type: v.string(), permissions: v.array(v.string()) })),
       handler: async () => offers.map(({ provider, resourceType, permissions }) => ({ provider, type: resourceType, permissions: [...permissions] })),
+    }),
+    /** The providers and serialized resource-type schemas the connector implements, for dynamic CLI and app discovery. */
+    schema: query({
+      args: {},
+      returns: v.array(providerSchema),
+      handler: async () => JSON.parse(JSON.stringify(providerSchemas)),
     }),
     /** Ends the credential at the system, then forgets it and every grant on it. Failing to end it keeps the connection, to be tried again. */
     disconnect: action({

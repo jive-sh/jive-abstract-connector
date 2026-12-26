@@ -7,13 +7,14 @@ publishes connectors. The organization server installs the component and checks 
 
 | Package | Is |
 | --- | --- |
-| `jive-abstract-connector` | The shared library and `jive-connector` CLI |
-| `jive-abstract-resource-provider-<kind>` | The resource types, functions and permissions for a kind of system, such as `jive-abstract-resource-provider-git-host` |
+| `jive-abstract-resource-provider` | The base contract for resource provider definitions, ID formats, shared validators, and Convex validator serialization (`jive-abstract-connector` depends on it and re-exports its public API during transition) |
+| `jive-abstract-connector` | The shared connector runtime, sealing/gate functions, device sign-in helpers, and `jive-connector` CLI |
+| `jive-resource-provider-<kind>` / `jive-abstract-resource-provider-<kind>` | The resource types, functions and permissions for a kind of system, such as `jive-resource-provider-observability` or `jive-abstract-resource-provider-git-host` |
 | `jive-connector-<system>` | The component implementing every provider its account offers. For example, `jive-connector-github` implements the git-host and static-site-host providers with one sign-in |
 
 ## A provider
 
-`defineProvider` declares the resource types, each from Convex validators: what `create` is asked for (`spec`), what the
+`defineResourceProvider` (aliased as `defineProvider`) comes from `jive-abstract-resource-provider` and is re-exported by `jive-abstract-connector`. It declares the resource types, each from Convex validators: what `create` is asked for (`spec`), what the
 system has (`resource`), what `update` may change, what `list` is limited to, the permissions an organization may
 grant, the permission each function needs, and the type's own operations. Each type also requires a plural `label`,
 such as “Repositories”, and a one-line `description`. `connection.offers` returns those fields with the provider,
@@ -53,7 +54,7 @@ connection is available and the caller must choose a connection ID.
 // src/component/connector.ts
 export const connector = defineConnector({ providers: [gitHost, staticSiteHost], system });
 // src/component/connection.ts
-export const { offers, status, forOrganization, types, forget, allow, issue, sealedOf, exportSealed, beginRefresh, reseal, releaseRefresh } = connector.connection;
+export const { offers, status, forOrganization, types, schema, forget, allow, issue, sealedOf, exportSealed, beginRefresh, reseal, releaseRefresh } = connector.connection;
 export const connect: typeof connector.connection.connect = connector.connection.connect;
 export const request: typeof connector.connection.request = connector.connection.request;
 export const importSealed: typeof connector.connection.importSealed = connector.connection.importSealed;
@@ -71,6 +72,20 @@ export default defineSchema({ ...connectionTables });
 for one job (`issue`), and the functions of each resource type. One system may implement several providers, so they
 share one sign-in. System operations use Effect and report failures as `SystemFailure`. Keep credentials out of
 failure messages.
+
+### Dynamic schema discovery (`connection.schema`)
+
+`connection.schema` is a read-only query taking `{}` that returns `Array<{ provider: string; resourceTypes: Array<SerializedResourceType> }>`, serialized with `jive-abstract-resource-provider`'s `serializeValidator`, `serializePropertyValidators`, and `readSegmentedIdMetadata`. Organization servers, the Jive CLI, and apps can query `connection.schema` on any installed connector to discover its providers, resource types, standard CRUD permissions, custom operations, `idParts`, and canonical Convex `ValidatorJSON` schemas without statically importing provider packages. `ConnectorConnectionApi` extends `ConnectionApi` with the typed `schema` function reference.
+
+### Device sign-in (`defineDeviceSignIn`)
+
+Connectors using OAuth 2.0 device authorization mount `deviceSignInTable` in their schema and export `defineDeviceSignIn(...)` from `src/component/deviceSignIn.ts`. Pass approved HTTPS verification origins in one of three ways:
+
+- `verificationUrl: "https://github.com/login/device"` — single approved origin and default fallback URL when `begin` omits `grant.verificationUrl`;
+- `origin: "https://app.maple.dev"` — single approved HTTPS origin (optionally paired with a fallback `verificationUrl` on that origin);
+- `origins: ["https://app.maple.dev", "https://app.eu.maple.dev"]` — multiple approved HTTPS origins for multi-region systems (optionally paired with a fallback `verificationUrl` on one of those origins).
+
+Every `verificationUrl` and `verificationUrlComplete` returned by `begin` must be HTTPS, carry no embedded credentials, and match one of the approved origins; any other URL or misconfigured origin fails closed and cancels the sign-in reservation.
 
 ### Requested resources
 

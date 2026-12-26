@@ -1,6 +1,6 @@
 import { Option } from "effect";
 import type { ResourceAbstract, ScaffoldFiles } from "./resource-cli/public/abstract";
-import type { ProviderDefinition } from "../src/internal/public/provider";
+import type { ProviderDefinition } from "jive-abstract-resource-provider";
 
 /**
  * What a provider abstract's CLI is built from. It ships as source beside the package's library code and is imported as
@@ -30,7 +30,7 @@ const cliNameOf = (packageName: string): string => packageName.replace(/^jive-ab
 
 const lines = (...text: ReadonlyArray<string>): string => `${text.join("\n")}\n`;
 
-const CONNECTION_FUNCTIONS = ["connect", "store", "status", "ofOrganization", "forOrganization", "types", "disconnect", "forget", "allow", "issue", "authorized", "sealedOf", "beginRefresh", "reseal", "releaseRefresh"];
+const CONNECTION_FUNCTIONS = ["connect", "store", "status", "ofOrganization", "forOrganization", "types", "schema", "disconnect", "forget", "allow", "issue", "authorized", "sealedOf", "beginRefresh", "reseal", "releaseRefresh"];
 const TYPED_CONNECTION_FUNCTIONS = ["connect", "disconnect", "authorized"];
 const TYPE_FUNCTIONS = ["create", "get", "list", "update", "remove"];
 

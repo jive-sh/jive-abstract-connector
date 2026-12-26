@@ -1,7 +1,8 @@
 import type { FunctionReference } from "convex/server";
 import type { v } from "convex/values";
+import type { ComponentApi as TemplateComponentApi } from "../../template/src/component/_generated/component";
 import type { sampleHost } from "../../testing/sample/system";
-import type { ConnectorComponentApi, ResourceTypeApi } from "./provider";
+import type { ConnectorComponentApi, ConnectorConnectionApi, ResourceTypeApi } from "../../index";
 
 type Repository = typeof sampleHost.resourceTypes.repository;
 type Archive = Repository["operations"]["archiveLink"];
@@ -32,3 +33,7 @@ type TwoProviders = readonly [
 type Component = ConnectorComponentApi<TwoProviders, "resource">;
 export type ConnectorChecksEveryProvider = Check<Equal<keyof Component, "connection" | "repositories" | "issueTrackers">>;
 export type ConnectorChecksProviderFunctions = Check<Equal<Component["repositories"], ResourceTypeApi<Repository, "resource">>>;
+export type TemplateSchemaMatchesConnectorConnectionApi = Check<Equal<
+  TemplateComponentApi<"resource">["connection"]["schema"],
+  ConnectorConnectionApi<"resource">["schema"]
+>>;

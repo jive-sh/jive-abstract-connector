@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { OperationArgs } from "../src/internal/public/provider";
+import type { OperationArgs } from "../src/index";
 import { contractCheckSource } from "../tools/resource-cli/modules/contract/check-source";
 
 /**

@@ -5,9 +5,8 @@ import {
 } from "convex/server";
 import { v, type Infer } from "convex/values";
 import { open, seal } from "./sealing";
-import type { ResourceTypeRef } from "./provider";
 import type { SystemCtx } from "./system";
-import { resourceTypeRef } from "./validators";
+import { resourceTypeRef, type ResourceTypeRef } from "jive-abstract-resource-provider";
 
 const refused = v.object({ status: v.literal("refused"), reason: v.string() });
 const pending = v.object({ status: v.literal("pending"), pollAfterMs: v.number() });
@@ -72,10 +71,34 @@ export interface DeviceCodeGrant {
 
 export type DeviceSignInAttempt = Infer<typeof finishArgs>["result"];
 
-export interface DeviceSignInOptions {
+/**
+ * Approved verification origin configuration for `defineDeviceSignIn`.
+ *
+ * Callers may pass:
+ * - `verificationUrl` alone (single static origin + default fallback URL, backward compatible),
+ * - `origin` (single approved HTTPS origin, with optional default `verificationUrl`), or
+ * - `origins` (multiple approved HTTPS origins, e.g. US and EU hosts, with optional default `verificationUrl`).
+ */
+export type DeviceSignInOriginOptions =
+  | {
+      readonly verificationUrl: string;
+      readonly origin?: undefined;
+      readonly origins?: ReadonlyArray<string> | undefined;
+    }
+  | {
+      readonly origin: string;
+      readonly origins?: undefined;
+      readonly verificationUrl?: string | undefined;
+    }
+  | {
+      readonly origins: ReadonlyArray<string>;
+      readonly origin?: undefined;
+      readonly verificationUrl?: string | undefined;
+    };
+
+export type DeviceSignInOptions = {
   readonly system: string;
   readonly name: string;
-  readonly verificationUrl: string;
   readonly sealingKey: () => string | undefined;
   /**
    * Starts the system's device authorization for `requested` (asking for `connector.request(requested)`'s scopes).
@@ -90,7 +113,7 @@ export interface DeviceSignInOptions {
     readonly deviceCode: string;
     readonly requested: Array<ResourceTypeRef>;
   }) => Promise<DeviceSignInAttempt>;
-}
+} & DeviceSignInOriginOptions;
 
 const START_LEASE_MS = 30_000;
 const POLL_LEASE_MS = 120_000;
@@ -113,9 +136,13 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
   const busy = { status: "refused", reason: `A ${input.name} sign-in is already in progress for this account.` } as const;
   const binding = (owner: string, requestId: string) => `${input.system}-device:${owner}:${requestId}`;
   function instructions(row: DeviceRow, state: Infer<typeof waiting>, now: number): Infer<typeof started> {
+    const verificationUrl = state.verificationUrl ?? input.verificationUrl;
+    if (verificationUrl === undefined) {
+      throw new Error(`device sign-in for ${input.system} has no verificationUrl`);
+    }
     return {
       status: "started", requestId: row.requestId, userCode: state.userCode,
-      verificationUrl: state.verificationUrl ?? input.verificationUrl,
+      verificationUrl,
       ...(state.verificationUrlComplete === undefined ? {} : { verificationUrlComplete: state.verificationUrlComplete }),
       expiresAt: row.expiresAt, pollAfterMs: Math.max(0, state.pollAt - now),
     };
@@ -134,7 +161,7 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
         await ctx.runMutation(refs.cancelStart, { owner, requestId });
         return { status: "refused", reason: grant.reason };
       }
-      if (grant === null || !validGrant(grant, input.verificationUrl)) {
+      if (grant === null || !validGrant(grant, input)) {
         await ctx.runMutation(refs.cancelStart, { owner, requestId });
         return { status: "refused", reason: `${input.name} couldn't start authorization. Try again.` };
       }
@@ -275,19 +302,52 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
 const sameRequested = (a: ReadonlyArray<ResourceTypeRef>, b: ReadonlyArray<ResourceTypeRef>): boolean =>
   a.length === b.length && a.every((one) => b.some((other) => other.provider === one.provider && other.resourceType === one.resourceType));
 
-function validGrant(grant: DeviceCodeGrant, verificationUrl: string): boolean {
+function parseHttpsUrl(raw: string): URL | null {
   try {
-    const approved = new URL(verificationUrl);
-    return grant.deviceCode.length > 0 && (grant.userCode.length > 0 || grant.verificationUrlComplete !== undefined)
-      && Number.isSafeInteger(grant.intervalMs) && grant.intervalMs >= 1000
-      && Number.isSafeInteger(grant.expiresAt) && grant.expiresAt > Date.now()
-      && approved.protocol === "https:" && approved.username === "" && approved.password === ""
-      && [grant.verificationUrl, grant.verificationUrlComplete].every((url) => {
-        if (url === undefined) return true;
-        const target = new URL(url);
-        return target.origin === approved.origin && target.username === "" && target.password === "";
-      });
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" && parsed.username === "" && parsed.password === "" ? parsed : null;
   } catch {
+    return null;
+  }
+}
+
+function approvedOriginsOf(input: DeviceSignInOriginOptions): ReadonlySet<string> | null {
+  const rawList = input.origins !== undefined
+    ? input.origins
+    : input.origin !== undefined
+      ? [input.origin]
+      : input.verificationUrl !== undefined
+        ? [input.verificationUrl]
+        : [];
+  if (rawList.length === 0) return null;
+  const approved = new Set<string>();
+  for (const entry of rawList) {
+    const parsed = parseHttpsUrl(entry);
+    if (parsed === null) return null;
+    approved.add(parsed.origin);
+  }
+  if (input.verificationUrl !== undefined) {
+    const fallback = parseHttpsUrl(input.verificationUrl);
+    if (fallback === null || !approved.has(fallback.origin)) return null;
+  }
+  return approved;
+}
+
+function validGrant(grant: DeviceCodeGrant, input: DeviceSignInOriginOptions): boolean {
+  const approved = approvedOriginsOf(input);
+  if (approved === null) return false;
+  if (grant.verificationUrl === undefined && input.verificationUrl === undefined) return false;
+  if (
+    grant.deviceCode.length === 0
+    || (grant.userCode.length === 0 && grant.verificationUrlComplete === undefined)
+    || !Number.isSafeInteger(grant.intervalMs) || grant.intervalMs < 1000
+    || !Number.isSafeInteger(grant.expiresAt) || grant.expiresAt <= Date.now()
+  ) {
     return false;
   }
+  return [grant.verificationUrl, grant.verificationUrlComplete].every((url) => {
+    if (url === undefined) return true;
+    const target = parseHttpsUrl(url);
+    return target !== null && approved.has(target.origin);
+  });
 }
