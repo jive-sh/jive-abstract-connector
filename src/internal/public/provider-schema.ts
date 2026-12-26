@@ -4,6 +4,7 @@ import { Option, Result } from "effect";
 import {
   getSegmentedIdMetadata,
   serializePropertyValidators,
+  serializeSetup,
   serializeValidator,
   type ConnectionApi,
   type ConnectorComponentApi as ProvidersComponentApi,
@@ -11,6 +12,7 @@ import {
   type ProviderDefinition,
   type ResourceTypeDefinition,
   type SerializedResourceTypeSchema,
+  type SetupDefinition,
 } from "jive-abstract-resource-provider";
 import type { connectedAccount, setupStepAnswer } from "./account";
 
@@ -34,6 +36,21 @@ const serializedOperation = v.object({
   returns: v.any(),
 });
 
+const serializedResourceArgument = v.object({
+  argument: v.string(),
+  provider: v.string(),
+  resourceType: v.string(),
+  optional: v.boolean(),
+});
+
+const serializedSetup = v.object({
+  requires: v.string(),
+  authorizeAt: v.optional(v.literal("createdIn")),
+  resourceArguments: v.array(serializedResourceArgument),
+  args: v.record(v.string(), serializedObjectField),
+  returns: v.any(),
+});
+
 const serializedResourceType = v.object({
   name: v.string(),
   module: v.string(),
@@ -52,6 +69,7 @@ const serializedResourceType = v.object({
   changes: v.any(),
   parent: v.any(),
   idParts: v.optional(v.array(v.string())),
+  setup: v.optional(serializedSetup),
   operations: v.array(serializedOperation),
 });
 
@@ -107,8 +125,35 @@ function unwrap<T>(result: Result.Result<T, string>): T {
   return result.success;
 }
 
-/** Whether the operation's `id` is the place its resource is created in, rather than the resource. */
-export const isAtCreationParent = ({ authorizeOn }: OperationDefinition): boolean => authorizeOn === "createdIn";
+/** Whether an operation or `setup` contract's `id` is the place its resource is created in, rather than the resource. */
+export const isAtCreationParent = ({ authorizeOn }: Pick<OperationDefinition, "authorizeOn">): boolean => authorizeOn === "createdIn";
+
+/** Reads a resource type's optional `setup` contract, tolerating providers built before `0.3.1` whose types omit the property. */
+export function resourceSetupOf(path: string, type: ResourceTypeDefinition): Option.Option<SetupDefinition> {
+  const maybeField = Option.fromUndefinedOr(type.setup);
+  if (Option.isNone(maybeField)) return Option.none();
+  if (!Option.isOption(maybeField.value)) throw new Error(`${path}.setup must be an Option<SetupDefinition>`);
+  return maybeField.value;
+}
+
+function serializeSetupDefinition(path: string, type: ResourceTypeDefinition, setup: SetupDefinition): Infer<typeof serializedSetup> {
+  if (!type.permissions.includes(setup.requires)) {
+    throw new Error(`${path}.setup.requires names ${JSON.stringify(setup.requires)}, which is not in ${path}.permissions (${type.permissions.join(", ")})`);
+  }
+  const serialized = unwrap(serializeSetup(setup, `${path}.setup`));
+  return {
+    requires: serialized.requires,
+    ...Option.match(serialized.authorizeAt, { onNone: () => ({}), onSome: (authorizeAt) => ({ authorizeAt }) }),
+    resourceArguments: serialized.resourceArguments.map(({ argument, provider, resourceType, optional }) => ({
+      argument,
+      provider,
+      resourceType,
+      optional,
+    })),
+    args: { ...serialized.args },
+    returns: serialized.returns,
+  };
+}
 
 function serializeOperation(path: string, operationName: string, operation: OperationDefinition): Infer<typeof serializedOperation> {
   const opPath = `${path}.operations.${operationName}`;
@@ -129,6 +174,7 @@ function serializeOperation(path: string, operationName: string, operation: Oper
 function serializeResourceType(providerKind: string, typeName: string, type: ResourceTypeDefinition): Infer<typeof serializedResourceType> {
   const path = `${providerKind}.resourceTypes.${typeName}`;
   const maybeIdMetadata = getSegmentedIdMetadata(type.id);
+  const maybeSetup = resourceSetupOf(path, type);
   return {
     name: typeName,
     module: type.module,
@@ -147,6 +193,7 @@ function serializeResourceType(providerKind: string, typeName: string, type: Res
     changes: unwrap(serializeValidator(type.changes, `${path}.changes`)),
     parent: unwrap(serializeValidator(type.parent, `${path}.parent`)),
     ...Option.match(maybeIdMetadata, { onNone: () => ({}), onSome: ({ parts }) => ({ idParts: parts.map((part) => part.name) }) }),
+    ...Option.match(maybeSetup, { onNone: () => ({}), onSome: (setup) => ({ setup: serializeSetupDefinition(path, type, setup) }) }),
     operations: Object.entries(type.operations).map(([operationName, operation]) => serializeOperation(path, operationName, operation)),
   };
 }

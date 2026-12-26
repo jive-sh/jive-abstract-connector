@@ -13,6 +13,8 @@ import type {
   ProviderDefinition,
   refused,
   ResourceTypeRef,
+  SetupArgs,
+  SetupDefinition,
   systemRequest,
   TypesOf,
 } from "jive-abstract-resource-provider";
@@ -93,6 +95,21 @@ export type SystemEnsured<Resource> =
 /** What an operation answers: nothing where its definition returns `v.null()`. */
 type OperationAnswer<Returns> = Returns extends NonNullable<Returns> ? Returns : void;
 
+/** What a `setup` action answers: nothing where its definition returns `v.null()`, and `SystemPasskeyApproval` where it may ask for passkey approval. */
+type SetupAnswer<Returns> = Returns extends NonNullable<Returns> ? (Returns extends Infer<typeof passkeyApproval> ? SystemPasskeyApproval : Returns) : void;
+
+type SetupOf<Type extends AnyResourceType> = Type["setup"] extends Option.Option<infer Setup extends SetupDefinition> ? Setup : never;
+
+type WithSystemSetup<Type extends AnyResourceType, Token, Base> = [SetupOf<Type>] extends [never]
+  ? Base
+  : SetupOf<Type> extends infer Setup extends SetupDefinition
+    ? SetupDefinition extends Setup
+      ? Base
+      : Base & {
+          readonly setup: (input: SystemCall<Token> & OnId & SetupArgs<Setup>) => Effect.Effect<SetupAnswer<Infer<Setup["returns"]>>, SystemError>;
+        }
+    : Base;
+
 /**
  * A credential made for one job. `unavailable`: the job may hold it, but the system can't make it yet. An end is none only
  * for a credential the system itself says has none.
@@ -110,21 +127,27 @@ export type SystemJobCredential =
  * Each is a property rather than a method, so a function that expects anything a call doesn't have, such as a field an
  * earlier version named otherwise, fails to compile.
  */
-export type SystemResource<Type extends AnyResourceType, Token> = {
-  readonly create: (input: SystemCall<Token> & { readonly spec: Infer<Type["spec"]> }) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>>, SystemError>;
-  readonly get: (
-    input: SystemCall<Token> & OnId,
-  ) => Effect.Effect<{ readonly status: "found"; readonly resource: Infer<Type["resource"]> } | Missing, SystemError>;
-  readonly list: (input: SystemCall<Token> & { readonly parent: Infer<Type["parent"]> }) => Effect.Effect<ReadonlyArray<Infer<Type["resource"]>>, SystemError>;
-  readonly update: (
-    input: SystemCall<Token> & OnId & { readonly changes: Infer<Type["changes"]> },
-  ) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>> | Missing, SystemError>;
-  readonly remove: (input: SystemCall<Token> & OnId) => Effect.Effect<{ readonly status: "removed" } | Missing | PersonNeeded | Refused, SystemError>;
-} & {
-  [Operation in keyof Type["operations"]]: (
-    input: SystemCall<Token> & OnId & OperationArgs<Type["operations"][Operation]>,
-  ) => Effect.Effect<OperationAnswer<Infer<Type["operations"][Operation]["returns"]>>, SystemError>;
-};
+export type SystemResource<Type extends AnyResourceType, Token> = WithSystemSetup<
+  Type,
+  Token,
+  {
+    readonly create: (input: SystemCall<Token> & { readonly spec: Infer<Type["spec"]> }) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>>, SystemError>;
+    readonly get: (
+      input: SystemCall<Token> & OnId,
+    ) => Effect.Effect<{ readonly status: "found"; readonly resource: Infer<Type["resource"]> } | Missing, SystemError>;
+    readonly list: (
+      input: SystemCall<Token> & { readonly parent: Infer<Type["parent"]> },
+    ) => Effect.Effect<ReadonlyArray<Infer<Type["resource"]>>, SystemError>;
+    readonly update: (
+      input: SystemCall<Token> & OnId & { readonly changes: Infer<Type["changes"]> },
+    ) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>> | Missing, SystemError>;
+    readonly remove: (input: SystemCall<Token> & OnId) => Effect.Effect<{ readonly status: "removed" } | Missing | PersonNeeded | Refused, SystemError>;
+  } & {
+    [Operation in keyof Type["operations"]]: (
+      input: SystemCall<Token> & OnId & OperationArgs<Type["operations"][Operation]>,
+    ) => Effect.Effect<OperationAnswer<Infer<Type["operations"][Operation]["returns"]>>, SystemError>;
+  }
+>;
 
 /** Any provider's resource type, whatever its validators. */
 type AnyResourceType = ProviderDefinition["resourceTypes"][string];

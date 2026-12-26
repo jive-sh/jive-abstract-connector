@@ -16,9 +16,24 @@ publishes connectors. The organization server installs the component and checks 
 
 `defineResourceProvider` (aliased as `defineProvider`) comes from `jive-abstract-resource-provider` and is re-exported by `jive-abstract-connector`. It declares the resource types, each from Convex validators: what `create` is asked for (`spec`), what the
 system has (`resource`), what `update` may change, what `list` is limited to, the permissions an organization may
-grant, the permission each function needs, and the type's own operations. Each type also requires a plural `label`,
+grant, the permission each function needs, an optional cross-resource deploy-time `setup` contract, and the type's own
+operations. Each type also requires a plural `label`,
 such as “Repositories”, and a one-line `description`. `connection.offers` returns those fields with the provider,
 resource type and permissions for each type the connector implements.
+
+### Cross-resource `setup` contracts
+
+A resource type defined with `jive-abstract-resource-provider` 0.3.1 or later may declare an optional `setup` contract
+(`SetupDefinition`: `requires`, `authorizeOn`, `resourceArguments`, `args`, `returns`) for idempotent deploy-time wiring
+with linked generic resources from other providers (for example, `package-registry.package` accepting a
+`git-host.repository` reference). When `setup` is declared:
+
+- `ConnectorSystem` requires a typed `setup` handler on that resource type, receiving `{ id, parts, token, ctx, connection, caller, maybeImmutableIds }` plus the typed linked `resourceArguments` (`ResourceRefOf<provider, resourceType>`) and extra `args`;
+- `connector.resourceType(name)` exports the gated `setup` Convex action (checking organization ownership, reach, the `setup.requires` grant, and enabled resource types, and encoding `passkeyApproval`'s `maybePasskeyId` or `v.null()` replies on the wire);
+- `ConnectorComponentApi` requires a matching `setup` action reference on the resource module;
+- `connection.schema` serializes the `setup` contract (`requires`, optional `authorizeAt: "createdIn"`, `resourceArguments`, `args`, `returns`) via `jive-abstract-resource-provider`'s `serializeSetup` so organization servers (`jive-abstract-organization`) can discover and dispatch deploy-time `setup` without provider-specific code.
+
+When a resource type omits `setup`, no `setup` handler or action is required and the `setup` key is omitted from `connection.schema`.
 
 ### Operations on a creation parent
 
@@ -171,7 +186,7 @@ that an organization which imports it bundles none of Effect.
 
 ### Dynamic schema discovery (`connection.schema`)
 
-`connection.schema` is a read-only query taking `{}` that returns `Array<{ provider: string; resourceTypes: Array<SerializedResourceType> }>`, serialized with `jive-abstract-resource-provider`'s `serializeValidator`, `serializePropertyValidators`, and `getSegmentedIdMetadata`. Organization servers, the Jive CLI, and apps can query `connection.schema` on any installed connector to discover its providers, resource types, standard CRUD permissions, custom operations, `idParts`, and canonical Convex `ValidatorJSON` schemas without statically importing provider packages. `ConnectorConnectionApi` extends `ConnectionApi` with the typed `schema` function reference.
+`connection.schema` is a read-only query taking `{}` that returns `Array<{ provider: string; resourceTypes: Array<SerializedResourceType> }>`, serialized with `jive-abstract-resource-provider`'s `serializeValidator`, `serializePropertyValidators`, `serializeSetup`, and `getSegmentedIdMetadata`. Organization servers, the Jive CLI, and apps can query `connection.schema` on any installed connector to discover its providers, resource types, standard CRUD permissions, optional cross-resource `setup` contracts (`requires`, optional `authorizeAt`, `resourceArguments`, `args`, `returns`, omitted when the resource type declares no `setup`), custom operations, `idParts`, and canonical Convex `ValidatorJSON` schemas without statically importing provider packages. `ConnectorConnectionApi` extends `ConnectionApi` with the typed `schema` function reference.
 
 ### Device sign-in (`defineDeviceSignIn`)
 

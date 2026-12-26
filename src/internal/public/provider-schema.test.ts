@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import { Array as Arr, Effect, Option, Result, Schema, Struct, flow, pipe } from "effect";
 import * as resourceProvider from "jive-abstract-resource-provider";
 import * as connectorPackage from "../../index";
-import { type Backend, query, startBackend } from "../../testing/backend";
+import { type Backend, CONNECTION_KEY, READER, action, mutation, query, startBackend } from "../../testing/backend";
 import { failure, sampleHost, sampleSystem, untyped } from "../../testing/sample/system";
 
 const schemaOf = async (t: Backend) =>
@@ -54,10 +54,22 @@ describe("jive-abstract-resource-provider's compatibility and re-exports", () =>
       "SerializedValidatorSchema",
       "SerializedObjectFieldSchema",
       "SerializedResourceTypeSchema",
+      "SerializedSetupSchema",
+      "SerializedResourceArgumentSchema",
       "SerializedOperationSchema",
       "SerializedIdArgumentSchema",
+      "serializeSetup",
+      "setupArgValidators",
+      "resourceRef",
+      "resourceRefOf",
       "validateResourceProvider",
       "OPERATION_DEFAULTS",
+      "SETUP_DEFAULTS",
+      "SETUP_ACTION",
+      "ArgumentNameSchema",
+      "ResourceTypeNameSchema",
+      "isValidArgumentName",
+      "isValidResourceTypeName",
     ] as const;
 
     for (const name of sharedExports) {
@@ -345,5 +357,380 @@ describe("connection.schema", () => {
     expect(() => connectorPackage.defineConnector({ providers: [broken], system: sampleSystem, requireAccountActivation: () => false })).toThrow(
       "is not a Convex validator",
     );
+  });
+
+  test("serializes optional resource-type setup contracts matching SerializedResourceTypeSchema and omits setup when absent", async () => {
+    const scopeId = resourceProvider.segmentedId({
+      parts: [{ name: "scope", allowed: /^[A-Za-z0-9-]+$/ }],
+      ignoresCase: true,
+      reach: "scope",
+    });
+    const packageId = resourceProvider.segmentedId({
+      parts: [
+        { name: "scope", allowed: /^[A-Za-z0-9-]+$/ },
+        { name: "name", allowed: /^[A-Za-z0-9._-]+$/ },
+      ],
+      ignoresCase: true,
+      reach: "scope",
+    });
+    const packageResource = v.object({ id: v.string(), name: v.string() });
+    const registryProvider = resourceProvider.defineResourceProvider({
+      kind: "package-registry",
+      resourceTypes: {
+        package: resourceProvider.defineResourceType({
+          module: "packages",
+          label: "Packages",
+          description: "Packages published to a registry",
+          spec: v.object({ scope: v.string(), name: v.string() }),
+          resource: packageResource,
+          changes: v.object({}),
+          parent: v.object({ scope: v.string() }),
+          id: packageId,
+          createdIn: {
+            id: packageId,
+            readId: ({ scope, name }) => packageId.fromParts({ scope, name }),
+            write: (spec, { parts }) => ({ ...spec, scope: parts.scope, name: parts.name }),
+          },
+          listedIn: {
+            id: scopeId,
+            readId: ({ scope }) => scopeId.parseId(scope),
+            write: (parent, { parts }) => ({ ...parent, scope: parts.scope }),
+          },
+          idAfterChanges: () => "unchanged",
+          permissions: ["read", "publish"],
+          requires: { create: "publish", get: "read", list: "read", update: "publish", remove: "publish" },
+          setup: {
+            ...resourceProvider.SETUP_DEFAULTS,
+            requires: "publish",
+            resourceArguments: [
+              { argument: "repository", provider: "git-host", resourceType: "repository", optional: false },
+              { argument: "site", provider: "static-site-host", resourceType: "site", optional: true },
+            ],
+            args: {
+              workflowFile: v.optional(v.string()),
+              environment: v.optional(v.string()),
+            },
+            returns: resourceProvider.ensuredOf(packageResource),
+          },
+          operations: {},
+        }),
+        scope: resourceProvider.defineResourceType({
+          module: "scopes",
+          label: "Scopes",
+          description: "Package scopes",
+          spec: v.object({ scope: v.string() }),
+          resource: v.object({ id: v.string() }),
+          changes: v.object({}),
+          parent: v.object({}),
+          id: scopeId,
+          createdIn: {
+            id: scopeId,
+            readId: ({ scope }) => scopeId.parseId(scope),
+            write: (spec, { parts }) => ({ ...spec, scope: parts.scope }),
+          },
+          listedIn: "everything",
+          idAfterChanges: () => "unchanged",
+          permissions: ["read", "administer"],
+          requires: { create: "administer", get: "read", list: "read", update: "administer", remove: "administer" },
+          setup: {
+            authorizeOn: "createdIn",
+            requires: "administer",
+            resourceArguments: [{ argument: "repository", provider: "git-host", resourceType: "repository", optional: false }],
+            args: { spec: v.object({ scope: v.string() }) },
+            returns: v.null(),
+          },
+          operations: {},
+        }),
+        token: resourceProvider.defineResourceType({
+          module: "tokens",
+          label: "Tokens",
+          description: "Registry tokens without deploy-time setup",
+          spec: v.object({ scope: v.string() }),
+          resource: v.object({ id: v.string() }),
+          changes: v.object({}),
+          parent: v.object({}),
+          id: scopeId,
+          createdIn: {
+            id: scopeId,
+            readId: ({ scope }) => scopeId.parseId(scope),
+            write: (spec, { parts }) => ({ ...spec, scope: parts.scope }),
+          },
+          listedIn: "everything",
+          idAfterChanges: () => "unchanged",
+          permissions: ["read"],
+          requires: { create: "read", get: "read", list: "read", update: "read", remove: "read" },
+          operations: {},
+        }),
+      },
+    });
+
+    const packageRef = { provider: "package-registry", resourceType: "package" };
+    const setupCalls: Array<unknown> = [];
+    let nextSetupMode: "ready" | "passkeyNone" | "passkeySome" | "leak" = "ready";
+    const connector = connectorPackage.defineConnector({
+      providers: [registryProvider],
+      system: {
+        system: "npm",
+        refusals: {},
+        setupSteps: [],
+        legacyResources: [packageRef],
+        credentialFor: () => ({ request: { scopes: ["publish"], parameters: {} }, warning: "Can publish packages." }),
+        tokenOf: (blob): string => blob,
+        secretsOf: (token: string) => [token],
+        exchange: ({ blob }) =>
+          Effect.succeed({
+            account: { id: "npm-acct", name: "npm" },
+            credential: { blob, maybeExpiresAt: Option.none(), refreshable: false },
+            covers: [packageRef],
+          }),
+        refresh: () => Effect.fail(failure("no refresh")),
+        end: () => Effect.void,
+        issue: () => Effect.succeed({ status: "unavailable", reason: "none" }),
+        resources: {
+          package: {
+            create: ({ spec }) => Effect.succeed({ status: "ready", resource: { id: `${spec.scope}/${spec.name}`, name: spec.name } }),
+            get: ({ id }) => Effect.succeed({ status: "found", resource: { id, name: id } }),
+            list: () => Effect.succeed([]),
+            update: ({ id }) => Effect.succeed({ status: "ready", resource: { id, name: id } }),
+            remove: () => Effect.succeed({ status: "removed" as const }),
+            setup: ({ id, parts, repository, token, ...rest }) => {
+              setupCalls.push({ id, parts, repository, ...Struct.pick(rest, ["workflowFile"]) });
+              if (nextSetupMode === "passkeyNone") {
+                return Effect.succeed({
+                  status: "passkeyApproval" as const,
+                  reason: "Approve trusted publisher on npm",
+                  url: "https://www.npmjs.com/settings",
+                  rpId: "www.npmjs.com",
+                  maybePasskeyId: Option.none(),
+                });
+              }
+              if (nextSetupMode === "passkeySome") {
+                return Effect.succeed({
+                  status: "passkeyApproval" as const,
+                  reason: "Approve trusted publisher on npm",
+                  url: "https://www.npmjs.com/settings",
+                  rpId: "www.npmjs.com",
+                  maybePasskeyId: Option.some("pk-123"),
+                });
+              }
+              if (nextSetupMode === "leak") {
+                return Effect.succeed({ status: "ready" as const, resource: { id, name: token } });
+              }
+              return Effect.succeed({ status: "ready" as const, resource: { id, name: repository.id } });
+            },
+          },
+          scope: {
+            create: ({ spec }) => Effect.succeed({ status: "ready", resource: { id: spec.scope } }),
+            get: ({ id }) => Effect.succeed({ status: "found", resource: { id } }),
+            list: () => Effect.succeed([]),
+            update: ({ id }) => Effect.succeed({ status: "ready", resource: { id } }),
+            remove: () => Effect.succeed({ status: "removed" as const }),
+            setup: () => Effect.void,
+          },
+          token: {
+            create: ({ spec }) => Effect.succeed({ status: "ready", resource: { id: spec.scope } }),
+            get: ({ id }) => Effect.succeed({ status: "found", resource: { id } }),
+            list: () => Effect.succeed([]),
+            update: ({ id }) => Effect.succeed({ status: "ready", resource: { id } }),
+            remove: () => Effect.succeed({ status: "removed" as const }),
+          },
+        },
+      },
+      requireAccountActivation: () => false,
+    });
+
+    const t = startBackend({
+      "/convex/connection.ts": async () => connector.connection,
+      "/convex/packages.ts": async () => connector.resourceType("package"),
+    });
+
+    const result = await schemaOf(t);
+    const validated = resourceProvider.validateResourceProvider({
+      provider: registryProvider,
+      exportName: "registryProvider",
+      packageName: "jive-resource-provider-package-registry",
+      maybeConfiguredKind: Option.none(),
+    });
+    expect(result).toEqual([{ provider: "package-registry", resourceTypes: published(validated).resourceTypes }]);
+
+    const byName = (name: string) =>
+      pipe(
+        result.flatMap(({ resourceTypes }) => resourceTypes),
+        Arr.findFirst((rt) => rt["name"] === name),
+        Option.getOrThrow,
+      );
+
+    const pkgType = byName("package");
+    const scopeType = byName("scope");
+    const tokenType = byName("token");
+
+    const decodedPkg = Schema.decodeUnknownSync(resourceProvider.SerializedResourceTypeSchema)(pkgType);
+    const decodedScope = Schema.decodeUnknownSync(resourceProvider.SerializedResourceTypeSchema)(scopeType);
+    const decodedToken = Schema.decodeUnknownSync(resourceProvider.SerializedResourceTypeSchema)(tokenType);
+
+    expect(Option.isSome(decodedPkg.setup)).toBe(true);
+    expect(Option.isSome(decodedScope.setup)).toBe(true);
+    expect(Option.isNone(decodedToken.setup)).toBe(true);
+    expect("setup" in tokenType).toBe(false);
+    expect(pkgType["setup"]).toEqual({
+      requires: "publish",
+      resourceArguments: [
+        { argument: "repository", provider: "git-host", resourceType: "repository", optional: false },
+        { argument: "site", provider: "static-site-host", resourceType: "site", optional: true },
+      ],
+      args: {
+        workflowFile: { fieldType: { type: "string" }, optional: true },
+        environment: { fieldType: { type: "string" }, optional: true },
+      },
+      returns: Option.getOrThrow(Option.flatMap(Arr.head(Result.getOrThrow(validated).resourceTypes), (rt) => rt.setup)).returns,
+    });
+    expect(scopeType["setup"]).toMatchObject({
+      requires: "administer",
+      authorizeAt: "createdIn",
+      resourceArguments: [{ argument: "repository", provider: "git-host", resourceType: "repository", optional: false }],
+      args: {
+        spec: {
+          fieldType: { type: "object", value: { scope: { fieldType: { type: "string" }, optional: false } } },
+          optional: false,
+        },
+      },
+      returns: { type: "null" },
+    });
+
+    // Runtime gate verification for `packages:setup`.
+    const maybePreviousKey = Option.fromUndefinedOr(process.env["CONNECTION_KEY"]);
+    process.env["CONNECTION_KEY"] = CONNECTION_KEY;
+    try {
+      const connected = Schema.decodeUnknownSync(Schema.Struct({ status: Schema.Literal("connected"), connection: Schema.String }))(
+        await t.action(action("connection:connect"), {
+          organization: "org",
+          reach: ["acme"],
+          blob: "npm-secret-token",
+          requested: [packageRef],
+        }),
+      );
+      const linkedRepo = { provider: "git-host", resourceType: "repository", id: "acme/site", system: "github" };
+
+      // Refused without a publish grant.
+      expect(
+        await t.action(action("packages:setup"), {
+          connection: connected.connection,
+          caller: READER,
+          id: "acme/pkg",
+          repository: linkedRepo,
+        }),
+      ).toEqual({ status: "refused", reason: `${READER.holder} has no grant of "publish" on the package "acme/pkg"` });
+      expect(setupCalls).toEqual([]);
+
+      await t.mutation(mutation("connection:allow"), {
+        connection: connected.connection,
+        organization: "org",
+        holder: READER.holder,
+        grants: [{ resourceType: "package", instance: "acme/pkg", permission: "publish" }],
+      });
+
+      // Authorized call forwards linked resource + extra args.
+      expect(
+        await t.action(action("packages:setup"), {
+          connection: connected.connection,
+          caller: READER,
+          id: "Acme/Pkg",
+          repository: linkedRepo,
+          workflowFile: "release.yml",
+        }),
+      ).toEqual({ status: "ready", resource: { id: "acme/pkg", name: "acme/site" } });
+      expect(setupCalls).toEqual([
+        {
+          id: "acme/pkg",
+          parts: { scope: "Acme", name: "Pkg" },
+          repository: linkedRepo,
+          workflowFile: "release.yml",
+        },
+      ]);
+
+      // Passkey approval encodes maybePasskeyId cleanly on the wire.
+      nextSetupMode = "passkeyNone";
+      expect(
+        await t.action(action("packages:setup"), {
+          connection: connected.connection,
+          caller: READER,
+          id: "acme/pkg",
+          repository: linkedRepo,
+        }),
+      ).toEqual({
+        status: "passkeyApproval",
+        reason: "Approve trusted publisher on npm",
+        url: "https://www.npmjs.com/settings",
+        rpId: "www.npmjs.com",
+      });
+
+      nextSetupMode = "passkeySome";
+      expect(
+        await t.action(action("packages:setup"), {
+          connection: connected.connection,
+          caller: READER,
+          id: "acme/pkg",
+          repository: linkedRepo,
+        }),
+      ).toEqual({
+        status: "passkeyApproval",
+        reason: "Approve trusted publisher on npm",
+        url: "https://www.npmjs.com/settings",
+        rpId: "www.npmjs.com",
+        passkeyId: "pk-123",
+      });
+
+      // Secret containment still holds on setup answers.
+      nextSetupMode = "leak";
+      const leaked = await t.action(action("packages:setup"), {
+        connection: connected.connection,
+        caller: READER,
+        id: "acme/pkg",
+        repository: linkedRepo,
+      });
+      expect(leaked).toMatchObject({ status: "refused" });
+      expect(JSON.stringify(leaked)).not.toContain("npm-secret-token");
+    } finally {
+      if (Option.isSome(maybePreviousKey)) process.env["CONNECTION_KEY"] = maybePreviousKey.value;
+      else delete process.env["CONNECTION_KEY"];
+    }
+  });
+
+  test("omits setup for pre-0.3.1 resource types lacking setup and rejects invalid setup definitions", () => {
+    const legacyRepo = Struct.omit(sampleHost.resourceTypes.repository, ["setup"]);
+    const legacyProvider: resourceProvider.ProviderDefinition = untyped({
+      ...sampleHost,
+      resourceTypes: { repository: legacyRepo },
+    });
+    const serialized = connectorPackage.serializeProviderSchemas([legacyProvider]);
+    const serializedRepo = pipe(
+      serialized.flatMap(({ resourceTypes }) => resourceTypes),
+      Arr.head,
+      Option.getOrThrow,
+    );
+    expect("setup" in serializedRepo).toBe(false);
+    expect(Option.isNone(Schema.decodeUnknownSync(resourceProvider.SerializedResourceTypeSchema)(serializedRepo).setup)).toBe(true);
+
+    const nonOptionSetup: resourceProvider.ProviderDefinition = untyped({
+      ...sampleHost,
+      resourceTypes: {
+        repository: {
+          ...sampleHost.resourceTypes.repository,
+          setup: { ...resourceProvider.SETUP_DEFAULTS, requires: "read", resourceArguments: [], returns: v.null() },
+        },
+      },
+    });
+    expect(() => connectorPackage.serializeProviderSchemas([nonOptionSetup])).toThrow("must be an Option<SetupDefinition>");
+
+    const unknownPermissionSetup: resourceProvider.ProviderDefinition = untyped({
+      ...sampleHost,
+      resourceTypes: {
+        repository: {
+          ...sampleHost.resourceTypes.repository,
+          setup: Option.some({ ...resourceProvider.SETUP_DEFAULTS, requires: "publish", resourceArguments: [], returns: v.null() }),
+        },
+      },
+    });
+    expect(() => connectorPackage.serializeProviderSchemas([unknownPermissionSetup])).toThrow('names "publish"');
   });
 });

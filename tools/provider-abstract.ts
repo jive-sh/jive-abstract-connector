@@ -1,6 +1,6 @@
 import { Option } from "effect";
 import type { ResourceAbstract, ScaffoldFiles } from "./resource-cli/public/abstract";
-import type { ProviderDefinition, ResourceTypeDefinition } from "jive-abstract-resource-provider";
+import { SETUP_ACTION, type ProviderDefinition, type ResourceTypeDefinition } from "jive-abstract-resource-provider";
 
 /**
  * What a provider abstract's CLI is built from. It ships as source beside the package's library code and is imported as
@@ -80,14 +80,14 @@ const connectorScaffold =
         ...TYPED_CONNECTION_FUNCTIONS.map((name) => `export const ${name}: typeof connector.connection.${name} = connector.connection.${name};`),
       ),
       ...Object.fromEntries(
-        Object.entries<ResourceTypeDefinition>(provider.resourceTypes).map(([name, type]) => [
-          `src/component/${type.module}.ts`,
-          lines(
-            `import { connector } from "./connector";`,
-            "",
-            `export const { ${[...TYPE_FUNCTIONS, ...Object.keys(type.operations)].join(", ")} } = connector.resourceType(${JSON.stringify(name)});`,
-          ),
-        ]),
+        Object.entries<ResourceTypeDefinition>(provider.resourceTypes).map(([name, type]) => {
+          const maybeSetup = Option.flatten(Option.fromUndefinedOr(type.setup));
+          const exported = [...TYPE_FUNCTIONS, ...(Option.isSome(maybeSetup) ? [SETUP_ACTION] : []), ...Object.keys(type.operations)];
+          return [
+            `src/component/${type.module}.ts`,
+            lines(`import { connector } from "./connector";`, "", `export const { ${exported.join(", ")} } = connector.resourceType(${JSON.stringify(name)});`),
+          ];
+        }),
       ),
     };
   };

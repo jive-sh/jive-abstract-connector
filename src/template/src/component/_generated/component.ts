@@ -258,6 +258,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               update: string;
             };
             resource: any;
+            setup?: {
+              args: Record<string, { fieldType: any; optional: boolean }>;
+              authorizeAt?: "createdIn";
+              requires: string;
+              resourceArguments: Array<{
+                argument: string;
+                optional: boolean;
+                provider: string;
+                resourceType: string;
+              }>;
+              returns: any;
+            };
             spec: any;
           }>;
         }>,

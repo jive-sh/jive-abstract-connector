@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { internalQueryGeneric } from "convex/server";
 import { v } from "convex/values";
 import { Effect, Option } from "effect";
@@ -433,13 +433,11 @@ describe("a refresh", () => {
     // Another credential's refresh came to nothing, which says nothing of this one's.
     await t.mutation(mutation("connection:releaseRefresh"), { connection: connected, sealed: "another" });
     const really = globalThis.setTimeout;
-    const waits = spyOn(globalThis, "setTimeout").mockImplementation(
-      Object.assign((run: () => void, milliseconds: number) => really(run, milliseconds === 500 ? 0 : milliseconds), really),
-    );
+    globalThis.setTimeout = Object.assign((run: () => void, milliseconds: number) => really(run, milliseconds === 500 ? 0 : milliseconds), really);
     try {
       expect(await on.get(connected)).toEqual(refusedFor("another call is refreshing the connection's credential"));
     } finally {
-      waits.mockRestore();
+      globalThis.setTimeout = really;
     }
     expect(calls).toEqual([]);
   });

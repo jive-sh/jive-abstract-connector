@@ -35,17 +35,20 @@ import {
   personNeeded,
   refused,
   resourceTypeRef,
+  SETUP_ACTION,
+  setupArgValidators,
   unavailable,
   type OperationDefinition,
   type ParsedId,
   type ProviderDefinition,
   type ResourceTypeDefinition,
   type ResourceTypeRef,
+  type SetupDefinition,
   type TypesOf,
 } from "jive-abstract-resource-provider";
 import { accountStatusOf, connectedAccount, passkeySigner, setupStepAnswer, type SetupStepState } from "./account";
 import { answered, conforms, inDeclaredWords, inItsWords, isRefused, refusedBecause, runSystem, type NotRan, type Refused } from "./answers";
-import { isAtCreationParent, providerSchema, serializeProviderSchemas } from "./provider-schema";
+import { isAtCreationParent, providerSchema, resourceSetupOf, serializeProviderSchemas } from "./provider-schema";
 import { openCredential, sealCredential, type SealingFailure } from "./sealing";
 import { connectionTables } from "./tables";
 import type { ConnectorSystem, SystemCall, SystemCredential, SystemCtx, SystemError, SystemJobCredential } from "./system";
@@ -201,7 +204,7 @@ const SEALING_REASONS: Readonly<Record<SealingFailure, string>> = {
 };
 
 /** The names every type's functions and calls already use, which an operation may not redefine. */
-const TYPE_FUNCTIONS = ["create", "get", "list", "update", "remove"];
+const TYPE_FUNCTIONS = ["create", "get", "list", "update", "remove", SETUP_ACTION];
 const CALL_ARGUMENTS = ["id", "parts", "connection", "caller", "token", "ctx", "immutableIds", "maybeImmutableIds", "spec", "changes", "parent"];
 
 const reachIncludes = (reach: ReadonlyArray<string>, part: string): boolean => reach.includes(REACH_EVERYTHING) || reach.includes(part.toLowerCase());
@@ -278,6 +281,18 @@ const accepted = (found: StoredConnection) => Struct.omit(found, ["_id", "_creat
 
 /** A resource type's own operations, by name. */
 type OperationsOf<Type> = Type extends { readonly operations: infer Operations } ? Operations : never;
+
+/** A resource type's optional `setup` contract, when narrowed from a concrete definition. */
+type SetupOf<Type> = Type extends { readonly setup: Option.Option<infer Setup extends SetupDefinition> } ? Setup : never;
+
+/** Adds `setup` to a resource type's exported functions when the definition declares a concrete `setup` contract. */
+type WithOptionalSetup<Type, SetupAction, Base> = [SetupOf<Type>] extends [never]
+  ? Base
+  : SetupOf<Type> extends infer Setup extends SetupDefinition
+    ? SetupDefinition extends Setup
+      ? Base
+      : Base & { readonly setup: SetupAction }
+    : Base;
 
 /** What one call needs allowed: the permission on an id (or on every one) in a part of the reach. */
 interface Asked {
@@ -1422,6 +1437,12 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     });
     /** Who a call names: its connection, and the caller whose grants are checked. */
     type Named = { readonly connection: Connection; readonly caller: Caller };
+    const wireAnswer = (functionName: string, answer: unknown): unknown => {
+      if (functionName === "create" || functionName === "update") return ensuredOnWire(answer);
+      if (functionName === SETUP_ACTION) return answeredOnWire(ensuredOnWire(answer));
+      return answeredOnWire(answer);
+    };
+
     /** The system's function of that name on one id, behind every check of `all`. */
     const call = <Shape extends GenericValidator>(
       ctx: ActionCtx,
@@ -1436,7 +1457,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         { connection: args.connection, caller: args.caller, all },
         `${functionName} on the ${name}`,
         (systemCall) => systemFunction(functionName)({ ...given, ...systemCall }),
-        (answer) => ({ answer: functionName === "create" || functionName === "update" ? ensuredOnWire(answer) : answeredOnWire(answer), validator }),
+        (answer) => ({ answer: wireAnswer(functionName, answer), validator }),
       );
 
     /** `alsoOn`: what else the call needs allowed, given its own id, or none where it names something that is no id. */
@@ -1565,20 +1586,38 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
           ),
       }),
     };
-    return { standard, operations: Record.map(type.operations, operationFunction) };
+    const setupFunction = (setup: SetupDefinition) =>
+      action({
+        args: { ...common, id: v.string(), ...setupArgValidators(setup) },
+        returns: v.union(setup.returns, refused),
+        handler: async (ctx, args) => {
+          const given: Record<string, unknown> = Struct.omit(args, ["connection", "caller", "id"]);
+          const needs = { requires: setup.requires, atParent: isAtCreationParent(setup) };
+          return await onId(ctx, args, SETUP_ACTION, needs, given, setup.returns, nothingElse);
+        },
+      });
+
+    const maybeSetup = resourceSetupOf(name, type);
+    return { standard, operations: Record.map(type.operations, operationFunction), maybeSetup: Option.map(maybeSetup, setupFunction) };
   }
   type Functions = ReturnType<typeof functionsOf>;
+  type SetupAction = Functions["maybeSetup"] extends Option.Option<infer Action> ? Action : never;
 
   /**
-   * A resource type's module: the five functions every type has, and its own operations. The types are looked up by name,
-   * which TypeScript can't follow to a type's own operations, so the signature a connector sees names them.
+   * A resource type's module: the five functions every type has, optional `setup`, and its own operations. The types are
+   * looked up by name, which TypeScript can't follow to a type's own operations, so the signature a connector sees names
+   * them.
    */
   function resourceType<const Type extends keyof TypesOf<Providers> & string>(
     name: Type,
-  ): { readonly [Operation in keyof OperationsOf<TypesOf<Providers>[Type]>]: Functions["operations"][string] } & Functions["standard"];
+  ): WithOptionalSetup<
+    TypesOf<Providers>[Type],
+    SetupAction,
+    { readonly [Operation in keyof OperationsOf<TypesOf<Providers>[Type]>]: Functions["operations"][string] } & Functions["standard"]
+  >;
   function resourceType(name: keyof TypesOf<Providers> & string) {
-    const { standard, operations } = functionsOf(name);
-    return { ...operations, ...standard };
+    const { standard, operations, maybeSetup } = functionsOf(name);
+    return { ...operations, ...Option.match(maybeSetup, { onNone: () => ({}), onSome: (setup) => ({ setup }) }), ...standard };
   }
 
   return {
