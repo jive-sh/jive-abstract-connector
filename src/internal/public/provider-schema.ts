@@ -6,11 +6,13 @@ import {
   serializePropertyValidators,
   serializeValidator,
   type ConnectionApi,
+  type ConnectorComponentApi as ProvidersComponentApi,
   type OperationDefinition,
   type ProviderDefinition,
   type ResourceTypeDefinition,
   type SerializedResourceTypeSchema,
 } from "jive-abstract-resource-provider";
+import type { connectedAccount, setupStepAnswer } from "./account";
 
 const serializedIdArgument = v.object({
   argument: v.string(),
@@ -72,16 +74,33 @@ export interface ConnectorProviderSchema {
 }
 
 /**
- * Additive extension of `ConnectionApi` (from `jive-abstract-resource-provider`) adding the read-only `schema`
- * query for dynamic CLI and app discovery. Uses `Infer<typeof providerSchema>` so the function reference matches what
- * `convex codegen` emits in `_generated/component.ts`, and takes no arguments, as `offers` does.
+ * `ConnectionApi` (from `jive-abstract-resource-provider`) as this abstract's connectors implement it: `schema`, the
+ * read-only query for dynamic CLI and app discovery, which takes no arguments, as `offers` does; `forOrganization` with
+ * each account's status and setup steps; and the functions the organization's server completes a step and gives its
+ * passkey signer with. Each uses `Infer` of its validator so the function reference matches what `convex codegen` emits
+ * in `_generated/component.ts`.
  */
-export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> = ConnectionApi<Name> & {
+export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> = Omit<ConnectionApi<Name>, "forOrganization"> & {
   schema: FunctionReference<"query", "internal", ConnectionApi<Name>["offers"]["_args"], Array<Infer<typeof providerSchema>>, Name>;
+  forOrganization: FunctionReference<"query", "internal", { organization: string }, Array<Infer<typeof connectedAccount>>, Name>;
+  configurePasskeySigner: FunctionReference<"mutation", "internal", { key: string; organization: string; signer: string }, NothingAnswered, Name>;
+  completeSetupStep: FunctionReference<"action", "internal", { connection: string; organization: string; step: string }, Infer<typeof setupStepAnswer>, Name>;
 };
+
+/** What a function that answers nothing answers with, as codegen writes it. */
+type NothingAnswered = Infer<ReturnType<typeof v.null>>;
 
 /** The component a function reference is in, as Convex types it. */
 type ComponentPath = FunctionReference<"query">["_componentPath"];
+
+/**
+ * What the build checks a connector's generated `ComponentApi` against: the resource functions of each provider it
+ * declares, and this abstract's own connection functions.
+ */
+export type ConnectorComponentApi<Providers extends ReadonlyArray<ProviderDefinition>, Name extends ComponentPath = ComponentPath> = Omit<
+  ProvidersComponentApi<Providers, Name>,
+  "connection"
+> & { connection: ConnectorConnectionApi<Name> };
 
 function unwrap<T>(result: Result.Result<T, string>): T {
   if (Result.isFailure(result)) throw new Error(result.failure);

@@ -53,6 +53,8 @@ export const ConnectorIdentitySchema = Schema.Struct({
       declaration: Schema.Struct({ inputs: Schema.Array(ConnectorInputSchema), steps: ConnectorSignInStepsSchema }),
     }),
   ]),
+  reach: Schema.Literals(["account", "repositoryOwner"]),
+  passkeySites: Schema.Array(Schema.String),
 });
 
 /**
@@ -97,7 +99,7 @@ export const connectorManifestOf = (input: {
       .sort();
     if (Arr.isArrayEmpty(identities)) {
       return yield* Result.fail(
-        `The main entry exports no ConnectorIdentity: export the connector's identity (its system, name and signIn) from ${CLIENT_ENTRYPOINT}`,
+        `The main entry exports no ConnectorIdentity: export the connector's identity (its system, name, signIn, reach and passkeySites) from ${CLIENT_ENTRYPOINT}`,
       );
     }
     if (!Predicate.isTupleOf(identities, 1)) {

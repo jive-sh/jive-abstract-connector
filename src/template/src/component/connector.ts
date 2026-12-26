@@ -35,6 +35,8 @@ const readOnly = () => Effect.fail(failure("The example catalog is read-only."))
 const system: ConnectorSystem<readonly [typeof catalog], string> = {
   system: "exampleConnector",
   refusals: {},
+  // What a person still does after signing in, such as adding the organization's passkey at the system's site.
+  setupSteps: [],
   legacyResources: [item],
   credentialFor: () => ({ request: { scopes: ["read"], parameters: {} }, warning: "This sign-in can read items in the example catalog." }),
   tokenOf: (blob) => blob,

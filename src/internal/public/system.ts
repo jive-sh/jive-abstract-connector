@@ -33,6 +33,21 @@ export interface SystemFailure {
   readonly maybeCode: Option.Option<string>;
 }
 
+/**
+ * The system said it no longer accepts this sign-in, so nothing works until a person signs in again. Only that answer is
+ * this failure, as each connector reads it from its own system. A timeout, a rate limit, an outage, a missing permission
+ * or an answer the connector can't read is a `SystemFailure`. The account reads as expired until a new sign-in or a
+ * renewal, unless the credential was already replaced.
+ */
+export interface SignInExpired {
+  readonly _tag: "SignInExpired";
+}
+
+export const signInExpired: SignInExpired = { _tag: "SignInExpired" };
+
+/** Why a call made with a connection's credential failed. */
+export type SystemError = SystemFailure | SignInExpired;
+
 /** A credential as a system issues it; `blob` is only read by that connector's code. */
 export interface SystemCredential {
   readonly blob: string;
@@ -96,25 +111,51 @@ export type SystemJobCredential =
  * earlier version named otherwise, fails to compile.
  */
 export type SystemResource<Type extends AnyResourceType, Token> = {
-  readonly create: (input: SystemCall<Token> & { readonly spec: Infer<Type["spec"]> }) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>>, SystemFailure>;
+  readonly create: (input: SystemCall<Token> & { readonly spec: Infer<Type["spec"]> }) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>>, SystemError>;
   readonly get: (
     input: SystemCall<Token> & OnId,
-  ) => Effect.Effect<{ readonly status: "found"; readonly resource: Infer<Type["resource"]> } | Missing, SystemFailure>;
-  readonly list: (
-    input: SystemCall<Token> & { readonly parent: Infer<Type["parent"]> },
-  ) => Effect.Effect<ReadonlyArray<Infer<Type["resource"]>>, SystemFailure>;
+  ) => Effect.Effect<{ readonly status: "found"; readonly resource: Infer<Type["resource"]> } | Missing, SystemError>;
+  readonly list: (input: SystemCall<Token> & { readonly parent: Infer<Type["parent"]> }) => Effect.Effect<ReadonlyArray<Infer<Type["resource"]>>, SystemError>;
   readonly update: (
     input: SystemCall<Token> & OnId & { readonly changes: Infer<Type["changes"]> },
-  ) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>> | Missing, SystemFailure>;
-  readonly remove: (input: SystemCall<Token> & OnId) => Effect.Effect<{ readonly status: "removed" } | Missing | PersonNeeded | Refused, SystemFailure>;
+  ) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>> | Missing, SystemError>;
+  readonly remove: (input: SystemCall<Token> & OnId) => Effect.Effect<{ readonly status: "removed" } | Missing | PersonNeeded | Refused, SystemError>;
 } & {
   [Operation in keyof Type["operations"]]: (
     input: SystemCall<Token> & OnId & OperationArgs<Type["operations"][Operation]>,
-  ) => Effect.Effect<OperationAnswer<Infer<Type["operations"][Operation]["returns"]>>, SystemFailure>;
+  ) => Effect.Effect<OperationAnswer<Infer<Type["operations"][Operation]["returns"]>>, SystemError>;
 };
 
 /** Any provider's resource type, whatever its validators. */
 type AnyResourceType = ProviderDefinition["resourceTypes"][string];
+
+/**
+ * A step a person takes after the sign-in before the account is ready: adding the organization's passkey to the account
+ * at the system's site, `rpId`, which the connector's identity also lists in `passkeySites`. The component keeps when
+ * each organization completed it.
+ */
+export interface SetupStep<Token> {
+  readonly _tag: "OrganizationPasskey";
+  /** Its name in the account's status, unique in the connector: "passkey". */
+  readonly step: string;
+  readonly rpId: string;
+  /** What the person does, and the system's page for it where the account has one. Pure. */
+  guide(input: { readonly organization: string; readonly account: { readonly id: string; readonly name: string } }): {
+    readonly instructions: string;
+    readonly maybeUrl: Option.Option<string>;
+  };
+  /**
+   * Succeeds only when the system itself shows the step is done, never on the person's word. A failure's message says
+   * what is missing, and the step stays incomplete. It must change nothing at the system.
+   */
+  prove(input: {
+    readonly token: Token;
+    readonly ctx: SystemCtx;
+    readonly connection: Infer<typeof connection>;
+    readonly organization: string;
+    readonly account: { readonly id: string; readonly name: string };
+  }): Effect.Effect<void, SystemError>;
+}
 
 /** The parsed id a call is on. */
 interface OnId {
@@ -159,8 +200,16 @@ export interface ConnectorSystem<Providers extends ReadonlyArray<ProviderDefinit
   readonly legacyResources: ReadonlyArray<ResourceTypeRef>;
   /** Ends the credential at the system, so a disconnected one is useless; never any other of the person's. */
   end(input: { readonly token: Token }): Effect.Effect<void, SystemFailure>;
-  /** Renews a refreshable credential. Never called for one that isn't. The answer is stored before anyone uses it. */
-  refresh(input: { readonly blob: string }): Effect.Effect<SystemCredential, SystemFailure>;
+  /**
+   * What a person still does after signing in; [] when the sign-in is all of it. An account is `SetupIncomplete` until
+   * every step is proven.
+   */
+  readonly setupSteps: ReadonlyArray<SetupStep<Token>>;
+  /**
+   * Renews a refreshable credential. Never called for one that isn't. The answer is stored before anyone uses it.
+   * `SignInExpired` when the system no longer accepts the credential it renews with.
+   */
+  refresh(input: { readonly blob: string }): Effect.Effect<SystemCredential, SystemError>;
   /** The token the system's own calls use, out of the sealed credential's blob. */
   tokenOf(blob: string): Token;
   /** The reasons connecting and refreshing may be refused for, by code, in words that hold nothing of anyone's. */
@@ -173,7 +222,7 @@ export interface ConnectorSystem<Providers extends ReadonlyArray<ProviderDefinit
    */
   readonly issue: (
     input: SystemCall<Token> & { readonly grant: Infer<typeof grant>; readonly job: Infer<typeof job> },
-  ) => Effect.Effect<SystemJobCredential, SystemFailure>;
+  ) => Effect.Effect<SystemJobCredential, SystemError>;
   readonly resources: {
     readonly [Type in keyof TypesOf<Providers>]: TypesOf<Providers>[Type] extends AnyResourceType ? SystemResource<TypesOf<Providers>[Type], Token> : never;
   };

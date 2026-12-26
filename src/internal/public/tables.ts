@@ -33,9 +33,29 @@ export const connectionTables = {
      * stored before 0.10.0 has none, and is read as having its system's `legacyResources`.
      */
     resources: v.optional(v.array(resourceTypeRef)),
+    /** Set once the system said it no longer accepts `sealed`. A new sign-in or a renewal clears it. */
+    signInExpired: v.optional(v.literal(true)),
   })
     .index("by_organization_and_system", ["organization", "system"])
     .index("by_owner_system_and_account", ["organization", "system", "account.id"]),
+
+  /** Each setup step proven for an account. One organization's passkey proves nothing for another sharing the account. */
+  completedSetupSteps: defineTable({
+    connection: v.id("connections"),
+    organization: v.string(),
+    step: v.string(),
+    completedAt: v.number(),
+  }).index("by_connection_and_organization", ["connection", "organization"]),
+
+  /**
+   * The organization server's signing function and this connector's own key to it (passkeys.ts). The key is stored only
+   * here; the server keeps its hash.
+   */
+  passkeySigners: defineTable({
+    organization: v.string(),
+    signer: v.string(),
+    key: v.string(),
+  }).index("by_organization", ["organization"]),
 
   connectionUses: defineTable({
     connection: v.id("connections"),

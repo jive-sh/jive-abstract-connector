@@ -54,7 +54,8 @@ connection is available and the caller must choose a connection ID.
 // src/component/connector.ts
 export const connector = defineConnector({ providers: [gitHost, staticSiteHost], system, requireAccountActivation: () => false });
 // src/component/connection.ts
-export const { offers, status, forOrganization, types, schema, forget, allow, issue, sealedOf, exportSealed, beginRefresh, reseal, releaseRefresh } = connector.connection;
+export const { offers, status, forOrganization, types, schema, forget, allow, issue, sealedOf, exportSealed, beginRefresh, reseal, releaseRefresh, expireSignIn, recordSetupStep, configurePasskeySigner, passkeySignerOf } = connector.connection;
+export const completeSetupStep: typeof connector.connection.completeSetupStep = connector.connection.completeSetupStep;
 export const connect: typeof connector.connection.connect = connector.connection.connect;
 export const request: typeof connector.connection.request = connector.connection.request;
 export const importSealed: typeof connector.connection.importSealed = connector.connection.importSealed;
@@ -70,11 +71,67 @@ export default defineSchema({ ...connectionTables });
 
 `system` is a `ConnectorSystem`: how the sign-in is exchanged, refreshed and ended, the narrowest credential it can make
 for one job (`issue`), and the functions of each resource type. One system may implement several providers, so they
-share one sign-in. System operations use Effect and report failures as `SystemFailure`. Keep credentials out of
-failure messages.
+share one sign-in. System operations use Effect and report failures as `SystemFailure`, or as `signInExpired` when the
+outside system no longer accepts the sign-in. Keep credentials out of failure messages.
 
 `requireAccountActivation` says whether each organization stays at the account it first connected until the installing app
 calls `connection.activateAdditionalAccounts`. A connector that never holds one back answers false.
+
+### What the identity declares
+
+Two fields of [the connector's identity](#the-connectors-identity) are rules the organization's server enforces, so every
+connector must state them:
+
+| Field | Value | What the server does |
+| --- | --- | --- |
+| `reach` | `"account"` | A sign-in may act on everything the account can. |
+| | `"repositoryOwner"` | A sign-in is limited to the owner of the organization's repositories, as GitHub's is. |
+| `passkeySites` | `["www.npmjs.com"]`, or `[]` | The sites the connector may ask the organization's passkey to sign for. It gets a signature for no other. |
+
+### Account status
+
+`connection.forOrganization` gives each account a `status`:
+
+| Status | When |
+| --- | --- |
+| `Connected` | The sign-in works, and every setup step is done. |
+| `SetupIncomplete` | A step a person takes at the outside system isn't done. `missing` names each one. |
+| `SignInExpired` | The outside system said the sign-in is no longer valid. |
+
+A system's resource functions, `issue` and `refresh` fail with `signInExpired` only when the outside system says so. A
+missing permission, a rate limit, an outage and a timeout are `SystemFailure`. Each connector's README names the answers
+that count and cites the system's documentation.
+
+The component then marks the connection, and a new sign-in or a renewal clears the mark. A late failure of an older
+credential doesn't mark a newer one. Nothing asks the outside system on a schedule, so a sign-in that ended keeps its
+last status until a call finds out.
+
+### Setup steps
+
+`system.setupSteps` lists what a person still has to do at the outside system after signing in, or `[]`. The one kind so
+far is `OrganizationPasskey`: the person adds the organization's passkey as a security key of the account.
+
+```ts
+setupSteps: [{
+  _tag: "OrganizationPasskey",
+  step: "passkey",
+  rpId: "www.npmjs.com",
+  guide: ({ organization, account }) => ({ instructions, maybeUrl }),
+  prove: ({ token, ctx, connection, organization, account }) => /* succeeds only when the outside system shows the step is done */,
+}]
+```
+
+`connection.forOrganization` answers each step in `setup`: its instructions, its link, whether the server gave the
+connector a passkey signer, and when it was completed. `connection.completeSetupStep({ connection, organization, step })`
+runs `prove` and records the step only if it succeeds. The installing server calls it for an owner of the organization.
+Connector code that proves a step in another way records it with `recordSetupStep`.
+
+### Signing with the organization's passkey
+
+The organization's server holds the passkey's private key. It gives each connector that declares a site a handle to its
+signing function and a random key of that connector's own, through `connection.configurePasskeySigner`. Connector code
+calls `signWithOrganizationPasskey(ctx, { organization, rpId, maybeCredentialId, signedBytes })`. The server finds the
+connector by its key and signs only for a site that connector declares, whatever the connector asks.
 
 ### What may be absent
 
@@ -89,6 +146,8 @@ each into the `null` or the left-out field that its Convex functions store and a
 | `SystemJobCredential`, which `issue` answers | `maybeExpiresAt` | the system itself says the job's credential doesn't end |
 | `SystemPasskeyApproval`, which `create` and `update` may answer | `maybePasskeyId` | the organization still has to register a passkey |
 | `SystemFailure` | `maybeCode` | none of the system's declared `refusals` says why |
+| `SetupStep`, in what `guide` answers | `maybeUrl` | the outside system has no page for the step on this account |
+| `signWithOrganizationPasskey` | `maybeCredentialId` | the organization's passkey for the site signs, whatever its id |
 | `sealCredential`, `openCredential` | the first argument, `maybeConnectionKey` | `CONNECTION_KEY` isn't set, which is a refusal |
 
 An operation whose definition returns `v.null()` answers nothing (`Effect.void`). What a provider's own validators
@@ -105,8 +164,9 @@ refuses a call would let every call through. The lint that `jive-connector cicd 
 
 ### The connector's identity
 
-`src/client/index.ts` exports the connector's `ConnectorIdentity`: its system, its name and `signIn`, which is
-`{ _tag: "NotOffered" }` or `{ _tag: "Offered", declaration: { inputs, steps } }`. It is plain data, with no `Option`, so
+`src/client/index.ts` exports the connector's `ConnectorIdentity`: its system, its name, `signIn`, which is
+`{ _tag: "NotOffered" }` or `{ _tag: "Offered", declaration: { inputs, steps } }`, and the `reach` and `passkeySites`
+[the organization's server enforces](#what-the-identity-declares). It is plain data, with no `Option`, so
 that an organization which imports it bundles none of Effect.
 
 ### Dynamic schema discovery (`connection.schema`)
@@ -200,7 +260,7 @@ or register it as a component function.
 Before opening the credential and after each refresh, the method checks that the organization still has access
 to that connection, the resource type is enabled and the resource ID is in reach.
 It neither requires nor creates a holder grant. The callback receives `{ token }` and returns
-`Effect.Effect<void, SystemFailure>`. The method resolves to `{ status: "maintained" }` or a sanitized refusal.
+`Effect.Effect<void, SystemError>`. The method resolves to `{ status: "maintained" }` or a sanitized refusal.
 
 ## Connect code
 
@@ -216,7 +276,8 @@ connect code approves nothing for them.
   it. Every check in the gate has a test that fails without it.
 - `test/wire/transcript.json` pins what a connector stores, takes and answers, byte for byte: each function's validators, and
   the documents and replies of one run through every kind of call. Version 0.12.0's code wrote it, and live organizations hold
-  such documents, so a change to it needs a migration.
+  such documents, so a change to it needs a migration. 0.14.0 only added to it: the status and setup steps of each account,
+  their two tables and five functions, and a connection's optional `signInExpired`.
 - `test/created-connector.test.ts` audits a new connector as `jive create connector` and `jive-connector create` make it, and
   with one mistake at a time.
 - `tsconfig.json` is this package's own. `tsconfig.package.json` is the one it publishes for connectors to extend.

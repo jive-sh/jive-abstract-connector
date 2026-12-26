@@ -107,7 +107,7 @@
      "isPublic"
     ],
     "args": "{\"type\":\"object\",\"value\":{\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}",
-    "returns": "{\"type\":\"array\",\"value\":{\"type\":\"object\",\"value\":{\"connection\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"account\":{\"fieldType\":{\"type\":\"object\",\"value\":{\"id\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"name\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}},\"optional\":false},\"expiresAt\":{\"fieldType\":{\"type\":\"union\",\"value\":[{\"type\":\"number\"},{\"type\":\"null\"}]},\"optional\":false},\"resources\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"object\",\"value\":{\"provider\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"resourceType\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}},\"optional\":false}}}}"
+    "returns": "{\"type\":\"array\",\"value\":{\"type\":\"object\",\"value\":{\"connection\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"account\":{\"fieldType\":{\"type\":\"object\",\"value\":{\"id\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"name\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}},\"optional\":false},\"expiresAt\":{\"fieldType\":{\"type\":\"union\",\"value\":[{\"type\":\"number\"},{\"type\":\"null\"}]},\"optional\":false},\"resources\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"object\",\"value\":{\"provider\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"resourceType\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}},\"optional\":false},\"status\":{\"fieldType\":{\"type\":\"union\",\"value\":[{\"type\":\"object\",\"value\":{\"_tag\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"Connected\"},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"_tag\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"SetupIncomplete\"},\"optional\":false},\"missing\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"string\"}},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"_tag\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"SignInExpired\"},\"optional\":false}}}]},\"optional\":false},\"setup\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"object\",\"value\":{\"_tag\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"OrganizationPasskey\"},\"optional\":false},\"step\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"rpId\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"instructions\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"url\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true},\"signerConfigured\":{\"fieldType\":{\"type\":\"boolean\"},\"optional\":false},\"completedAt\":{\"fieldType\":{\"type\":\"number\"},\"optional\":true}}}},\"optional\":false}}}}"
    }
   },
   {
@@ -251,6 +251,61 @@
     ],
     "args": "{\"type\":\"object\",\"value\":{\"connection\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"was\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"sealed\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"keyVersion\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false},\"expiresAt\":{\"fieldType\":{\"type\":\"union\",\"value\":[{\"type\":\"number\"},{\"type\":\"null\"}]},\"optional\":false},\"refreshable\":{\"fieldType\":{\"type\":\"boolean\"},\"optional\":false}}}",
     "returns": "{\"type\":\"union\",\"value\":[{\"type\":\"literal\",\"value\":\"kept\"},{\"type\":\"literal\",\"value\":\"gone\"}]}"
+   }
+  },
+  {
+   "step": "declares connection:expireSignIn",
+   "value": {
+    "kind": [
+     "isMutation",
+     "isInternal"
+    ],
+    "args": "{\"type\":\"object\",\"value\":{\"connection\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"was\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}",
+    "returns": "{\"type\":\"null\"}"
+   }
+  },
+  {
+   "step": "declares connection:completeSetupStep",
+   "value": {
+    "kind": [
+     "isAction",
+     "isPublic"
+    ],
+    "args": "{\"type\":\"object\",\"value\":{\"connection\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"step\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}",
+    "returns": "{\"type\":\"union\",\"value\":[{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"completed\"},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"missing\"},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"refused\"},\"optional\":false},\"reason\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}]}"
+   }
+  },
+  {
+   "step": "declares connection:recordSetupStep",
+   "value": {
+    "kind": [
+     "isMutation",
+     "isInternal"
+    ],
+    "args": "{\"type\":\"object\",\"value\":{\"connection\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"step\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}",
+    "returns": "{\"type\":\"null\"}"
+   }
+  },
+  {
+   "step": "declares connection:configurePasskeySigner",
+   "value": {
+    "kind": [
+     "isMutation",
+     "isPublic"
+    ],
+    "args": "{\"type\":\"object\",\"value\":{\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"signer\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"key\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}",
+    "returns": "{\"type\":\"null\"}"
+   }
+  },
+  {
+   "step": "declares connection:passkeySignerOf",
+   "value": {
+    "kind": [
+     "isQuery",
+     "isInternal"
+    ],
+    "args": "{\"type\":\"object\",\"value\":{\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}",
+    "returns": "{\"type\":\"union\",\"value\":[{\"type\":\"object\",\"value\":{\"signer\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"key\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}},{\"type\":\"null\"}]}"
    }
   },
   {
@@ -475,7 +530,7 @@
   },
   {
    "step": "declares the tables",
-   "value": "{\"tables\":[{\"tableName\":\"accountAdmission\",\"indexes\":[{\"indexDescriptor\":\"by_organization_and_system\",\"fields\":[\"organization\",\"system\"]}],\"stagedDbIndexes\":[],\"searchIndexes\":[],\"stagedSearchIndexes\":[],\"vectorIndexes\":[],\"stagedVectorIndexes\":[],\"documentType\":{\"type\":\"object\",\"value\":{\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"system\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"incumbent\":{\"fieldType\":{\"type\":\"id\",\"tableName\":\"connections\"},\"optional\":true},\"active\":{\"fieldType\":{\"type\":\"boolean\"},\"optional\":false}}}},{\"tableName\":\"connections\",\"indexes\":[{\"indexDescriptor\":\"by_organization_and_system\",\"fields\":[\"organization\",\"system\"]},{\"indexDescriptor\":\"by_owner_system_and_account\",\"fields\":[\"organization\",\"system\",\"account.id\"]}],\"stagedDbIndexes\":[],\"searchIndexes\":[],\"stagedSearchIndexes\":[],\"vectorIndexes\":[],\"stagedVectorIndexes\":[],\"documentType\":{\"type\":\"object\",\"value\":{\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"shared\":{\"fieldType\":{\"type\":\"literal\",\"value\":true},\"optional\":true},\"system\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"account\":{\"fieldType\":{\"type\":\"object\",\"value\":{\"id\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"name\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}},\"optional\":false},\"reach\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"string\"}},\"optional\":false},\"sealed\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"keyVersion\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false},\"expiresAt\":{\"fieldType\":{\"type\":\"union\",\"value\":[{\"type\":\"number\"},{\"type\":\"null\"}]},\"optional\":false},\"refreshable\":{\"fieldType\":{\"type\":\"boolean\"},\"optional\":false},\"refreshLockedUntil\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false},\"connectedAt\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false},\"resources\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"object\",\"value\":{\"provider\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"resourceType\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}},\"optional\":true}}}},{\"tableName\":\"connectionUses\",\"indexes\":[{\"indexDescriptor\":\"by_organization_and_system\",\"fields\":[\"organization\",\"system\"]},{\"indexDescriptor\":\"by_connection\",\"fields\":[\"connection\"]},{\"indexDescriptor\":\"by_organization_system_and_connection\",\"fields\":[\"organization\",\"system\",\"connection\"]}],\"stagedDbIndexes\":[],\"searchIndexes\":[],\"stagedSearchIndexes\":[],\"vectorIndexes\":[],\"stagedVectorIndexes\":[],\"documentType\":{\"type\":\"object\",\"value\":{\"connection\":{\"fieldType\":{\"type\":\"id\",\"tableName\":\"connections\"},\"optional\":false},\"system\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"reach\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"string\"}},\"optional\":false}}}},{\"tableName\":\"grants\",\"indexes\":[{\"indexDescriptor\":\"by_connection_and_holder\",\"fields\":[\"connection\",\"holder\"]}],\"stagedDbIndexes\":[],\"searchIndexes\":[],\"stagedSearchIndexes\":[],\"vectorIndexes\":[],\"stagedVectorIndexes\":[],\"documentType\":{\"type\":\"object\",\"value\":{\"connection\":{\"fieldType\":{\"type\":\"id\",\"tableName\":\"connections\"},\"optional\":false},\"holder\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true},\"resourceType\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"instance\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"permission\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"immutableId\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true},\"names\":{\"fieldType\":{\"type\":\"union\",\"value\":[{\"type\":\"literal\",\"value\":\"resource\"},{\"type\":\"literal\",\"value\":\"createdIn\"},{\"type\":\"literal\",\"value\":\"every\"}]},\"optional\":false}}}},{\"tableName\":\"deviceSignIns\",\"indexes\":[{\"indexDescriptor\":\"by_owner\",\"fields\":[\"owner\"]}],\"stagedDbIndexes\":[],\"searchIndexes\":[],\"stagedSearchIndexes\":[],\"vectorIndexes\":[],\"stagedVectorIndexes\":[],\"documentType\":{\"type\":\"object\",\"value\":{\"owner\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"requestId\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"expiresAt\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false},\"requested\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"object\",\"value\":{\"provider\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"resourceType\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}},\"optional\":true},\"state\":{\"fieldType\":{\"type\":\"union\",\"value\":[{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"starting\"},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"waiting\"},\"optional\":false},\"userCode\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"sealed\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"keyVersion\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false},\"verificationUrl\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true},\"verificationUrlComplete\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true},\"intervalMs\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false},\"pollAt\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false},\"claim\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true},\"lockedUntil\":{\"fieldType\":{\"type\":\"number\"},\"optional\":true}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"finished\"},\"optional\":false},\"result\":{\"fieldType\":{\"type\":\"union\",\"value\":[{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"connected\"},\"optional\":false},\"account\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"connectionId\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true},\"previousNotEnded\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"denied\"},\"optional\":false},\"reason\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"expired\"},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"refused\"},\"optional\":false},\"reason\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}]},\"optional\":false}}}]},\"optional\":false}}}}],\"schemaValidation\":true}"
+   "value": "{\"tables\":[{\"tableName\":\"accountAdmission\",\"indexes\":[{\"indexDescriptor\":\"by_organization_and_system\",\"fields\":[\"organization\",\"system\"]}],\"stagedDbIndexes\":[],\"searchIndexes\":[],\"stagedSearchIndexes\":[],\"vectorIndexes\":[],\"stagedVectorIndexes\":[],\"documentType\":{\"type\":\"object\",\"value\":{\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"system\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"incumbent\":{\"fieldType\":{\"type\":\"id\",\"tableName\":\"connections\"},\"optional\":true},\"active\":{\"fieldType\":{\"type\":\"boolean\"},\"optional\":false}}}},{\"tableName\":\"connections\",\"indexes\":[{\"indexDescriptor\":\"by_organization_and_system\",\"fields\":[\"organization\",\"system\"]},{\"indexDescriptor\":\"by_owner_system_and_account\",\"fields\":[\"organization\",\"system\",\"account.id\"]}],\"stagedDbIndexes\":[],\"searchIndexes\":[],\"stagedSearchIndexes\":[],\"vectorIndexes\":[],\"stagedVectorIndexes\":[],\"documentType\":{\"type\":\"object\",\"value\":{\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"shared\":{\"fieldType\":{\"type\":\"literal\",\"value\":true},\"optional\":true},\"system\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"account\":{\"fieldType\":{\"type\":\"object\",\"value\":{\"id\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"name\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}},\"optional\":false},\"reach\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"string\"}},\"optional\":false},\"sealed\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"keyVersion\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false},\"expiresAt\":{\"fieldType\":{\"type\":\"union\",\"value\":[{\"type\":\"number\"},{\"type\":\"null\"}]},\"optional\":false},\"refreshable\":{\"fieldType\":{\"type\":\"boolean\"},\"optional\":false},\"refreshLockedUntil\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false},\"connectedAt\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false},\"resources\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"object\",\"value\":{\"provider\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"resourceType\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}},\"optional\":true},\"signInExpired\":{\"fieldType\":{\"type\":\"literal\",\"value\":true},\"optional\":true}}}},{\"tableName\":\"completedSetupSteps\",\"indexes\":[{\"indexDescriptor\":\"by_connection_and_organization\",\"fields\":[\"connection\",\"organization\"]}],\"stagedDbIndexes\":[],\"searchIndexes\":[],\"stagedSearchIndexes\":[],\"vectorIndexes\":[],\"stagedVectorIndexes\":[],\"documentType\":{\"type\":\"object\",\"value\":{\"connection\":{\"fieldType\":{\"type\":\"id\",\"tableName\":\"connections\"},\"optional\":false},\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"step\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"completedAt\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false}}}},{\"tableName\":\"passkeySigners\",\"indexes\":[{\"indexDescriptor\":\"by_organization\",\"fields\":[\"organization\"]}],\"stagedDbIndexes\":[],\"searchIndexes\":[],\"stagedSearchIndexes\":[],\"vectorIndexes\":[],\"stagedVectorIndexes\":[],\"documentType\":{\"type\":\"object\",\"value\":{\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"signer\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"key\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}},{\"tableName\":\"connectionUses\",\"indexes\":[{\"indexDescriptor\":\"by_organization_and_system\",\"fields\":[\"organization\",\"system\"]},{\"indexDescriptor\":\"by_connection\",\"fields\":[\"connection\"]},{\"indexDescriptor\":\"by_organization_system_and_connection\",\"fields\":[\"organization\",\"system\",\"connection\"]}],\"stagedDbIndexes\":[],\"searchIndexes\":[],\"stagedSearchIndexes\":[],\"vectorIndexes\":[],\"stagedVectorIndexes\":[],\"documentType\":{\"type\":\"object\",\"value\":{\"connection\":{\"fieldType\":{\"type\":\"id\",\"tableName\":\"connections\"},\"optional\":false},\"system\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"reach\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"string\"}},\"optional\":false}}}},{\"tableName\":\"grants\",\"indexes\":[{\"indexDescriptor\":\"by_connection_and_holder\",\"fields\":[\"connection\",\"holder\"]}],\"stagedDbIndexes\":[],\"searchIndexes\":[],\"stagedSearchIndexes\":[],\"vectorIndexes\":[],\"stagedVectorIndexes\":[],\"documentType\":{\"type\":\"object\",\"value\":{\"connection\":{\"fieldType\":{\"type\":\"id\",\"tableName\":\"connections\"},\"optional\":false},\"holder\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true},\"resourceType\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"instance\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"permission\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"immutableId\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true},\"names\":{\"fieldType\":{\"type\":\"union\",\"value\":[{\"type\":\"literal\",\"value\":\"resource\"},{\"type\":\"literal\",\"value\":\"createdIn\"},{\"type\":\"literal\",\"value\":\"every\"}]},\"optional\":false}}}},{\"tableName\":\"deviceSignIns\",\"indexes\":[{\"indexDescriptor\":\"by_owner\",\"fields\":[\"owner\"]}],\"stagedDbIndexes\":[],\"searchIndexes\":[],\"stagedSearchIndexes\":[],\"vectorIndexes\":[],\"stagedVectorIndexes\":[],\"documentType\":{\"type\":\"object\",\"value\":{\"owner\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"requestId\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"expiresAt\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false},\"requested\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"object\",\"value\":{\"provider\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"resourceType\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}},\"optional\":true},\"state\":{\"fieldType\":{\"type\":\"union\",\"value\":[{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"starting\"},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"waiting\"},\"optional\":false},\"userCode\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"sealed\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"keyVersion\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false},\"verificationUrl\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true},\"verificationUrlComplete\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true},\"intervalMs\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false},\"pollAt\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false},\"claim\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true},\"lockedUntil\":{\"fieldType\":{\"type\":\"number\"},\"optional\":true}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"finished\"},\"optional\":false},\"result\":{\"fieldType\":{\"type\":\"union\",\"value\":[{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"connected\"},\"optional\":false},\"account\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"connectionId\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true},\"previousNotEnded\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"denied\"},\"optional\":false},\"reason\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"expired\"},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"refused\"},\"optional\":false},\"reason\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}]},\"optional\":false}}}]},\"optional\":false}}}}],\"schemaValidation\":true}"
   }
  ],
  "connections": [
@@ -966,7 +1021,11 @@
        "provider": "sample-host",
        "resourceType": "repository"
       }
-     ]
+     ],
+     "setup": [],
+     "status": {
+      "_tag": "Connected"
+     }
     },
     {
      "account": {
@@ -984,7 +1043,11 @@
        "provider": "sample-host",
        "resourceType": "issueTracker"
       }
-     ]
+     ],
+     "setup": [],
+     "status": {
+      "_tag": "Connected"
+     }
     }
    ]
   },
@@ -3033,7 +3096,11 @@
        "provider": "sample-host",
        "resourceType": "repository"
       }
-     ]
+     ],
+     "setup": [],
+     "status": {
+      "_tag": "Connected"
+     }
     }
    ]
   },
@@ -5307,6 +5374,356 @@
       }
      ],
      "table": "deviceSignIns"
+    }
+   ]
+  }
+ ],
+ "statuses": [
+  {
+   "step": "connection:connect {\"organization\":\"org\",\"reach\":[\"Acme\"],\"blob\":\"{\\\"code\\\":\\\"lasting\\\"}\",\"requested\":[{\"provider\":\"sample-host\",\"resourceType\":\"repository\"}]}",
+   "value": {
+    "account": {
+     "id": "account-of-lasting",
+     "name": "Sample"
+    },
+    "connection": "000000000000000010000connections",
+    "status": "connected"
+   }
+  },
+  {
+   "step": "connection:forOrganization {\"organization\":\"org\"}",
+   "value": [
+    {
+     "account": {
+      "id": "account-of-lasting",
+      "name": "Sample"
+     },
+     "connection": "000000000000000010000connections",
+     "expiresAt": null,
+     "resources": [
+      {
+       "provider": "sample-host",
+       "resourceType": "repository"
+      }
+     ],
+     "setup": [
+      {
+       "_tag": "OrganizationPasskey",
+       "instructions": "Add org's key",
+       "rpId": "www.sample.test",
+       "signerConfigured": false,
+       "step": "passkey",
+       "url": "https://www.sample.test/keys"
+      }
+     ],
+     "status": {
+      "_tag": "SetupIncomplete",
+      "missing": [
+       "passkey"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "step": "connection:passkeySignerOf {\"organization\":\"org\"}",
+   "value": null
+  },
+  {
+   "step": "connection:configurePasskeySigner {\"organization\":\"org\",\"signer\":\"function://sign\",\"key\":\"first\"}",
+   "value": null
+  },
+  {
+   "step": "connection:configurePasskeySigner {\"organization\":\"org\",\"signer\":\"function://sign\",\"key\":\"second\"}",
+   "value": null
+  },
+  {
+   "step": "connection:passkeySignerOf {\"organization\":\"org\"}",
+   "value": {
+    "key": "second",
+    "signer": "function://sign"
+   }
+  },
+  {
+   "step": "connection:completeSetupStep {\"connection\":\"000000000000000010000connections\",\"organization\":\"org\",\"step\":\"other\"}",
+   "value": {
+    "reason": "sample has no setup step \"other\"",
+    "status": "refused"
+   }
+  },
+  {
+   "step": "connection:completeSetupStep {\"connection\":\"000000000000000010000connections\",\"organization\":\"other-org\",\"step\":\"passkey\"}",
+   "value": {
+    "status": "missing"
+   }
+  },
+  {
+   "step": "connection:completeSetupStep {\"connection\":\"000000000000000010000connections\",\"organization\":\"org\",\"step\":\"passkey\"}",
+   "value": {
+    "reason": "the sample has no such key",
+    "status": "refused"
+   }
+  },
+  {
+   "step": "connection:completeSetupStep {\"connection\":\"000000000000000010000connections\",\"organization\":\"org\",\"step\":\"passkey\"}",
+   "value": {
+    "status": "completed"
+   }
+  },
+  {
+   "step": "connection:recordSetupStep {\"connection\":\"000000000000000010000connections\",\"organization\":\"org\",\"step\":\"passkey\"}",
+   "value": null
+  },
+  {
+   "step": "connection:forOrganization {\"organization\":\"org\"}",
+   "value": [
+    {
+     "account": {
+      "id": "account-of-lasting",
+      "name": "Sample"
+     },
+     "connection": "000000000000000010000connections",
+     "expiresAt": null,
+     "resources": [
+      {
+       "provider": "sample-host",
+       "resourceType": "repository"
+      }
+     ],
+     "setup": [
+      {
+       "_tag": "OrganizationPasskey",
+       "completedAt": 1767226584001,
+       "instructions": "Add org's key",
+       "rpId": "www.sample.test",
+       "signerConfigured": true,
+       "step": "passkey",
+       "url": "https://www.sample.test/keys"
+      }
+     ],
+     "status": {
+      "_tag": "Connected"
+     }
+    }
+   ]
+  },
+  {
+   "step": "connection:exportSealed {\"connection\":\"000000000000000010000connections\",\"organization\":\"org\"}",
+   "value": {
+    "account": {
+     "id": "account-of-lasting",
+     "name": "Sample"
+    },
+    "expiresAt": null,
+    "keyVersion": 1,
+    "organization": "org",
+    "reach": [
+     "acme"
+    ],
+    "refreshable": false,
+    "resources": [
+     {
+      "provider": "sample-host",
+      "resourceType": "repository"
+     }
+    ],
+    "sealed": "TU1NTU1NTU1NTU1N.2LUs7iGOY9XnLWDKrz06GuBEHt8EiKH8nPzb5L6hOIEvz-oOCXYg-BHK_p9BQEgSTC4WC5oLunRV-XuSRuY",
+    "system": "sample"
+   }
+  },
+  {
+   "step": "connection:expireSignIn {\"connection\":\"000000000000000010000connections\",\"was\":\"another\"}",
+   "value": null
+  },
+  {
+   "step": "connection:expireSignIn {\"connection\":\"000000000000000010000connections\",\"was\":\"TU1NTU1NTU1NTU1N.2LUs7iGOY9XnLWDKrz06GuBEHt8EiKH8nPzb5L6hOIEvz-oOCXYg-BHK_p9BQEgSTC4WC5oLunRV-XuSRuY\"}",
+   "value": null
+  },
+  {
+   "step": "connection:forOrganization {\"organization\":\"org\"}",
+   "value": [
+    {
+     "account": {
+      "id": "account-of-lasting",
+      "name": "Sample"
+     },
+     "connection": "000000000000000010000connections",
+     "expiresAt": null,
+     "resources": [
+      {
+       "provider": "sample-host",
+       "resourceType": "repository"
+      }
+     ],
+     "setup": [
+      {
+       "_tag": "OrganizationPasskey",
+       "completedAt": 1767226584001,
+       "instructions": "Add org's key",
+       "rpId": "www.sample.test",
+       "signerConfigured": true,
+       "step": "passkey",
+       "url": "https://www.sample.test/keys"
+      }
+     ],
+     "status": {
+      "_tag": "SignInExpired"
+     }
+    }
+   ]
+  },
+  {
+   "step": "stored after a step is done and the sign-in expired",
+   "value": [
+    {
+     "rows": [
+      {
+       "_creationTime": 1767226584000,
+       "_id": "000000000000000010000connections",
+       "account": {
+        "id": "account-of-lasting",
+        "name": "Sample"
+       },
+       "connectedAt": 1767226584000,
+       "expiresAt": null,
+       "keyVersion": 1,
+       "organization": "org",
+       "reach": [
+        "acme"
+       ],
+       "refreshLockedUntil": 0,
+       "refreshable": false,
+       "resources": [
+        {
+         "provider": "sample-host",
+         "resourceType": "repository"
+        }
+       ],
+       "sealed": "TU1NTU1NTU1NTU1N.2LUs7iGOY9XnLWDKrz06GuBEHt8EiKH8nPzb5L6hOIEvz-oOCXYg-BHK_p9BQEgSTC4WC5oLunRV-XuSRuY",
+       "signInExpired": true,
+       "system": "sample"
+      }
+     ],
+     "table": "connections"
+    },
+    {
+     "rows": [
+      {
+       "_creationTime": 1767226584001,
+       "_id": "0000000010002completedSetupSteps",
+       "completedAt": 1767226584001,
+       "connection": "000000000000000010000connections",
+       "organization": "org",
+       "step": "passkey"
+      }
+     ],
+     "table": "completedSetupSteps"
+    },
+    {
+     "rows": [
+      {
+       "_creationTime": 1767226584000.001,
+       "_id": "000000000000010001passkeySigners",
+       "key": "second",
+       "organization": "org",
+       "signer": "function://sign"
+      }
+     ],
+     "table": "passkeySigners"
+    }
+   ]
+  },
+  {
+   "step": "connection:connect {\"organization\":\"org\",\"reach\":[\"Acme\"],\"blob\":\"{\\\"code\\\":\\\"lasting\\\"}\",\"requested\":[{\"provider\":\"sample-host\",\"resourceType\":\"repository\"}]}",
+   "value": {
+    "account": {
+     "id": "account-of-lasting",
+     "name": "Sample"
+    },
+    "connection": "000000000000000010000connections",
+    "status": "connected"
+   }
+  },
+  {
+   "step": "stored after an expired account is signed in again",
+   "value": [
+    {
+     "rows": [
+      {
+       "_creationTime": 1767226584000,
+       "_id": "000000000000000010000connections",
+       "account": {
+        "id": "account-of-lasting",
+        "name": "Sample"
+       },
+       "connectedAt": 1767226584001,
+       "expiresAt": null,
+       "keyVersion": 1,
+       "organization": "org",
+       "reach": [
+        "acme"
+       ],
+       "refreshLockedUntil": 0,
+       "refreshable": false,
+       "resources": [
+        {
+         "provider": "sample-host",
+         "resourceType": "repository"
+        }
+       ],
+       "sealed": "T09PT09PT09PT09P.11Gc2Dvt8otf7zd4eN6ZKoyNbgDtiEw7CihJNvlHUxERZV_CqfYrnqULVKfzZZ8jyAZd9fRZhqRRRFzVMvU",
+       "system": "sample"
+      }
+     ],
+     "table": "connections"
+    },
+    {
+     "rows": [
+      {
+       "_creationTime": 1767226584001,
+       "_id": "0000000010002completedSetupSteps",
+       "completedAt": 1767226584001,
+       "connection": "000000000000000010000connections",
+       "organization": "org",
+       "step": "passkey"
+      }
+     ],
+     "table": "completedSetupSteps"
+    },
+    {
+     "rows": [
+      {
+       "_creationTime": 1767226584000.001,
+       "_id": "000000000000010001passkeySigners",
+       "key": "second",
+       "organization": "org",
+       "signer": "function://sign"
+      }
+     ],
+     "table": "passkeySigners"
+    }
+   ]
+  },
+  {
+   "step": "connection:disconnect {\"connection\":\"000000000000000010000connections\",\"organization\":\"org\"}",
+   "value": {
+    "status": "disconnected"
+   }
+  },
+  {
+   "step": "stored after its account is disconnected",
+   "value": [
+    {
+     "rows": [
+      {
+       "_creationTime": 1767226584000.001,
+       "_id": "000000000000010001passkeySigners",
+       "key": "second",
+       "organization": "org",
+       "signer": "function://sign"
+      }
+     ],
+     "table": "passkeySigners"
     }
    ]
   }

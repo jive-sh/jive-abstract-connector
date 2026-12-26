@@ -11,6 +11,7 @@ export {
   type ConnectorDeclaration,
   type ConnectorIdentity,
   type ConnectorInput,
+  type ConnectorReach,
   type ConnectorSignIn,
   type ConnectorSignInResult,
   type ConnectorSignInStep,
@@ -67,7 +68,6 @@ export {
   unavailable,
   validateResourceProvider,
   type ConnectionApi,
-  type ConnectorComponentApi,
   type IdFormat,
   type IdPart,
   type OperationArgs,
@@ -89,20 +89,26 @@ export {
   type Shape,
   type TypesOf,
 } from "jive-abstract-resource-provider";
-export { providerSchema, type ConnectorConnectionApi, type ConnectorProviderSchema } from "./internal/public/provider-schema";
+export { providerSchema, type ConnectorComponentApi, type ConnectorConnectionApi, type ConnectorProviderSchema } from "./internal/public/provider-schema";
+export { accountStatus, setupStepAnswer, setupStepState, type AccountStatus, type SetupStepState } from "./internal/public/account";
 export { defineConnector } from "./internal/public/connector";
+export { recordSetupStep, signWithOrganizationPasskey, type PasskeySignature } from "./internal/public/passkeys";
 export { connectionTables } from "./internal/public/tables";
-export type {
-  ConnectorSystem,
-  SystemCall,
-  SystemCredential,
-  SystemCtx,
-  SystemEnsured,
-  SystemFailure,
-  SystemJobCredential,
-  SystemPasskeyApproval,
-  SystemRequest,
-  SystemResource,
+export {
+  signInExpired,
+  type ConnectorSystem,
+  type SetupStep,
+  type SignInExpired,
+  type SystemCall,
+  type SystemCredential,
+  type SystemCtx,
+  type SystemEnsured,
+  type SystemError,
+  type SystemFailure,
+  type SystemJobCredential,
+  type SystemPasskeyApproval,
+  type SystemRequest,
+  type SystemResource,
 } from "./internal/public/system";
 export { openCredential, sealCredential, type SealedCredential, type SealingFailure } from "./internal/public/sealing";
 export {

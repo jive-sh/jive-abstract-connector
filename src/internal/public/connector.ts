@@ -43,11 +43,12 @@ import {
   type ResourceTypeRef,
   type TypesOf,
 } from "jive-abstract-resource-provider";
-import { answered, conforms, inDeclaredWords, inItsWords, isRefused, refusedBecause, runSystem, type Refused } from "./answers";
+import { accountStatusOf, connectedAccount, passkeySigner, setupStepAnswer, type SetupStepState } from "./account";
+import { answered, conforms, inDeclaredWords, inItsWords, isRefused, refusedBecause, runSystem, type NotRan, type Refused } from "./answers";
 import { isAtCreationParent, providerSchema, serializeProviderSchemas } from "./provider-schema";
 import { openCredential, sealCredential, type SealingFailure } from "./sealing";
 import { connectionTables } from "./tables";
-import type { ConnectorSystem, SystemCall, SystemCredential, SystemCtx, SystemFailure, SystemJobCredential } from "./system";
+import type { ConnectorSystem, SystemCall, SystemCredential, SystemCtx, SystemError, SystemJobCredential } from "./system";
 
 /**
  * A connector's Convex functions. The component keeps every connection sealed under `CONNECTION_KEY` and every grant.
@@ -153,6 +154,13 @@ const resealArgs = v.object({
   refreshable: v.boolean(),
 });
 const resealResult = v.union(v.literal("kept"), v.literal("gone"));
+const statusArgs = v.object({ connection, organization: v.string() });
+const statusResult = v.union(
+  v.object({ status: v.literal("connected"), account: v.object({ id: v.string(), name: v.string() }), expiresAt: v.union(v.number(), v.null()) }),
+  missing,
+);
+const expireSignInArgs = v.object({ connection, was: v.string() });
+const setupStepArgs = v.object({ connection, organization: v.string(), step: v.string() });
 
 /** References to functions of the connector's own `connection.ts`, by name. */
 const own = {
@@ -163,6 +171,9 @@ const own = {
   beginRefresh: makeFunctionReference<"mutation", Infer<typeof beginRefreshArgs>, Infer<typeof beginRefreshResult>>("connection:beginRefresh"),
   releaseRefresh: makeFunctionReference<"mutation", Infer<typeof releaseRefreshArgs>, void>("connection:releaseRefresh"),
   reseal: makeFunctionReference<"mutation", Infer<typeof resealArgs>, Infer<typeof resealResult>>("connection:reseal"),
+  status: makeFunctionReference<"query", Infer<typeof statusArgs>, Infer<typeof statusResult>>("connection:status"),
+  expireSignIn: makeFunctionReference<"mutation", Infer<typeof expireSignInArgs>, void>("connection:expireSignIn"),
+  recordSetupStep: makeFunctionReference<"mutation", Infer<typeof setupStepArgs>, void>("connection:recordSetupStep"),
 };
 
 /** What `validator` describes, as a schema, so that a field that takes null is written from an `Option` and no shape is written twice. */
@@ -259,6 +270,12 @@ const ensuredOnWire = (answer: unknown): unknown => {
 /** Whether one sign-in serves several organizations, each with a reach and grants of its own. */
 const isShared = (found: Pick<StoredConnection, "shared">): boolean => Option.contains(Option.fromUndefinedOr(found.shared), true);
 
+/** Whether the system said it no longer accepts the connection's sign-in. */
+const isExpired = (found: StoredConnection): boolean => Option.contains(Option.fromUndefinedOr(found.signInExpired), true);
+
+/** What is stored of a connection the system accepts again: all of it but the mark of an expired sign-in. */
+const accepted = (found: StoredConnection) => Struct.omit(found, ["_id", "_creationTime", "signInExpired"]);
+
 /** A resource type's own operations, by name. */
 type OperationsOf<Type> = Type extends { readonly operations: infer Operations } ? Operations : never;
 
@@ -316,6 +333,8 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
       }
     }
   }
+  if (new Set(system.setupSteps.map(({ step }) => step)).size !== system.setupSteps.length)
+    throw new Error("two setup steps of one connector have the same name");
   /** Each resource type a sign-in may request, in the providers' order: the single list every other list here follows. */
   const offers: ReadonlyArray<Infer<typeof offer>> = providers.flatMap((provider) =>
     Object.entries<AnyType>(provider.resourceTypes).map(([resourceType, type]) => ({
@@ -430,6 +449,15 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     if (!isRefused(opened)) await end(opened);
   };
 
+  /**
+   * The refusal of a call that used `used`. When the system no longer accepts that sign-in, the account is marked
+   * expired first, unless another credential was stored since the call read it.
+   */
+  async function refusalOf(ctx: ConnectionCtx, id: Connection, used: Sealed, ran: NotRan): Promise<Refused> {
+    if (ran.signInExpired) await ctx.runMutation(own.expireSignIn, { connection: id, was: used.sealed });
+    return ran.refusal;
+  }
+
   /** Renews a credential whose turn this call has, and stores it before anyone uses it. A refusal says why it couldn't. */
   async function refresh(ctx: ConnectionCtx, id: Connection, stored: Sealed): Promise<Option.Option<Refused>> {
     const refreshed = await refreshOrRefuse(ctx, id, stored);
@@ -445,7 +473,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     const ran = await runSystem("refreshing the sign-in", inDeclaredWords("refreshing the sign-in", system.refusals), () =>
       system.refresh({ blob: previous.blob }),
     );
-    if (!ran.ok) return ran.refusal;
+    if (!ran.ok) return await refusalOf(ctx, id, stored, ran);
     const renewed = ran.value;
     if (!isCredential(renewed)) {
       await endMalformedCredential(renewed);
@@ -536,6 +564,13 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     }
   }
 
+  /** The credential of a connection the organization may use, for what no holder's grant decides. */
+  const storedOf = async (ctx: ConnectionCtx, asked: Infer<typeof sealedOfArgs>): Promise<{ readonly connection: Sealed } | Refused> =>
+    Option.match(Option.fromNullOr(await ctx.runQuery(own.sealedOf, asked)), {
+      onNone: () => refusedBecause(NO_CONNECTION),
+      onSome: (stored) => ({ connection: stored }),
+    });
+
   /**
    * For connector-owned cleanup of a recorded resource after its grant ends. The provider must verify the stored
    * resource identity and ownership before use. Never register this method as a component function.
@@ -543,20 +578,17 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
   async function maintainStoredResource(
     ctx: ConnectionCtx,
     { connection, organization, resourceType, id }: { readonly connection: Connection; readonly organization: string } & Infer<typeof storedTarget>,
-    run: (input: { readonly token: Token }) => Effect.Effect<void, SystemFailure>,
+    run: (input: { readonly token: Token }) => Effect.Effect<void, SystemError>,
   ): Promise<{ readonly status: "maintained" } | Refused> {
     const current = await openCurrent({
       ctx,
       connection,
-      read: async () => {
-        const maybeStored = Option.fromNullOr(await ctx.runQuery(own.sealedOf, { connection, organization, target: { resourceType, id } }));
-        return Option.match(maybeStored, { onNone: () => refusedBecause(NO_CONNECTION), onSome: (stored) => ({ connection: stored }) });
-      },
+      read: () => storedOf(ctx, { connection, organization, target: { resourceType, id } }),
     });
     if (isRefused(current)) return current;
     const doing = "maintaining a stored resource";
     const ran = await runSystem(doing, inDeclaredWords(doing, system.refusals), () => run({ token: current.opened.token }));
-    if (!ran.ok) return ran.refusal;
+    if (!ran.ok) return await refusalOf(ctx, connection, current.allowed.connection, ran);
     return Predicate.isUndefined(ran.value) ? { status: "maintained" } : refusedBecause(`${doing} gave an unexpected answer`);
   }
 
@@ -565,7 +597,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     ctx: ActionCtx,
     asked: GrantRequest,
     doing: string,
-    run: (call: SystemCall<Token>) => Effect.Effect<Answer, SystemFailure>,
+    run: (call: SystemCall<Token>) => Effect.Effect<Answer, SystemError>,
     finish: (answer: Answer, reach: ReadonlyArray<string>) => { readonly answer: unknown; readonly validator: Shape },
   ): Promise<Infer<Shape> | Refused> {
     const current = await openCurrent({ ctx, connection: asked.connection, read: () => authorizedForCall(ctx, asked) });
@@ -583,7 +615,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         maybeImmutableIds: Option.fromNullOr(allowed.immutableIds),
       }),
     );
-    if (!ran.ok) return ran.refusal;
+    if (!ran.ok) return await refusalOf(ctx, asked.connection, allowed.connection, ran);
     try {
       // A refusal the system answers with is built anew, so nothing else it put there goes with it.
       if (isRefused(ran.value)) return answered(doing, refused, secrets, refusedBecause(ran.value.reason));
@@ -643,6 +675,41 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     return Option.map(await useOfConnection(ctx, organization, found._id), ({ reach }) => reach);
   }
 
+  const signerOf = async (ctx: ReadCtx, organization: string) =>
+    Option.fromNullOr(
+      await ctx.db
+        .query("passkeySigners")
+        .withIndex("by_organization", (q) => q.eq("organization", organization))
+        .unique(),
+    );
+
+  const completedStepsOf = (ctx: ReadCtx, id: ConnectionId, organization: string) =>
+    ctx.db
+      .query("completedSetupSteps")
+      .withIndex("by_connection_and_organization", (q) => q.eq("connection", id).eq("organization", organization))
+      .collect();
+
+  const stepNamed = (step: string) => Arr.findFirst(system.setupSteps, (declared) => declared.step === step);
+
+  /** Each step the system declares, as this organization has it on one account. */
+  async function setupOf(ctx: ReadCtx, found: StoredConnection, organization: string): Promise<Array<SetupStepState>> {
+    if (system.setupSteps.length === 0) return [];
+    const [maybeSigner, completed] = await Promise.all([signerOf(ctx, organization), completedStepsOf(ctx, found._id, organization)]);
+    return system.setupSteps.map(({ _tag, step, rpId, guide }) => {
+      const { instructions, maybeUrl } = guide({ organization, account: found.account });
+      const maybeDone = Arr.findFirst(completed, (one) => one.step === step);
+      return {
+        _tag,
+        step,
+        rpId,
+        instructions,
+        signerConfigured: Option.isSome(maybeSigner),
+        ...Option.match(maybeUrl, { onNone: () => ({}), onSome: (url) => ({ url }) }),
+        ...Option.match(maybeDone, { onNone: () => ({}), onSome: ({ completedAt }) => ({ completedAt }) }),
+      };
+    });
+  }
+
   /** The organization a grant on the connection records: only a shared connection's do, since every other serves one. */
   const grantsOrganization = (found: StoredConnection, organization: string): Option.Option<string> =>
     isShared(found) ? Option.some(organization) : Option.none();
@@ -677,13 +744,21 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     });
   }
 
-  /** Every grant on the connection whose own organization `isEnded` accepts; a grant on a connection of one organization has none. */
-  async function removeGrants(ctx: GenericMutationCtx<DataModel>, id: ConnectionId, isEnded: (maybeOrganization: Option.Option<string>) => boolean) {
+  /**
+   * What is held on the connection by an organization `isEnded` accepts: its grants and its completed setup steps. A grant
+   * on a connection of one organization names none.
+   */
+  async function removeHeld(ctx: GenericMutationCtx<DataModel>, id: ConnectionId, isEnded: (maybeOrganization: Option.Option<string>) => boolean) {
     const grants = await ctx.db
       .query("grants")
       .withIndex("by_connection_and_holder", (q) => q.eq("connection", id))
       .collect();
     for (const grant of grants) if (isEnded(Option.fromUndefinedOr(grant.organization))) await ctx.db.delete(grant._id);
+    const steps = await ctx.db
+      .query("completedSetupSteps")
+      .withIndex("by_connection_and_organization", (q) => q.eq("connection", id))
+      .collect();
+    for (const step of steps) if (isEnded(Option.some(step.organization))) await ctx.db.delete(step._id);
   }
 
   async function connect(
@@ -893,7 +968,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         const id = Option.isSome(maybeExisting)
           ? maybeExisting.value._id
           : await ctx.db.insert("connections", { ...stored, organization, ...(shared ? { shared: true as const } : {}) });
-        if (Option.isSome(maybeExisting)) await ctx.db.patch(id, stored);
+        if (Option.isSome(maybeExisting)) await ctx.db.replace(id, { ...accepted(maybeExisting.value), ...stored });
         if (requiresActivation) {
           for (const served of organizations) await rememberIncumbent(ctx, served, id);
         }
@@ -907,7 +982,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
             if (uses.some((use) => use.organization === old.organization)) continue;
             if (requiresActivation) await rememberIncumbent(ctx, old.organization, id);
             await ctx.db.delete(old._id);
-            await removeGrants(ctx, id, (maybeOrganization) => Option.contains(maybeOrganization, old.organization));
+            await removeHeld(ctx, id, (maybeOrganization) => Option.contains(maybeOrganization, old.organization));
           }
           for (const use of uses) {
             const maybeOld = Arr.findFirst(previous, (one) => one.organization === use.organization);
@@ -937,11 +1012,8 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
       handler: async (ctx, { organization }) => Option.exists(await admissionOf(ctx, organization), ({ active }) => active),
     }),
     status: query({
-      args: { connection, organization: v.string() },
-      returns: v.union(
-        v.object({ status: v.literal("connected"), account: v.object({ id: v.string(), name: v.string() }), expiresAt: v.union(v.number(), v.null()) }),
-        missing,
-      ),
+      args: statusArgs.fields,
+      returns: statusResult,
       handler: async (ctx, args) =>
         Option.match(await connectionOf(ctx, args.connection, args.organization), {
           onNone: () => ({ status: "missing" as const }),
@@ -961,23 +1033,23 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         });
       },
     }),
-    /** Accounts the organization may use, without opening the credential or collecting grants. */
+    /** Accounts the organization may use, each with its status and setup steps, without opening the credential or collecting grants. */
     forOrganization: query({
       args: { organization: v.string() },
-      returns: v.array(
-        v.object({
-          connection,
-          account: v.object({ id: v.string(), name: v.string() }),
-          expiresAt: v.union(v.number(), v.null()),
-          resources: v.array(resourceTypeRef),
-        }),
-      ),
-      handler: async (ctx, { organization }) =>
-        (await connectionsOf(ctx, organization)).map((found) => ({
-          connection: found._id,
-          ...Struct.pick(found, ["account", "expiresAt"]),
-          resources: [...enabledOf(found)],
-        })),
+      returns: v.array(connectedAccount),
+      handler: async (ctx, { organization }) => {
+        const listed = (await connectionsOf(ctx, organization)).map(async (found) => {
+          const setup = await setupOf(ctx, found, organization);
+          return {
+            connection: found._id,
+            ...Struct.pick(found, ["account", "expiresAt"]),
+            resources: [...enabledOf(found)],
+            status: accountStatusOf({ signInExpired: isExpired(found), setup }),
+            setup,
+          };
+        });
+        return await Promise.all(listed);
+      },
     }),
     /** The resource types the connector has, with their provider: what a binding may name. */
     types: query({
@@ -1038,12 +1110,12 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
           if (Option.isSome(maybeUse)) {
             if (input.requireAccountActivation()) await rememberIncumbent(ctx, organization, id);
             await ctx.db.delete(maybeUse.value._id);
-            await removeGrants(ctx, id, (maybeOwner) => Option.contains(maybeOwner, organization));
+            await removeHeld(ctx, id, (maybeOwner) => Option.contains(maybeOwner, organization));
           }
           return "forgotten" as const;
         }
         if (input.requireAccountActivation()) await rememberIncumbent(ctx, found.organization, id);
-        await removeGrants(ctx, id, () => true);
+        await removeHeld(ctx, id, () => true);
         await ctx.db.delete(id);
         return "forgotten" as const;
       },
@@ -1249,14 +1321,84 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         // Another sign-in was stored, or the connection ended, after the refresh read it: the refresh is the old sign-in's.
         const maybeFound = Option.filter(await connectionNamed(ctx, args.connection), (found) => found.sealed === args.was);
         if (Option.isNone(maybeFound)) return "gone" as const;
-        await ctx.db.patch(maybeFound.value._id, { ...Struct.pick(args, ["sealed", "keyVersion", "expiresAt", "refreshable"]), refreshLockedUntil: 0 });
+        // The system just renewed it, so it accepts the sign-in.
+        const found = maybeFound.value;
+        const renewed = Struct.pick(args, ["sealed", "keyVersion", "expiresAt", "refreshable"]);
+        await ctx.db.replace(found._id, { ...accepted(found), ...renewed, refreshLockedUntil: 0 });
         return "kept" as const;
+      },
+    }),
+    /** Marks an account's sign-in expired, if the credential the system refused is still the stored one. */
+    expireSignIn: internalMutation({
+      args: expireSignInArgs.fields,
+      returns: v.null(),
+      handler: async (ctx, args) => {
+        // A late answer about an older credential says nothing of the sign-in or renewal stored since.
+        const maybeFound = Option.filter(await connectionNamed(ctx, args.connection), (found) => found.sealed === args.was);
+        if (Option.isSome(maybeFound)) await ctx.db.patch(maybeFound.value._id, { signInExpired: true });
+      },
+    }),
+    /**
+     * Completes a setup step of one of the organization's accounts, once the system itself shows it is done. The
+     * installing server decides who may ask.
+     */
+    completeSetupStep: action({
+      args: setupStepArgs.fields,
+      returns: setupStepAnswer,
+      handler: async (ctx, args) => {
+        const { connection: id, organization, step } = args;
+        const maybeStep = stepNamed(step);
+        if (Option.isNone(maybeStep)) return refusedBecause(`${system.system} has no setup step "${step}"`);
+        const found = await ctx.runQuery(own.status, { connection: id, organization });
+        if (found.status !== "connected") return found;
+        const current = await openCurrent({ ctx, connection: id, read: () => storedOf(ctx, { connection: id, organization }) });
+        if (isRefused(current)) return current;
+        const { token, secrets } = current.opened;
+        const doing = "checking the setup step";
+        const ran = await runSystem(doing, inItsWords(doing, secrets), () =>
+          maybeStep.value.prove({ token, ctx, connection: id, organization, account: found.account }),
+        );
+        if (!ran.ok) return await refusalOf(ctx, id, current.allowed.connection, ran);
+        await ctx.runMutation(own.recordSetupStep, { connection: id, organization, step });
+        return { status: "completed" as const };
+      },
+    }),
+    /** Keeps when a step was proven, by `completeSetupStep` or by the connector's own use of the account (passkeys.ts). */
+    recordSetupStep: internalMutation({
+      args: setupStepArgs.fields,
+      returns: v.null(),
+      handler: async (ctx, { connection: connectionId, organization, step }) => {
+        const maybeConnection = await connectionOf(ctx, connectionId, organization);
+        if (Option.isNone(maybeConnection) || Option.isNone(stepNamed(step))) return;
+        const id = maybeConnection.value.found._id;
+        const isDone = (await completedStepsOf(ctx, id, organization)).some((one) => one.step === step);
+        if (!isDone) await ctx.db.insert("completedSetupSteps", { connection: id, organization, step, completedAt: Date.now() });
+      },
+    }),
+    /** The organization's server gives this connector its passkey signer and the connector's own key to it, replacing any before. */
+    configurePasskeySigner: mutation({
+      args: { organization: v.string(), signer: v.string(), key: v.string() },
+      returns: v.null(),
+      handler: async (ctx, { organization, signer, key }) => {
+        const maybeHeld = await signerOf(ctx, organization);
+        if (Option.isNone(maybeHeld)) await ctx.db.insert("passkeySigners", { organization, signer, key });
+        else await ctx.db.patch(maybeHeld.value._id, { signer, key });
+      },
+    }),
+    /** The signer and key for the connector's own code (passkeys.ts); no installing app can reach it. */
+    passkeySignerOf: internalQuery({
+      args: { organization: v.string() },
+      returns: passkeySigner,
+      handler: async (ctx, { organization }) => {
+        const maybeHeld = await signerOf(ctx, organization);
+        if (Option.isNone(maybeHeld)) return;
+        return Struct.pick(maybeHeld.value, ["signer", "key"]);
       },
     }),
   };
 
   /** The system's own functions of one resource type, each called with what `ConnectorSystem` says it takes. */
-  type SystemFunctions = Readonly<Record<string, (input: SystemCall<Token> & Readonly<Record<string, unknown>>) => Effect.Effect<unknown, SystemFailure>>>;
+  type SystemFunctions = Readonly<Record<string, (input: SystemCall<Token> & Readonly<Record<string, unknown>>) => Effect.Effect<unknown, SystemError>>>;
   const isSystemFunctions = (value: unknown): value is SystemFunctions => Predicate.isObject(value) && Object.values(value).every(Predicate.isFunction);
 
   /** The five functions every resource type has, and the type's own operations by name. */

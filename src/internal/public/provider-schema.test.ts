@@ -123,6 +123,7 @@ describe("jive-abstract-resource-provider's compatibility and re-exports", () =>
       system: {
         system: "maple",
         refusals: {},
+        setupSteps: [],
         legacyResources: [monitorRef],
         credentialFor: () => ({ request: { scopes: ["monitors:read"], parameters: {} }, warning: "Can read monitors." }),
         tokenOf: (blob): string => blob,

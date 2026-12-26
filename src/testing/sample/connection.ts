@@ -21,6 +21,11 @@ export const {
   beginRefresh,
   reseal,
   releaseRefresh,
+  expireSignIn,
+  completeSetupStep,
+  recordSetupStep,
+  configurePasskeySigner,
+  passkeySignerOf,
 } = connector.connection;
 
 export const connectShared: typeof connector.connection.connectShared = connector.connection.connectShared;

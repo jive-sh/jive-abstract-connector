@@ -672,6 +672,7 @@ describe("what a system throws, fails with or answers", () => {
     const started = Date.now();
     expect(await get(id)).toMatchObject({ status: "refused", reason: expect.stringContaining("too long") });
     expect(Date.now() - started).toBeLessThan(45_000);
+    expect(await t.query(query("connection:forOrganization"), { organization: "org" })).toMatchObject([{ status: { _tag: "Connected" } }]);
   }, 60_000);
 
   test("is checked against the declared shape without being printed", () => {
@@ -1169,7 +1170,14 @@ describe("a connection's life", () => {
     expect(await cleanup()).toEqual({ status: "refused", reason: "the connection doesn't exist" });
     expect(used).toEqual([sampleToken]);
     expect(await t.query(query("connection:forOrganization"), { organization: "org" })).toEqual([
-      { connection: second, account: { id: "42", name: "Same account" }, expiresAt: JSON.parse("null"), resources: REQUESTED },
+      {
+        connection: second,
+        account: { id: "42", name: "Same account" },
+        expiresAt: JSON.parse("null"),
+        resources: REQUESTED,
+        status: { _tag: "Connected" },
+        setup: [],
+      },
     ]);
     calls.length = 0;
     expect(await get(first)).toMatchObject({ status: "refused" });
@@ -1381,7 +1389,14 @@ describe("requested resources", () => {
     expect(seen).toEqual([[REPOSITORIES, ISSUE_TRACKERS]]);
     expect(await stored()).toMatchObject([{ resources: [REPOSITORIES, ISSUE_TRACKERS] }]);
     expect(await t.query(query("connection:forOrganization"), { organization: "org" })).toEqual([
-      { connection: answer.connection, account: { id: "a", name: "A" }, expiresAt: JSON.parse("null"), resources: [REPOSITORIES, ISSUE_TRACKERS] },
+      {
+        connection: answer.connection,
+        account: { id: "a", name: "A" },
+        expiresAt: JSON.parse("null"),
+        resources: [REPOSITORIES, ISSUE_TRACKERS],
+        status: { _tag: "Connected" },
+        setup: [],
+      },
     ]);
   });
 

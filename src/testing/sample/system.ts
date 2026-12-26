@@ -6,7 +6,9 @@ import {
   segmentedId,
   type ConnectorSystem,
   type ResourceTypeDefinition,
+  type SetupStep,
   type SystemCredential,
+  type SystemError,
   type SystemFailure,
 } from "../../index";
 
@@ -160,20 +162,22 @@ export interface Behaviour {
   tokenOf: (blob: string) => string;
   credentialFor: (input: { readonly requested: Requested }) => unknown;
   exchange: (input: { readonly blob: string; readonly requested: Requested }) => Effect.Effect<unknown, SystemFailure>;
-  refresh: (input: { readonly blob: string }) => Effect.Effect<unknown, SystemFailure>;
+  refresh: (input: { readonly blob: string }) => Effect.Effect<unknown, SystemError>;
   end: (input: { readonly token: string }) => Effect.Effect<void, SystemFailure>;
   issue: (input: {
     readonly token: string;
     readonly permission: string;
     readonly job: { readonly repository: { readonly name: string } };
-  }) => Effect.Effect<unknown, SystemFailure>;
+  }) => Effect.Effect<unknown, SystemError>;
   get: (input: {
     readonly token: string;
     readonly id: string;
     readonly connection: string;
     readonly immutableIds: unknown;
-  }) => Effect.Effect<unknown, SystemFailure>;
-  list: (input: { readonly token: string; readonly parent: { readonly organization: string } }) => Effect.Effect<unknown, SystemFailure>;
+  }) => Effect.Effect<unknown, SystemError>;
+  list: (input: { readonly token: string; readonly parent: { readonly organization: string } }) => Effect.Effect<unknown, SystemError>;
+  /** Whether the system shows `samplePasskeyStep` is done. */
+  prove: (input: { readonly token: string }) => Effect.Effect<void, SystemError>;
 }
 
 const record = (name: string, token: string, input: unknown): Effect.Effect<void> =>
@@ -221,6 +225,7 @@ export const usual: Readonly<Behaviour> = {
       { id: `${parent.organization}/one`, name: "one" },
       { id: "other/two", name: "two" },
     ]),
+  prove: () => Effect.fail(failure("the sample has no such key")),
 };
 export const behaviour: Behaviour = { ...usual };
 
@@ -231,12 +236,28 @@ export function resetSample(): void {
   Object.assign(behaviour, usual);
 }
 
+/** The site the sample's setup step adds the organization's passkey at. */
+export const SAMPLE_SITE = "www.sample.test";
+
+/** A setup step as a connector declares one, proven by what `behaviour.prove` answers. The sample itself declares none. */
+export const samplePasskeyStep: SetupStep<string> = {
+  _tag: "OrganizationPasskey",
+  step: "passkey",
+  rpId: SAMPLE_SITE,
+  guide: ({ organization, account }) => ({
+    instructions: `Add ${organization}'s key`,
+    maybeUrl: account.id === "account-of-pageless" ? Option.none() : Option.some(`https://${SAMPLE_SITE}/keys`),
+  }),
+  prove: ({ token }) => Effect.suspend(() => behaviour.prove({ token })),
+};
+
 export const sampleSystem: ConnectorSystem<readonly [typeof sampleHost], string> = {
   system: "sample",
   tokenOf: (blob) => behaviour.tokenOf(blob),
   secretsOf: (token) => [token],
   refusals: { refused: "the account refused the credential" },
   legacyResources: [REPOSITORIES],
+  setupSteps: [],
   credentialFor: (input) => untyped(behaviour.credentialFor(input)),
   exchange: (input) =>
     pipe(

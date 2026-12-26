@@ -1,7 +1,7 @@
 import type { GenericValidator, Infer, PropertyValidators } from "convex/values";
 import { Effect, Option, Predicate, Record, Result } from "effect";
 import type { refused } from "jive-abstract-resource-provider";
-import type { SystemFailure } from "./system";
+import type { SystemError, SystemFailure } from "./system";
 
 /**
  * Where a system's code ends and the component's answer begins. A connector's code runs with the opened credential in
@@ -91,20 +91,34 @@ export function carries(value: unknown, secrets: ReadonlyArray<string>): boolean
   return false;
 }
 
+/** Why running a system's code came to nothing. Only the system's own word on the sign-in sets `signInExpired`. */
+export interface NotRan {
+  readonly ok: false;
+  readonly refusal: Refused;
+  readonly signInExpired: boolean;
+}
+
 /** What running a system's code came to. A value is told apart from a refusal by this, never by its own form. */
-export type Ran<A> = { readonly ok: true; readonly value: A } | { readonly ok: false; readonly refusal: Refused };
+export type Ran<A> = { readonly ok: true; readonly value: A } | NotRan;
+
+const notRan = (reason: string): NotRan => ({ ok: false, refusal: refusedBecause(reason), signInExpired: false });
 
 /**
  * Runs a system's code at the function's boundary. What it fails with becomes a refusal in the words `explain` gives;
- * what it throws, and a call that takes too long, becomes fixed words.
+ * what it throws, a call that takes too long, and an expired sign-in become fixed words.
  */
-export async function runSystem<A>(doing: string, explain: (failure: SystemFailure) => string, build: () => Effect.Effect<A, SystemFailure>): Promise<Ran<A>> {
+export async function runSystem<A>(doing: string, explain: (failure: SystemFailure) => string, build: () => Effect.Effect<A, SystemError>): Promise<Ran<A>> {
   try {
     const result = await Effect.runPromise(Effect.result(Effect.timeoutOption(Effect.suspend(build), SYSTEM_TIMEOUT)));
-    if (Result.isFailure(result)) return { ok: false, refusal: refusedBecause(explain(result.failure)) };
-    return Option.isSome(result.success) ? { ok: true, value: result.success.value } : { ok: false, refusal: refusedBecause(`${doing} took too long`) };
+    if (Result.isFailure(result)) {
+      const { failure } = result;
+      return failure._tag === "SignInExpired"
+        ? { ok: false, refusal: refusedBecause(`${doing} failed: the account's sign-in is no longer accepted; sign in again`), signInExpired: true }
+        : notRan(explain(failure));
+    }
+    return Option.isSome(result.success) ? { ok: true, value: result.success.value } : notRan(`${doing} took too long`);
   } catch {
-    return { ok: false, refusal: refusedBecause(`${doing} failed`) };
+    return notRan(`${doing} failed`);
   }
 }
 

@@ -18,17 +18,22 @@ const githubIdentity = {
   system: "github",
   name: "GitHub",
   connectHosts: ["extension", "app"],
+  reach: "repositoryOwner",
+  passkeySites: [],
   signIn: { _tag: "Offered", declaration: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] } },
 };
 const digitalOceanIdentity = {
   system: "digitalocean",
   name: "DigitalOcean",
+  reach: "account",
+  passkeySites: [],
   signIn: {
     _tag: "Offered",
     declaration: { inputs: [{ name: "region", input: { _tag: "Choice", options: ["nyc2", "ams3"] } }], steps: [{ kind: "oauth-pkce" }, { kind: "done" }] },
   },
 };
-const NO_IDENTITY = "The main entry exports no ConnectorIdentity: export the connector's identity (its system, name and signIn) from src/client/index.ts";
+const NO_IDENTITY =
+  "The main entry exports no ConnectorIdentity: export the connector's identity (its system, name, signIn, reach and passkeySites) from src/client/index.ts";
 const component = defineComponent("github", {
   env: { CONNECTION_KEY: v.optional(v.string()), REQUIRE_ACCOUNT_ACTIVATION: v.optional(v.literal("true")), GITHUB_API_URL: v.optional(v.string()) },
 });
@@ -62,6 +67,11 @@ describe("the jive.connector block, from a built connector's modules", () => {
     {
       name: "an identity as versions before 0.13.0 wrote it",
       entry: { almostIdentity: { system: "github", name: "GitHub", connect: { inputs: [], steps: [{ kind: "done" }] } } },
+      reason: NO_IDENTITY,
+    },
+    {
+      name: "an identity as version 0.13.0 wrote it",
+      entry: { almostIdentity: { system: "github", name: "GitHub", signIn: { _tag: "NotOffered" } } },
       reason: NO_IDENTITY,
     },
     {
@@ -129,7 +139,10 @@ describe("reading the built files", () => {
   test("loads the built main entry and component config as an installing app imports them", async () => {
     mkdirSync(join(root, "dist/client"), { recursive: true });
     mkdirSync(join(root, "dist/component"), { recursive: true });
-    writeFileSync(join(root, "dist/identity.js"), `export const sampleIdentity = { system: "sample", name: "Sample", signIn: { _tag: "NotOffered" } };\n`);
+    writeFileSync(
+      join(root, "dist/identity.js"),
+      `export const sampleIdentity = { system: "sample", name: "Sample", signIn: { _tag: "NotOffered" }, reach: "account", passkeySites: [] };\n`,
+    );
     // Extensionless, as tsc emits a connector's relative imports.
     writeFileSync(join(root, "dist/client/index.js"), `export { sampleIdentity } from "../identity";\nexport const sampleScopes = ["read"];\n`);
     writeFileSync(

@@ -1,18 +1,19 @@
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { defineSchema, makeFunctionReference } from "convex/server";
 import { convexTest } from "convex-test";
-import { Formatter, Option, Predicate, Schema, Struct } from "effect";
+import { Effect, Formatter, Option, Predicate, Schema, Struct } from "effect";
 import { join } from "node:path";
 import { connectionTables, defineConnector, deviceSignInTable } from "../../src/index";
 import { READER, importable, withSampleSystem } from "../../src/testing/backend";
-import { calls, sampleHost } from "../../src/testing/sample/system";
+import { behaviour, calls, sampleHost, samplePasskeyStep } from "../../src/testing/sample/system";
 import { wireDevice } from "./device";
 import { wireSystem } from "./system";
 
 /**
  * What a connector stores and what crosses to it and back, pinned byte for byte in transcript.json. That file was written by
  * version 0.12.0's code, whose documents live organizations hold: a difference here is a change to stored data or to a reply
- * an installed organization reads, and needs a migration.
+ * an installed organization reads, and needs a migration. 0.14.0 added each account's status and setup steps to it, with
+ * their tables and functions, and changed nothing that was there.
  *
  * `WRITE_TRANSCRIPT=true bun test test/wire` writes the file again.
  */
@@ -24,7 +25,7 @@ const ISSUE_TRACKERS = { provider: "sample-host", resourceType: "issueTracker" }
 const JOB = { repository: { id: "1", owner: "acme", name: "site" }, environment: "latest", step: "deploy", idToken: "job-token" };
 
 const schema = defineSchema({ ...connectionTables, deviceSignIns: deviceSignInTable });
-const tables = ["accountAdmission", "connections", "connectionUses", "grants", "deviceSignIns"] as const;
+const tables = ["accountAdmission", "connections", "connectionUses", "grants", "deviceSignIns", "completedSetupSteps", "passkeySigners"] as const;
 
 /** Randomness that is the same in every run: a nonce or an id made of a counter. */
 function countingRandomness() {
@@ -58,8 +59,12 @@ afterEach(() => {
 type Entry = { readonly step: string; readonly value: unknown };
 
 /** A connector on an in-memory Convex that writes down each reply and, on `stored`, every document it holds. */
-function recorded(input: { readonly active: boolean }) {
-  const connector = defineConnector({ providers: [sampleHost], system: wireSystem, requireAccountActivation: () => input.active });
+function recorded(input: { readonly active: boolean; readonly setupSteps: typeof wireSystem.setupSteps }) {
+  const connector = defineConnector({
+    providers: [sampleHost],
+    system: { ...wireSystem, setupSteps: input.setupSteps },
+    requireAccountActivation: () => input.active,
+  });
   const modules = {
     connection: connector.connection,
     repositories: connector.resourceType("repository"),
@@ -120,7 +125,7 @@ const isExported = (value: unknown): value is { export(): string } => Predicate.
 
 /** The validators of each function, which decide what an app may send and what it gets, and the tables' own. */
 async function declarations(): Promise<ReadonlyArray<Entry>> {
-  const { modules } = recorded({ active: false });
+  const { modules } = recorded({ active: false, setupSteps: [] });
   const described = Object.entries(modules).flatMap(([module, functions]) =>
     Object.entries(functions).map(([name, registered]) => {
       if (!isRegistered(registered)) throw new Error(`${name} is no Convex function`);
@@ -133,7 +138,7 @@ async function declarations(): Promise<ReadonlyArray<Entry>> {
 }
 
 async function connections(): Promise<ReadonlyArray<Entry>> {
-  const { entries, action, mutation, query, stored, reached } = recorded({ active: false });
+  const { entries, action, mutation, query, stored, reached } = recorded({ active: false, setupSteps: [] });
   await query("connection:offers", {});
   await query("connection:types", {});
   await query("connection:schema", {});
@@ -209,7 +214,7 @@ async function connections(): Promise<ReadonlyArray<Entry>> {
 }
 
 async function resources(): Promise<ReadonlyArray<Entry>> {
-  const { entries, action, mutation, query, stored, reached } = recorded({ active: false });
+  const { entries, action, mutation, query, stored, reached } = recorded({ active: false, setupSteps: [] });
   const connection = connectionId(await action("connection:connect", connect("lasting", [REPOSITORIES, ISSUE_TRACKERS])));
   const grants = [
     ...["read", "provision", "administer"].map((permission) => repository("*", permission)),
@@ -270,7 +275,7 @@ async function resources(): Promise<ReadonlyArray<Entry>> {
 }
 
 async function shared(): Promise<ReadonlyArray<Entry>> {
-  const { entries, action, mutation, query, stored, reached } = recorded({ active: true });
+  const { entries, action, mutation, query, stored, reached } = recorded({ active: true, setupSteps: [] });
   const share = (code: string, uses: ReadonlyArray<unknown>) =>
     action("connection:connectShared", { owner: "owner", uses, blob: JSON.stringify({ code }), requested: [REPOSITORIES] });
   const both = [
@@ -299,9 +304,38 @@ async function shared(): Promise<ReadonlyArray<Entry>> {
   return entries;
 }
 
+/** What 0.14.0 added: an account's status, its setup steps and the organization's passkey signer. */
+async function statuses(): Promise<ReadonlyArray<Entry>> {
+  const { entries, action, mutation, query, stored } = recorded({ active: false, setupSteps: [samplePasskeyStep] });
+  const connection = connectionId(await action("connection:connect", connect("lasting")));
+  const listed = () => query("connection:forOrganization", { organization: "org" });
+  await listed();
+  await query("connection:passkeySignerOf", { organization: "org" });
+  await mutation("connection:configurePasskeySigner", { organization: "org", signer: "function://sign", key: "first" });
+  await mutation("connection:configurePasskeySigner", { organization: "org", signer: "function://sign", key: "second" });
+  await query("connection:passkeySignerOf", { organization: "org" });
+  await action("connection:completeSetupStep", { connection, organization: "org", step: "other" });
+  await action("connection:completeSetupStep", { connection, organization: "other-org", step: "passkey" });
+  await action("connection:completeSetupStep", { connection, organization: "org", step: "passkey" });
+  behaviour.prove = () => Effect.void;
+  await action("connection:completeSetupStep", { connection, organization: "org", step: "passkey" });
+  await mutation("connection:recordSetupStep", { connection, organization: "org", step: "passkey" });
+  await listed();
+  const exported = importable(await query("connection:exportSealed", { connection, organization: "org" }));
+  await mutation("connection:expireSignIn", { connection, was: "another" });
+  await mutation("connection:expireSignIn", { connection, was: exported["sealed"] });
+  await listed();
+  await stored("after a step is done and the sign-in expired");
+  await action("connection:connect", connect("lasting"));
+  await stored("after an expired account is signed in again");
+  await action("connection:disconnect", { connection, organization: "org" });
+  await stored("after its account is disconnected");
+  return entries;
+}
+
 /** Documents as versions before 0.12.0 stored them: a connection with no resources, and device sign-ins with fields missing. */
 async function older(): Promise<ReadonlyArray<Entry>> {
-  const { entries, backend, action, mutation, query, stored } = recorded({ active: false });
+  const { entries, backend, action, mutation, query, stored } = recorded({ active: false, setupSteps: [] });
   const made = connectionId(await action("connection:connect", connect("lasting")));
   await backend.run(async ({ db }) => {
     for (const row of await db.query("connections").collect()) {
@@ -344,7 +378,7 @@ async function older(): Promise<ReadonlyArray<Entry>> {
 }
 
 async function devices(): Promise<ReadonlyArray<Entry>> {
-  const { entries, action, mutation, query, stored } = recorded({ active: false });
+  const { entries, action, mutation, query, stored } = recorded({ active: false, setupSteps: [] });
   const requested = [REPOSITORIES];
   const uses = [{ organization: "org", reach: ["*"] }];
   const requestIdOf = (reply: unknown): string => (Predicate.hasProperty(reply, "requestId") ? String(reply.requestId) : "no-request");
@@ -415,7 +449,7 @@ async function devices(): Promise<ReadonlyArray<Entry>> {
 
 test("documents, requests and replies are what version 0.12.0 stored, took and gave", async () => {
   const transcript: Record<string, ReadonlyArray<Entry>> = {};
-  for (const [name, run] of Object.entries({ declarations, connections, resources, shared, older, devices })) transcript[name] = await run();
+  for (const [name, run] of Object.entries({ declarations, connections, resources, shared, older, devices, statuses })) transcript[name] = await run();
   const text = `${Formatter.formatJson(transcript, { space: 1 })}\n`;
   if (Option.contains(Option.fromUndefinedOr(process.env["WRITE_TRANSCRIPT"]), "true")) await Bun.write(TRANSCRIPT, text);
   expect(text).toBe(await Bun.file(TRANSCRIPT).text());
