@@ -111,7 +111,7 @@ that an organization which imports it bundles none of Effect.
 
 ### Dynamic schema discovery (`connection.schema`)
 
-`connection.schema` is a read-only query taking `{}` that returns `Array<{ provider: string; resourceTypes: Array<SerializedResourceType> }>`, serialized with `jive-abstract-resource-provider`'s `serializeValidator`, `serializePropertyValidators`, and `readSegmentedIdMetadata`. Organization servers, the Jive CLI, and apps can query `connection.schema` on any installed connector to discover its providers, resource types, standard CRUD permissions, custom operations, `idParts`, and canonical Convex `ValidatorJSON` schemas without statically importing provider packages. `ConnectorConnectionApi` extends `ConnectionApi` with the typed `schema` function reference.
+`connection.schema` is a read-only query taking `{}` that returns `Array<{ provider: string; resourceTypes: Array<SerializedResourceType> }>`, serialized with `jive-abstract-resource-provider`'s `serializeValidator`, `serializePropertyValidators`, and `getSegmentedIdMetadata`. Organization servers, the Jive CLI, and apps can query `connection.schema` on any installed connector to discover its providers, resource types, standard CRUD permissions, custom operations, `idParts`, and canonical Convex `ValidatorJSON` schemas without statically importing provider packages. `ConnectorConnectionApi` extends `ConnectionApi` with the typed `schema` function reference.
 
 ### Device sign-in (`defineDeviceSignIn`)
 
