@@ -3,6 +3,7 @@ import { Effect, Option, Record, Schema, Struct, flow, pipe } from "effect";
 import {
   defineProvider,
   defineResourceType,
+  organizationPasskeyStep,
   segmentedId,
   type ConnectorSystem,
   type ResourceTypeDefinition,
@@ -240,16 +241,13 @@ export function resetSample(): void {
 export const SAMPLE_SITE = "www.sample.test";
 
 /** A setup step as a connector declares one, proven by what `behaviour.prove` answers. The sample itself declares none. */
-export const samplePasskeyStep: SetupStep<string> = {
-  _tag: "OrganizationPasskey",
+export const samplePasskeyStep: SetupStep<string> = organizationPasskeyStep({
   step: "passkey",
   rpId: SAMPLE_SITE,
-  guide: ({ organization, account }) => ({
-    instructions: `Add ${organization}'s key`,
-    maybeUrl: account.id === "account-of-pageless" ? Option.none() : Option.some(`https://${SAMPLE_SITE}/keys`),
-  }),
+  instructions: ({ organization }) => `Add ${organization}'s key`,
+  pagePathSegmentsOf: ({ account }) => (account.id === "account-of-pageless" ? Option.none() : Option.some(["keys"])),
   prove: ({ token }) => Effect.suspend(() => behaviour.prove({ token })),
-};
+});
 
 export const sampleSystem: ConnectorSystem<readonly [typeof sampleHost], string> = {
   system: "sample",

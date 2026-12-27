@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { actionGeneric, createFunctionHandle } from "convex/server";
 import { v } from "convex/values";
 import { Array as Arr, Effect, Option, Schema, pipe } from "effect";
+import { Base64Url } from "effect/encoding";
 import { JOB, READER, action, callsOn, connectedIn, may, mutation, query, startBackend, withSampleSystem, type Backend } from "../../testing/backend";
 import {
   REPOSITORIES,
@@ -18,7 +20,7 @@ import {
   usual,
 } from "../../testing/sample/system";
 import { defineConnector } from "./connector";
-import { recordSetupStep, signWithOrganizationPasskey } from "./passkeys";
+import { buildOrganizationPasskeyAssertion, recordSetupStep, signWithOrganizationPasskey } from "./passkeys";
 import { signInExpired } from "./system";
 
 /** What an organization is told about each account: its status, what changes it, and how a setup step is completed. */
@@ -29,16 +31,25 @@ const connector = connectorWith([samplePasskeyStep]);
 
 const SIGNER_KEY = "the-connector's-own-key";
 
-/** What the organization's server was asked to sign. */
+/** What the organization's server was asked to sign, and the bytes of each. */
 const signed: Array<unknown> = [];
+const signedBytesSeen: Array<Uint8Array> = [];
+
+/** The organization's passkey in these tests: a P-256 key the server signs with as WebCrypto does, `r || s`. */
+const passkey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+const passkeyPublicKey = createPublicKey({ key: await crypto.subtle.exportKey("jwk", passkey.publicKey), format: "jwk" });
+const signedByPasskey = (bytes: ArrayBuffer): Promise<ArrayBuffer> => crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, passkey.privateKey, bytes);
+/** What the server answers with; a test may make it answer what no passkey gives. */
+const server = { signature: signedByPasskey };
 
 const serverModule = {
   sign: actionGeneric({
     args: { key: v.string(), rpId: v.string(), credentialId: v.optional(v.string()), signedBytes: v.bytes() },
-    handler: async (_ctx, { signedBytes: _signedBytes, ...asked }) => {
+    handler: async (_ctx, { signedBytes, ...asked }) => {
       signed.push(asked);
+      signedBytesSeen.push(new Uint8Array(signedBytes));
       if (asked.rpId !== SAMPLE_SITE) throw new Error(`refused ${asked.key}`);
-      return { credentialId: "credential", signature: new Uint8Array(64).buffer };
+      return { credentialId: "credential", signature: await server.signature(signedBytes) };
     },
   }),
   handle: actionGeneric({ args: {}, handler: async () => await createFunctionHandle(action("server:sign")) }),
@@ -53,6 +64,8 @@ const use = (backend: Backend) => {
 };
 beforeEach(() => {
   signed.length = 0;
+  signedBytesSeen.length = 0;
+  server.signature = signedByPasskey;
   use(startBackend({}));
 });
 
@@ -331,5 +344,100 @@ describe("the organization's passkey", () => {
   test("refusal by the server never repeats what the server threw", async () => {
     await configure(await handle(), SIGNER_KEY);
     expect(await sign("other.test")).toEqual({ refused: "the organization's passkey for other.test couldn't sign" });
+  });
+});
+
+describe("an assertion of the organization's passkey", () => {
+  beforeEach(useSetupStep);
+  const ORIGIN = `https://${SAMPLE_SITE}`;
+  const CHALLENGE = Uint8Array.from({ length: 32 }, (_, index) => (index * 37) % 256);
+  const configure = async () =>
+    t.mutation(mutation("connection:configurePasskeySigner"), { organization: "org", signer: await t.action(action("server:handle"), {}), key: SIGNER_KEY });
+  /** The assertion, each part as plain bytes, or the refusal's words. */
+  const assertion = (
+    asked: { readonly rpId: string; readonly origin: string; readonly maybeCredentialId: Option.Option<string> } = {
+      rpId: SAMPLE_SITE,
+      origin: ORIGIN,
+      maybeCredentialId: Option.none(),
+    },
+  ) =>
+    t.action((ctx) =>
+      Effect.runPromise(
+        pipe(
+          buildOrganizationPasskeyAssertion(ctx, { organization: "org", challenge: CHALLENGE, ...asked }),
+          Effect.match({
+            onFailure: ({ message }) => ({ refused: message }),
+            onSuccess: ({ credentialId, clientDataJSON, authenticatorData, signature }) => ({
+              credentialId,
+              clientDataJSON: new TextDecoder().decode(clientDataJSON),
+              authenticatorData: [...authenticatorData],
+              signature: [...signature],
+            }),
+          }),
+        ),
+      ),
+    );
+  const Built = Schema.decodeUnknownSync(
+    Schema.Struct({
+      credentialId: Schema.String,
+      clientDataJSON: Schema.String,
+      authenticatorData: Schema.Array(Schema.Number),
+      signature: Schema.Array(Schema.Number),
+    }),
+  );
+  const sha256 = (bytes: Uint8Array | string): Array<number> => [...createHash("sha256").update(bytes).digest()];
+  const clientDataOf = (origin: string) => `{"type":"webauthn.get","challenge":"${Base64Url.encode(CHALLENGE)}","origin":"${origin}","crossOrigin":false}`;
+
+  test("answers the site as a browser at its origin would, signed by the passkey through the server's own function", async () => {
+    await configure();
+    const built = Built(await assertion());
+    expect(built.credentialId).toBe("credential");
+    expect(built.clientDataJSON).toBe(clientDataOf(ORIGIN));
+    expect(built.authenticatorData).toEqual([...sha256(SAMPLE_SITE), 0x05, 0, 0, 0, 0]);
+    const signedBytes = Uint8Array.from([...built.authenticatorData, ...sha256(built.clientDataJSON)]);
+    expect(signedBytesSeen).toEqual([signedBytes]);
+    expect(signed).toEqual([{ key: SIGNER_KEY, rpId: SAMPLE_SITE }]);
+    expect(verify("sha256", signedBytes, { key: passkeyPublicKey, dsaEncoding: "der" }, Uint8Array.from(built.signature))).toBe(true);
+  });
+
+  test("is signed by the credential the connector names, for an origin on a subdomain of the site", async () => {
+    await configure();
+    const origin = `https://login.${SAMPLE_SITE}`;
+    const built = Built(await assertion({ rpId: SAMPLE_SITE, origin, maybeCredentialId: Option.some("credential") }));
+    expect(built.clientDataJSON).toBe(clientDataOf(origin));
+    expect(built.authenticatorData.slice(0, 32)).toEqual(sha256(SAMPLE_SITE));
+    expect(signed).toEqual([{ key: SIGNER_KEY, rpId: SAMPLE_SITE, credentialId: "credential" }]);
+  });
+
+  test.each([
+    { name: "plain http", origin: `http://${SAMPLE_SITE}` },
+    { name: "another host", origin: "https://evil.test" },
+    { name: "a host that only starts with the site's name", origin: `https://${SAMPLE_SITE}.evil.test` },
+    { name: "a page rather than an origin", origin: `${ORIGIN}/keys` },
+    { name: "a user part hiding another host", origin: `https://${SAMPLE_SITE}@evil.test` },
+  ])("is refused before the server is asked, for $name", async ({ origin }) => {
+    await configure();
+    expect(await assertion({ rpId: SAMPLE_SITE, origin, maybeCredentialId: Option.none() })).toEqual({
+      refused: `${origin} is no https origin of ${SAMPLE_SITE}`,
+    });
+    expect(signed).toEqual([]);
+  });
+
+  test("is refused by the server for a site the connector doesn't declare, in words of its own", async () => {
+    await configure();
+    expect(await assertion({ rpId: "other.test", origin: "https://other.test", maybeCredentialId: Option.none() })).toEqual({
+      refused: "the organization's passkey for other.test couldn't sign",
+    });
+    expect(signed).toEqual([{ key: SIGNER_KEY, rpId: "other.test" }]);
+  });
+
+  test("is refused while the server gave no signer", async () => {
+    expect(await assertion()).toEqual({ refused: "the organization's server gave this connector no passkey signer" });
+  });
+
+  test("is refused when the server's answer is no P-256 signature", async () => {
+    await configure();
+    server.signature = async () => new Uint8Array(63).buffer;
+    expect(await assertion()).toEqual({ refused: `the organization's passkey for ${SAMPLE_SITE} gave no P-256 signature` });
   });
 });

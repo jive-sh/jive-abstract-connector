@@ -118,7 +118,16 @@ export {
 } from "./internal/public/provider-schema";
 export { accountStatus, setupStepAnswer, setupStepState, type AccountStatus, type SetupStepState } from "./internal/public/account";
 export { defineConnector } from "./internal/public/connector";
-export { recordSetupStep, signWithOrganizationPasskey, type PasskeySignature } from "./internal/public/passkeys";
+export {
+  buildOrganizationPasskeyAssertion,
+  organizationPasskeyStep,
+  recordSetupStep,
+  signWithOrganizationPasskey,
+  type OrganizationPasskeyAssertion,
+  type PasskeySignature,
+} from "./internal/public/passkeys";
+export { passkeySiteUrl } from "./internal/public/passkey-site";
+export { rawEcdsaToDer } from "./internal/public/webauthn";
 export { connectionTables } from "./internal/public/tables";
 export {
   signInExpired,

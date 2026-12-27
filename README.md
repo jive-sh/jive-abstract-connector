@@ -136,6 +136,29 @@ setupSteps: [{
 }]
 ```
 
+`organizationPasskeyStep` builds that step, so its link can only be a page at the passkey's own site,
+`https://<rpId>/...`:
+
+```ts
+setupSteps: [organizationPasskeyStep({
+  step: "passkey",
+  rpId: "www.npmjs.com",
+  instructions: ({ organization }) => `Click Add Security Key and choose Jive (${organization})`,
+  // https://www.npmjs.com/settings/<account>/tfa, with the account's name encoded as one segment
+  pagePathSegmentsOf: ({ account }) => Option.some(["settings", account.name, "tfa"]),
+  prove: ({ token, ctx, connection, organization, account }) => /* as above */,
+})]
+```
+
+The step has no link where `pagePathSegmentsOf` answers none, or where `passkeySiteUrl` refuses the path. A connector
+declared with an `rpId` that isn't a host name, such as `"https://www.npmjs.com"`, throws when it loads.
+
+`passkeySiteUrl({ rpId, pathSegments })` gives `https://<rpId>/<segments>` with each segment written as
+`encodeURIComponent` writes it, so a `/`, `?`, `#` or `@` in an account's name stays inside its segment. It answers
+none when `rpId` isn't a lowercase host name with no scheme, port, path or user, or when a segment is empty, `.` or
+`..`, or holds a control character. So the link can't lead to another host (`//evil.com`, `@evil.com`) or step out of
+the account's page.
+
 `connection.forOrganization` answers each step in `setup`: its instructions, its link, whether the server gave the
 connector a passkey signer, and when it was completed. `connection.completeSetupStep({ connection, organization, step })`
 runs `prove` and records the step only if it succeeds. The installing server calls it for an owner of the organization.
@@ -147,6 +170,24 @@ The organization's server holds the passkey's private key. It gives each connect
 signing function and a random key of that connector's own, through `connection.configurePasskeySigner`. Connector code
 calls `signWithOrganizationPasskey(ctx, { organization, rpId, maybeCredentialId, signedBytes })`. The server finds the
 connector by its key and signs only for a site that connector declares, whatever the connector asks.
+
+A site that asks for a security key with `navigator.credentials.get` is answered with
+`buildOrganizationPasskeyAssertion(ctx, { organization, rpId, origin, challenge, maybeCredentialId })`. It builds the
+[WebAuthn assertion](https://www.w3.org/TR/webauthn-3/#sctn-op-get-assertion) a browser at `origin` would send, and has
+it signed through `signWithOrganizationPasskey`, so the same site check applies:
+
+| Part of the answer | Holds |
+| --- | --- |
+| `credentialId` | the id of the passkey that signed |
+| `clientDataJSON` | `{"type":"webauthn.get","challenge":"<challenge, base64url>","origin":"<origin>","crossOrigin":false}`, in UTF-8 |
+| `authenticatorData` | the SHA-256 of `rpId`, the user-present and user-verified flags (`0x05`) and a zero signature counter: 37 bytes |
+| `signature` | ES256 over `authenticatorData` and the SHA-256 of `clientDataJSON`, in ASN.1 DER |
+
+`origin` must be an https origin, written as a URL serializes it, of `rpId`'s site or a subdomain of it, as WebAuthn
+allows. Any other origin is refused before the server is asked. The connector posts each part in the form the site's own
+page posts, base64url-encoded with `Base64Url.encode` from `effect/encoding`, and decodes the site's challenge with
+`Base64Url.decode`. `rawEcdsaToDer` turns a raw 64-byte P-256 signature (`r || s`, as WebCrypto and the server sign) into
+that DER, or answers none for any other length.
 
 ### What may be absent
 
@@ -162,7 +203,9 @@ each into the `null` or the left-out field that its Convex functions store and a
 | `SystemPasskeyApproval`, which `create` and `update` may answer | `maybePasskeyId` | the organization still has to register a passkey |
 | `SystemFailure` | `maybeCode` | none of the system's declared `refusals` says why |
 | `SetupStep`, in what `guide` answers | `maybeUrl` | the outside system has no page for the step on this account |
-| `signWithOrganizationPasskey` | `maybeCredentialId` | the organization's passkey for the site signs, whatever its id |
+| `signWithOrganizationPasskey`, `buildOrganizationPasskeyAssertion` | `maybeCredentialId` | the organization's passkey for the site signs, whatever its id |
+| `organizationPasskeyStep` | what `pagePathSegmentsOf` answers | the outside system has no page for the step on this account |
+| `passkeySiteUrl`, `rawEcdsaToDer` | what they answer | the input is no page of the site, or no 64-byte signature |
 | `sealCredential`, `openCredential` | the first argument, `maybeConnectionKey` | `CONNECTION_KEY` isn't set, which is a refusal |
 
 An operation whose definition returns `v.null()` answers nothing (`Effect.void`). What a provider's own validators
