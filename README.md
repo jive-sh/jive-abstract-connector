@@ -296,7 +296,8 @@ as "connection.schema does not have the contract's kind, arguments or return typ
    connector by its package name.
 
 For 0.16.0, step 2 adds twelve lines to `component.ts` in a connector on 0.14.0, one line in one on 0.15.0, and nothing in one
-on 0.15.1. None of Jive's own connectors had to change any other code for it.
+on 0.15.1. None of Jive's own connectors had to change any other code for it. 0.17.0 changes no generated code, so a connector on
+0.16.0 only raises its pin.
 
 ## Developing
 
@@ -326,6 +327,9 @@ on 0.15.1. None of Jive's own connectors had to change any other code for it.
 - The build publishes every connector with `"sideEffects": false`, so an app that imports only a connector's identity
   from its main entry bundles that identity and none of the component code behind the entry's other exports. A
   connector's modules must have no import-time side effects: a module imported only for its side effects is dropped.
+- A connector with `"private": true` in its `package.json` is never published: the build writes the field into the published
+  manifest, `deploy-plan` plans no deploy and says why, and `deploy` refuses. It needs no `NPM_TOKEN` in
+  `jive.cicd.requiredSecrets`, which can be `[]`.
 - From 0.10.2 the build writes what an organization needs to install the connector into the published manifest, under
   `jive.connector`:
   - `identity`: the one export of the main entry, `src/client/index.ts`, that is a `ConnectorIdentity`, such as

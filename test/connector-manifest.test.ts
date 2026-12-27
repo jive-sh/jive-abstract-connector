@@ -182,6 +182,22 @@ describe("the published manifest", () => {
     expect(manifest["exports"]).toMatchObject({ ".": { default: "./dist/client/index.js" } });
   });
 
+  test.each([
+    { fields: { private: true }, says: { private: true } },
+    { fields: { private: false }, says: {} },
+    { fields: {}, says: {} },
+  ])("says $says of a connector whose package.json has $fields", ({ fields, says }) => {
+    const connector = { identity: "sampleIdentity", component: "sample", environment: [] };
+    const manifest = publishedManifestOf({
+      packageJson: Schema.decodeUnknownSync(PackageJsonSchema)({ ...source, ...fields }),
+      version: "0.1.0-local",
+      rootFiles: [],
+      hasConnect: false,
+      connector,
+    });
+    expect(Record.filter(manifest, (_, field) => field === "private")).toEqual(says);
+  });
+
   test("a source package.json may not set jive.connector, which the build writes", () => {
     expect(() =>
       Schema.decodeUnknownSync(PackageJsonSchema)({ ...source, jive: { ...source.jive, connector: { identity: "x", component: "x", environment: [] } } }),

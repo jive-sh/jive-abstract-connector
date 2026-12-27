@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Record } from "effect";
 import { currentEnvironment } from "jive-abstract-library";
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -109,6 +109,12 @@ async function audit(connector: string): Promise<{ readonly exitCode: number; re
   expect((await run(["git", "add", "--all"], connector)).exitCode).toBe(0);
   return await run([process.execPath, CLI, "cicd", "audit"], connector);
 }
+
+// An installed command that no install script set up replaces its own file the first time it runs. Another start of it at that
+// moment fails, and the audits below start it side by side.
+beforeAll(async () => {
+  expect((await run([join(checkout, "node_modules/jive-abstract-library/bin/jive-library"), "--version"], checkout)).exitCode).toBe(0);
+}, TIMEOUT_MS);
 
 describe("a new connector's audit", () => {
   test.concurrent.each([

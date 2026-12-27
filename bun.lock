@@ -7,7 +7,7 @@
       "dependencies": {
         "@effect/platform-bun": "^4.0.0",
         "effective-modules": "0.3.1-effect4",
-        "jive-abstract-library": "0.22.0",
+        "jive-abstract-library": "0.24.0",
         "jive-abstract-resource-provider": "0.5.0",
       },
       "devDependencies": {
@@ -158,17 +158,17 @@
 
     "jive-abstract-abstraction-windows-x64": ["jive-abstract-abstraction@0.7.0-latest-windows-x64", "", { "os": "win32", "cpu": "x64" }, "sha512-IsbSGFRwA+UIzKGkCJO2DFa5HPIrphANSJqQ2OsG5dNSJ6OI2Y+FFuMpXfAQ84M9ontpFbyGCzIvSEpq3QhgKQ=="],
 
-    "jive-abstract-library": ["jive-abstract-library@0.22.0", "", { "dependencies": { "@effect/platform-bun": "^4.0.0", "effective-modules": "0.3.1-effect4", "jsonc-parser": "^3.3.1", "typescript7": "npm:typescript@7.1.2" }, "optionalDependencies": { "jive-abstract-library-darwin-arm64": "npm:jive-abstract-library@0.22.0-latest-darwin-arm64", "jive-abstract-library-darwin-x64": "npm:jive-abstract-library@0.22.0-latest-darwin-x64", "jive-abstract-library-linux-arm64": "npm:jive-abstract-library@0.22.0-latest-linux-arm64", "jive-abstract-library-linux-x64": "npm:jive-abstract-library@0.22.0-latest-linux-x64", "jive-abstract-library-windows-x64": "npm:jive-abstract-library@0.22.0-latest-windows-x64" }, "peerDependencies": { "effect": "^4.0.0", "typescript": "^5.9.3" }, "hasInstallScript": true, "bin": { "jive-library": "bin/jive-library" } }, "sha512-QJsuvEb38phh5013J9MUjQ6BXwdYHurx1Bz0t9vRSEq63poprRYK+M6quF3+k1aIaWfqDj+abChPfFpHWARMjA=="],
+    "jive-abstract-library": ["jive-abstract-library@0.24.0", "", { "dependencies": { "@effect/platform-bun": "^4.0.0", "effective-modules": "0.3.1-effect4", "jsonc-parser": "^3.3.1", "typescript7": "npm:typescript@7.1.2" }, "optionalDependencies": { "jive-abstract-library-darwin-arm64": "npm:jive-abstract-library@0.24.0-latest-darwin-arm64", "jive-abstract-library-darwin-x64": "npm:jive-abstract-library@0.24.0-latest-darwin-x64", "jive-abstract-library-linux-arm64": "npm:jive-abstract-library@0.24.0-latest-linux-arm64", "jive-abstract-library-linux-x64": "npm:jive-abstract-library@0.24.0-latest-linux-x64", "jive-abstract-library-windows-x64": "npm:jive-abstract-library@0.24.0-latest-windows-x64" }, "peerDependencies": { "effect": "^4.0.0", "typescript": "^5.9.3" }, "hasInstallScript": true, "bin": { "jive-library": "bin/jive-library" } }, "sha512-1a4JE82j7ZVnfNIktY1VG4M7+sXbKGHVps23/TB0A7GzzGJca2fBvEdqi6Xfqhm9WlWaGSu5UdFRLkBghp/adg=="],
 
-    "jive-abstract-library-darwin-arm64": ["jive-abstract-library@0.22.0-latest-darwin-arm64", "", { "os": "darwin", "cpu": "arm64" }, "sha512-hfSVfTQ2M4x/Fr0DyFoXVlKGKNrJc8mfl0t20cUAAqQg9biyc96UbfRbkDMSnTEuA2P8iUuzRrZcuTwFd4a3sQ=="],
+    "jive-abstract-library-darwin-arm64": ["jive-abstract-library@0.24.0-latest-darwin-arm64", "", { "os": "darwin", "cpu": "arm64" }, "sha512-7eAGKunsxQYCBaaIBFo3iZ3zzYZ4Tp/bTFkt2I5iH8qZLuJacQ4Tj1YzW2szYtRw7jwTjzk4frtI2GIU/sCzWQ=="],
 
-    "jive-abstract-library-darwin-x64": ["jive-abstract-library@0.22.0-latest-darwin-x64", "", { "os": "darwin", "cpu": "x64" }, "sha512-VvRUmkuk5/9EYSITmiDDAJQm1sQ5h2lB61PdrIhzAEMaa0/3QqlGT/zTZMycii9z0NfQOX+Zs0xeRlB3JQ5Fhw=="],
+    "jive-abstract-library-darwin-x64": ["jive-abstract-library@0.24.0-latest-darwin-x64", "", { "os": "darwin", "cpu": "x64" }, "sha512-R/QDCyYGi7enIl0Y5lGgQU6owHt0i5pFigwy9SA8Pevf727unlKnLbduqAPdC2D1Zg+FB5wz7yL8gN4gWuScDQ=="],
 
-    "jive-abstract-library-linux-arm64": ["jive-abstract-library@0.22.0-latest-linux-arm64", "", { "os": "linux", "cpu": "arm64" }, "sha512-+ommjurX5C6y/kXIPleOcgw3/xA6gN8S1vi7lGY8YZAqE2OjB0XPM9FGk6oDGnG96QEAYHMpFyUAWOsQVJrAXQ=="],
+    "jive-abstract-library-linux-arm64": ["jive-abstract-library@0.24.0-latest-linux-arm64", "", { "os": "linux", "cpu": "arm64" }, "sha512-nTrV2kfCOZx9XnJutA2xWKni0qmn7ednfUnj6XnOOH7qaEnTAF5C2zqHfSvBr6AORB09I8sLChGOVVPr+TkZAg=="],
 
-    "jive-abstract-library-linux-x64": ["jive-abstract-library@0.22.0-latest-linux-x64", "", { "os": "linux", "cpu": "x64" }, "sha512-oIdEdLR9F3r07avalWzHXSwupl2vvS0EbVSysQKi4zQga/YUF21Zj1WNu+aUIV2YENf6OcH46MVXa3NvYzE7Ww=="],
+    "jive-abstract-library-linux-x64": ["jive-abstract-library@0.24.0-latest-linux-x64", "", { "os": "linux", "cpu": "x64" }, "sha512-ppwTux3uvS2fx5/8Md73X/soFeC9e0fARuqvx5ScEi+vub8d2sdo25oHtpedswThChKcMnhBZvPLLrHvi2FEYw=="],
 
-    "jive-abstract-library-windows-x64": ["jive-abstract-library@0.22.0-latest-windows-x64", "", { "os": "win32", "cpu": "x64" }, "sha512-UFXm+jV0KRnZ5/sUeVjuMCQjDHcNNNWTn14fSmLr8DphAO7b6fQTEFmoXf7zj+N1WOsh8+tF0lvLlYbBv1C4Mg=="],
+    "jive-abstract-library-windows-x64": ["jive-abstract-library@0.24.0-latest-windows-x64", "", { "os": "win32", "cpu": "x64" }, "sha512-FJx3lROB0olgwcwNdhvekqqNP146g8RmWOBbMICGRd2EcdRtvIv1EsrJL54O2JTZ5GHKGLztTVxU4rZXw3V09g=="],
 
     "jive-abstract-resource-provider": ["jive-abstract-resource-provider@0.5.0", "", { "dependencies": { "@effect/platform-bun": "^4.1.4", "jive-abstract-library": "0.22.0" }, "optionalDependencies": { "jive-abstract-resource-provider-darwin-arm64": "npm:jive-abstract-resource-provider@0.5.0-latest-darwin-arm64", "jive-abstract-resource-provider-darwin-x64": "npm:jive-abstract-resource-provider@0.5.0-latest-darwin-x64", "jive-abstract-resource-provider-linux-arm64": "npm:jive-abstract-resource-provider@0.5.0-latest-linux-arm64", "jive-abstract-resource-provider-linux-x64": "npm:jive-abstract-resource-provider@0.5.0-latest-linux-x64", "jive-abstract-resource-provider-windows-x64": "npm:jive-abstract-resource-provider@0.5.0-latest-windows-x64" }, "peerDependencies": { "convex": "^1.48.0", "effect": "^4.0.0", "typescript": "^5.9.3" }, "hasInstallScript": true, "bin": { "jive-resource-provider": "bin/jive-resource-provider" } }, "sha512-AhWZ0pz1zqkxZZhtqBGnB2+CyloP+GWzEvEfbMXSQ1tv3wmo5V3BGvRl2hre3AODeEKSQIWkUkFkIfN2l3rM/A=="],
 
@@ -195,5 +195,29 @@
     "ws": ["ws@8.21.0", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g=="],
 
     "@effect/platform-node-shared/ws": ["ws@8.23.1", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA=="],
+
+    "jive-abstract-abstraction/jive-abstract-library": ["jive-abstract-library@0.22.0", "", { "dependencies": { "@effect/platform-bun": "^4.0.0", "effective-modules": "0.3.1-effect4", "jsonc-parser": "^3.3.1", "typescript7": "npm:typescript@7.1.2" }, "optionalDependencies": { "jive-abstract-library-darwin-arm64": "npm:jive-abstract-library@0.22.0-latest-darwin-arm64", "jive-abstract-library-darwin-x64": "npm:jive-abstract-library@0.22.0-latest-darwin-x64", "jive-abstract-library-linux-arm64": "npm:jive-abstract-library@0.22.0-latest-linux-arm64", "jive-abstract-library-linux-x64": "npm:jive-abstract-library@0.22.0-latest-linux-x64", "jive-abstract-library-windows-x64": "npm:jive-abstract-library@0.22.0-latest-windows-x64" }, "peerDependencies": { "effect": "^4.0.0", "typescript": "^5.9.3" }, "hasInstallScript": true, "bin": { "jive-library": "bin/jive-library" } }, "sha512-QJsuvEb38phh5013J9MUjQ6BXwdYHurx1Bz0t9vRSEq63poprRYK+M6quF3+k1aIaWfqDj+abChPfFpHWARMjA=="],
+
+    "jive-abstract-resource-provider/jive-abstract-library": ["jive-abstract-library@0.22.0", "", { "dependencies": { "@effect/platform-bun": "^4.0.0", "effective-modules": "0.3.1-effect4", "jsonc-parser": "^3.3.1", "typescript7": "npm:typescript@7.1.2" }, "optionalDependencies": { "jive-abstract-library-darwin-arm64": "npm:jive-abstract-library@0.22.0-latest-darwin-arm64", "jive-abstract-library-darwin-x64": "npm:jive-abstract-library@0.22.0-latest-darwin-x64", "jive-abstract-library-linux-arm64": "npm:jive-abstract-library@0.22.0-latest-linux-arm64", "jive-abstract-library-linux-x64": "npm:jive-abstract-library@0.22.0-latest-linux-x64", "jive-abstract-library-windows-x64": "npm:jive-abstract-library@0.22.0-latest-windows-x64" }, "peerDependencies": { "effect": "^4.0.0", "typescript": "^5.9.3" }, "hasInstallScript": true, "bin": { "jive-library": "bin/jive-library" } }, "sha512-QJsuvEb38phh5013J9MUjQ6BXwdYHurx1Bz0t9vRSEq63poprRYK+M6quF3+k1aIaWfqDj+abChPfFpHWARMjA=="],
+
+    "jive-abstract-abstraction/jive-abstract-library/jive-abstract-library-darwin-arm64": ["jive-abstract-library@0.22.0-latest-darwin-arm64", "", { "os": "darwin", "cpu": "arm64" }, "sha512-hfSVfTQ2M4x/Fr0DyFoXVlKGKNrJc8mfl0t20cUAAqQg9biyc96UbfRbkDMSnTEuA2P8iUuzRrZcuTwFd4a3sQ=="],
+
+    "jive-abstract-abstraction/jive-abstract-library/jive-abstract-library-darwin-x64": ["jive-abstract-library@0.22.0-latest-darwin-x64", "", { "os": "darwin", "cpu": "x64" }, "sha512-VvRUmkuk5/9EYSITmiDDAJQm1sQ5h2lB61PdrIhzAEMaa0/3QqlGT/zTZMycii9z0NfQOX+Zs0xeRlB3JQ5Fhw=="],
+
+    "jive-abstract-abstraction/jive-abstract-library/jive-abstract-library-linux-arm64": ["jive-abstract-library@0.22.0-latest-linux-arm64", "", { "os": "linux", "cpu": "arm64" }, "sha512-+ommjurX5C6y/kXIPleOcgw3/xA6gN8S1vi7lGY8YZAqE2OjB0XPM9FGk6oDGnG96QEAYHMpFyUAWOsQVJrAXQ=="],
+
+    "jive-abstract-abstraction/jive-abstract-library/jive-abstract-library-linux-x64": ["jive-abstract-library@0.22.0-latest-linux-x64", "", { "os": "linux", "cpu": "x64" }, "sha512-oIdEdLR9F3r07avalWzHXSwupl2vvS0EbVSysQKi4zQga/YUF21Zj1WNu+aUIV2YENf6OcH46MVXa3NvYzE7Ww=="],
+
+    "jive-abstract-abstraction/jive-abstract-library/jive-abstract-library-windows-x64": ["jive-abstract-library@0.22.0-latest-windows-x64", "", { "os": "win32", "cpu": "x64" }, "sha512-UFXm+jV0KRnZ5/sUeVjuMCQjDHcNNNWTn14fSmLr8DphAO7b6fQTEFmoXf7zj+N1WOsh8+tF0lvLlYbBv1C4Mg=="],
+
+    "jive-abstract-resource-provider/jive-abstract-library/jive-abstract-library-darwin-arm64": ["jive-abstract-library@0.22.0-latest-darwin-arm64", "", { "os": "darwin", "cpu": "arm64" }, "sha512-hfSVfTQ2M4x/Fr0DyFoXVlKGKNrJc8mfl0t20cUAAqQg9biyc96UbfRbkDMSnTEuA2P8iUuzRrZcuTwFd4a3sQ=="],
+
+    "jive-abstract-resource-provider/jive-abstract-library/jive-abstract-library-darwin-x64": ["jive-abstract-library@0.22.0-latest-darwin-x64", "", { "os": "darwin", "cpu": "x64" }, "sha512-VvRUmkuk5/9EYSITmiDDAJQm1sQ5h2lB61PdrIhzAEMaa0/3QqlGT/zTZMycii9z0NfQOX+Zs0xeRlB3JQ5Fhw=="],
+
+    "jive-abstract-resource-provider/jive-abstract-library/jive-abstract-library-linux-arm64": ["jive-abstract-library@0.22.0-latest-linux-arm64", "", { "os": "linux", "cpu": "arm64" }, "sha512-+ommjurX5C6y/kXIPleOcgw3/xA6gN8S1vi7lGY8YZAqE2OjB0XPM9FGk6oDGnG96QEAYHMpFyUAWOsQVJrAXQ=="],
+
+    "jive-abstract-resource-provider/jive-abstract-library/jive-abstract-library-linux-x64": ["jive-abstract-library@0.22.0-latest-linux-x64", "", { "os": "linux", "cpu": "x64" }, "sha512-oIdEdLR9F3r07avalWzHXSwupl2vvS0EbVSysQKi4zQga/YUF21Zj1WNu+aUIV2YENf6OcH46MVXa3NvYzE7Ww=="],
+
+    "jive-abstract-resource-provider/jive-abstract-library/jive-abstract-library-windows-x64": ["jive-abstract-library@0.22.0-latest-windows-x64", "", { "os": "win32", "cpu": "x64" }, "sha512-UFXm+jV0KRnZ5/sUeVjuMCQjDHcNNNWTn14fSmLr8DphAO7b6fQTEFmoXf7zj+N1WOsh8+tF0lvLlYbBv1C4Mg=="],
   }
 }

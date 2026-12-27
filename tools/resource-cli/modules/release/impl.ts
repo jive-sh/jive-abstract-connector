@@ -17,6 +17,8 @@ function registryOf(packageJson: PackageJson): Option.Option<string> {
   );
 }
 
+const isPrivate = (packageJson: PackageJson): boolean => Option.contains(packageJson.private, true);
+
 /** The built manifest, with every field it has, in its order. */
 const decodeManifest = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)));
 
@@ -26,10 +28,12 @@ export class ReleaseImpl extends implementing(resourceModules.Release).uses(File
       name: packageJson.name,
       version: releaseVersion(packageJson.version, environment, context.sourceCommitSha),
       registry: registryOf(packageJson),
+      isPrivate: isPrivate(packageJson),
     });
   }
 
   *publish({ packageJson, environment, context }: ReleaseInput): EffectGen<void, string> {
+    if (isPrivate(packageJson)) return yield* Effect.fail(`${packageJson.name} is marked private in its package.json, so it is never published`);
     const fs = this.getDependency(FileSystem.FileSystem);
     const manifestPath = `${PACKAGE_OUTDIR}/package.json`;
     const version = releaseVersion(packageJson.version, environment, context.sourceCommitSha);

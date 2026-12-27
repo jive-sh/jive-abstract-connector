@@ -29,6 +29,10 @@ export function publishedManifestOf(input: {
     version: input.version,
     license: packageJson.license,
     ...optional("description", packageJson.description),
+    ...optional(
+      "private",
+      Option.filter(packageJson.private, (isPrivate) => isPrivate),
+    ),
     type: "module",
     // An organization's `installed.ts` imports only a connector's identity from its main entry, and its
     // `convex.config.ts` imports `installed.ts`; Convex evaluates that config within one second. Without this, a

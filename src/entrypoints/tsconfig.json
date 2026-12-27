@@ -1,2 +1,2 @@
-// The CLI's entrypoint imports tools, which is outside src: see the package's own tsconfig.json. The audit script runs this one too.
+// The CLI's entrypoint imports tools, which is outside src: see the package's own tsconfig.json. The audit checks the entrypoint with this one.
 { "extends": "../../tsconfig.json", "include": ["."], "exclude": [] }
