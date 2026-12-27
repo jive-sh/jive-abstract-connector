@@ -3,7 +3,7 @@
   "license": "MIT",
   "name": "jive-abstract-connector",
   "description": "The Jive abstract every connector extends: what a connection is (connect code, credential, refresh, issuing a job's credential), how a provider declares its resource types and their CRUD interfaces, and the Convex component shape a connector implements.",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "type": "module",
   "peerDependencies": {
     "convex": "^1.48.0",
@@ -15,7 +15,7 @@
     "convex": "^1.48.0",
     "convex-test": "0.0.75",
     "effect": "^4.0.0",
-    "jive-abstract-abstraction": "0.7.0",
+    "jive-abstract-abstraction": "0.8.0",
     "typescript": "^5.9.3"
   },
   "scripts": {
@@ -63,7 +63,7 @@
   "dependencies": {
     "@effect/platform-bun": "^4.0.0",
     "effective-modules": "0.3.1-effect4",
-    "jive-abstract-library": "0.24.0",
-    "jive-abstract-resource-provider": "0.5.0"
+    "jive-abstract-library": "0.25.0",
+    "jive-abstract-resource-provider": "0.6.0"
   }
 }
