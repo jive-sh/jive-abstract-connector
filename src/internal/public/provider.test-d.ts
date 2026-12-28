@@ -1,4 +1,4 @@
-import type { FunctionReference } from "convex/server";
+import type { DataModelFromSchemaDefinition, FunctionReference, RegisteredAction, RegisteredMutation, RegisteredQuery, SchemaDefinition } from "convex/server";
 import type { Infer, ObjectType, VLiteral, VNull, VObject, VRecord, VString, v } from "convex/values";
 import type { Effect } from "effect";
 import type { ComponentApi as TemplateComponentApi } from "../../template/src/component/_generated/component";
@@ -6,12 +6,20 @@ import type { sampleHost } from "../../testing/sample/system";
 import type {
   ConnectorComponentApi,
   ConnectorConnectionApi,
+  LocalConnectorSystem,
+  LocalSystemResource,
+  OPERATION_DEFAULTS,
   ResourceTypeApi,
   SETUP_DEFAULTS,
   SystemCall,
   SystemError,
+  SystemLocalCall,
+  SystemMutationCall,
   SystemPasskeyApproval,
+  SystemQueryCall,
   SystemResource,
+  connectionTables,
+  defineConnector,
   defineResourceType,
   ensuredOf,
   passkeyApproval,
@@ -190,3 +198,116 @@ export type SetupComponentActionRejectsNonStringImmutableId = Check<
 >;
 export type SetupSystemHandlerAcceptsImmutableId = Check<LinkedRepoWithImmutableId extends PackageSetupHandlerInput["repository"] ? true : false>;
 export type SetupSystemHandlerAllowsOmittingImmutableId = Check<LinkedRepoWithoutImmutableId extends PackageSetupHandlerInput["repository"] ? true : false>;
+
+/** Operation execution kinds (`action`, `mutation`, `query` + `watchable`) and org-local (`auth: "none"`) connector types. */
+type TaskResource = VObject<{ id: string }, { id: VString }>;
+type TaskType = ReturnType<
+  typeof defineResourceType<
+    VObject<{ id: string }, { id: VString }>,
+    TaskResource,
+    VObject<Record<string, never>, Record<string, never>>,
+    VObject<Record<string, never>, Record<string, never>>,
+    "read" | "execute",
+    {
+      readonly claim: typeof OPERATION_DEFAULTS & {
+        readonly execution: "mutation";
+        readonly args: { readonly worker: VString };
+        readonly returns: VString;
+        readonly requires: "execute";
+      };
+      readonly watch: typeof OPERATION_DEFAULTS & {
+        readonly execution: "query";
+        readonly watchable: true;
+        readonly args: { readonly limit: VString };
+        readonly returns: VString;
+        readonly requires: "read";
+      };
+      readonly ping: typeof OPERATION_DEFAULTS & {
+        readonly args: { readonly note: VString };
+        readonly returns: VString;
+        readonly requires: "read";
+      };
+    },
+    "id",
+    "id",
+    "id",
+    "tasks"
+  >
+>;
+type WorkpoolProvider = { readonly kind: "workpool"; readonly resourceTypes: { readonly task: TaskType } };
+type WorkpoolComponent = ConnectorComponentApi<readonly [WorkpoolProvider], "resource">;
+type RefusedResult = { status: "refused"; reason: string };
+
+export type MutationOpMapsToMutationFunctionReference = Check<
+  Equal<
+    WorkpoolComponent["tasks"]["claim"],
+    FunctionReference<
+      "mutation",
+      "internal",
+      { caller: { holder: string; organization: string }; connection: string; id: string; worker: string },
+      string | RefusedResult,
+      "resource"
+    >
+  >
+>;
+export type WatchableQueryOpMapsToQueryFunctionReference = Check<
+  Equal<
+    WorkpoolComponent["tasks"]["watch"],
+    FunctionReference<
+      "query",
+      "internal",
+      { caller: { holder: string; organization: string }; connection: string; id: string; limit: string },
+      string | RefusedResult,
+      "resource"
+    >
+  >
+>;
+export type OmittedExecutionOpMapsToActionFunctionReference = Check<
+  Equal<
+    WorkpoolComponent["tasks"]["ping"],
+    FunctionReference<
+      "action",
+      "internal",
+      { caller: { holder: string; organization: string }; connection: string; id: string; note: string },
+      string | RefusedResult,
+      "resource"
+    >
+  >
+>;
+
+type CustomDataModel = DataModelFromSchemaDefinition<SchemaDefinition<typeof connectionTables, true>>;
+type LocalTaskHandlers = LocalSystemResource<TaskType, CustomDataModel>;
+export type LocalMutationHandlerGetsMutationCall = Check<
+  Equal<
+    Parameters<LocalTaskHandlers["claim"]>[0],
+    SystemMutationCall<CustomDataModel> & { readonly id: string; readonly parts: Readonly<Record<string, string>> } & { worker: string }
+  >
+>;
+export type LocalQueryHandlerGetsQueryCall = Check<
+  Equal<
+    Parameters<LocalTaskHandlers["watch"]>[0],
+    SystemQueryCall<CustomDataModel> & { readonly id: string; readonly parts: Readonly<Record<string, string>> } & { limit: string }
+  >
+>;
+export type LocalActionHandlerGetsLocalCallWithoutToken = Check<
+  Equal<
+    Parameters<LocalTaskHandlers["ping"]>[0],
+    SystemLocalCall & { readonly id: string; readonly parts: Readonly<Record<string, string>> } & { note: string }
+  >
+>;
+export type LocalConnectorSystemAcceptsWorkpool = Check<
+  LocalConnectorSystem<readonly [WorkpoolProvider], CustomDataModel> extends { readonly auth: "none"; readonly system: string } ? true : false
+>;
+
+type WorkpoolConnector = ReturnType<typeof defineConnector<readonly [WorkpoolProvider], never, CustomDataModel>>;
+export const tasksModuleOf = (connector: WorkpoolConnector) => connector.resourceType("task");
+type TaskOps = ReturnType<typeof tasksModuleOf>;
+export type ResourceTypeCompilesMutationOpAsRegisteredMutation = Check<
+  TaskOps["claim"] extends RegisteredMutation<"public", infer _Args, infer _Returns> ? true : false
+>;
+export type ResourceTypeCompilesQueryOpAsRegisteredQuery = Check<
+  TaskOps["watch"] extends RegisteredQuery<"public", infer _Args, infer _Returns> ? true : false
+>;
+export type ResourceTypeCompilesActionOpAsRegisteredAction = Check<
+  TaskOps["ping"] extends RegisteredAction<"public", infer _Args, infer _Returns> ? true : false
+>;

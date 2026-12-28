@@ -17,10 +17,12 @@ export interface ConnectorConnectDeclaration {
 }
 
 /**
- * Whether a person can sign in to the system from Jive, and how. Plain data rather than an `Option`: an organization's
- * convex.config.ts bundles a connector's identity, and an `Option` would bring Effect with it.
+ * Whether a person can sign in to the system from Jive, and how. `None` marks an org-local connector that stores all
+ * state in its own Convex component tables and requires no external account or credential. Plain data rather than an
+ * `Option`: an organization's convex.config.ts bundles a connector's identity, and an `Option` would bring Effect with it.
  */
-export type ConnectorSignIn = { readonly _tag: "NotOffered" } | { readonly _tag: "Offered"; readonly declaration: ConnectorConnectDeclaration };
+export type ConnectorSignIn =
+  { readonly _tag: "NotOffered" } | { readonly _tag: "None" } | { readonly _tag: "Offered"; readonly declaration: ConnectorConnectDeclaration };
 
 /**
  * What a sign-in may act on. `account`: everything the account holds. `repositoryOwner`: only what belongs to the git

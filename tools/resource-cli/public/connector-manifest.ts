@@ -48,6 +48,7 @@ export const ConnectorIdentitySchema = Schema.Struct({
   name: Schema.String,
   signIn: Schema.Union([
     Schema.Struct({ _tag: Schema.Literal("NotOffered") }),
+    Schema.Struct({ _tag: Schema.Literal("None") }),
     Schema.Struct({
       _tag: Schema.Literal("Offered"),
       declaration: Schema.Struct({ inputs: Schema.Array(ConnectorInputSchema), steps: ConnectorSignInStepsSchema }),

@@ -122,6 +122,29 @@ export async function runSystem<A>(doing: string, explain: (failure: SystemFailu
   }
 }
 
+/**
+ * Runs a Convex-native `mutation` or `query` operation's code without timers (`setTimeout` is forbidden inside Convex
+ * mutations and queries). Failures and thrown exceptions are sanitized into refusals just like {@link runSystem}.
+ */
+export async function runLocalSystem<A>(
+  doing: string,
+  explain: (failure: SystemFailure) => string,
+  build: () => Effect.Effect<A, SystemError>,
+): Promise<Ran<A>> {
+  try {
+    const result = await Effect.runPromise(Effect.result(Effect.suspend(build)));
+    if (Result.isFailure(result)) {
+      const { failure } = result;
+      return failure._tag === "SignInExpired"
+        ? { ok: false, refusal: refusedBecause(`${doing} failed: the account's sign-in is no longer accepted; sign in again`), signInExpired: true }
+        : notRan(explain(failure));
+    }
+    return { ok: true, value: result.success };
+  } catch {
+    return notRan(`${doing} failed`);
+  }
+}
+
 /** The system's own words, unless they hold one of the secrets of the credential the call was made with. */
 export const inItsWords =
   (doing: string, secrets: ReadonlyArray<string>) =>

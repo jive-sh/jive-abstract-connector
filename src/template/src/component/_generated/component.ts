@@ -239,6 +239,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             operations: Array<{
               args: Record<string, { fieldType: any; optional: boolean }>;
               authorizeAt?: "createdIn";
+              execution?: "action" | "mutation" | "query";
               idArguments: Array<{
                 argument: string;
                 permission: string;
@@ -247,6 +248,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               name: string;
               requires: string;
               returns: any;
+              watchable?: boolean;
             }>;
             parent: any;
             permissions: Array<string>;

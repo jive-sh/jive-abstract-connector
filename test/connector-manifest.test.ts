@@ -61,6 +61,19 @@ describe("the jive.connector block, from a built connector's modules", () => {
     );
   });
 
+  test("takes an org-local identity with signIn None and no environment variables", () => {
+    const workpoolConvexIdentity = {
+      system: "workpool-convex",
+      name: "Workpool (Convex)",
+      signIn: { _tag: "None" as const },
+      reach: "account" as const,
+      passkeySites: [],
+    };
+    expect(connectorManifestOf({ entry: { workpoolConvexIdentity }, component: defineComponent("workpoolConvex") })).toEqual(
+      Result.succeed({ identity: "workpoolConvexIdentity", component: "workpoolConvex", environment: [] }),
+    );
+  });
+
   test.each([
     { name: "no export", entry: {}, reason: NO_IDENTITY },
     { name: "a value with no signIn", entry: { almostIdentity: { system: "github", name: "GitHub" } }, reason: NO_IDENTITY },

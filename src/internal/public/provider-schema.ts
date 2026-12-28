@@ -1,8 +1,10 @@
 import type { FunctionReference } from "convex/server";
 import { v, type Infer } from "convex/values";
-import { Option, Result } from "effect";
+import { Option, Predicate, Result } from "effect";
 import {
   getSegmentedIdMetadata,
+  isWatchableOperation,
+  operationExecutionOf,
   serializePropertyValidators,
   serializeSetup,
   serializeValidator,
@@ -31,6 +33,8 @@ const serializedOperation = v.object({
   name: v.string(),
   requires: v.string(),
   authorizeAt: v.optional(v.literal("createdIn")),
+  execution: v.optional(v.union(v.literal("action"), v.literal("mutation"), v.literal("query"))),
+  watchable: v.optional(v.boolean()),
   idArguments: v.array(serializedIdArgument),
   args: v.record(v.string(), serializedObjectField),
   returns: v.any(),
@@ -157,10 +161,29 @@ function serializeSetupDefinition(path: string, type: ResourceTypeDefinition, se
 
 function serializeOperation(path: string, operationName: string, operation: OperationDefinition): Infer<typeof serializedOperation> {
   const opPath = `${path}.operations.${operationName}`;
+  if (
+    Predicate.hasProperty(operation, "execution") &&
+    operation.execution !== "action" &&
+    operation.execution !== "mutation" &&
+    operation.execution !== "query"
+  ) {
+    throw new Error(`${opPath}.execution must be "action", "mutation", or "query"`);
+  }
+  const execution = operationExecutionOf(operation);
+  if (Predicate.hasProperty(operation, "watchable")) {
+    if (typeof operation.watchable !== "boolean") {
+      throw new Error(`${opPath}.watchable must be a boolean`);
+    }
+    if (execution !== "query") {
+      throw new Error(`${opPath}.watchable is only allowed when execution is "query"`);
+    }
+  }
   return {
     name: operationName,
     requires: operation.requires,
     ...(isAtCreationParent(operation) ? { authorizeAt: "createdIn" as const } : {}),
+    ...(execution === "action" ? {} : { execution }),
+    ...(isWatchableOperation(operation) ? { watchable: true } : {}),
     idArguments: operation.idArguments.map(({ argument, resourceType, permission }) => ({
       argument,
       resourceType,

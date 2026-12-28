@@ -1,4 +1,4 @@
-import type { GenericActionCtx, GenericDataModel } from "convex/server";
+import type { DataModelFromSchemaDefinition, GenericActionCtx, GenericDataModel, GenericMutationCtx, GenericQueryCtx, SchemaDefinition } from "convex/server";
 import type { Infer } from "convex/values";
 import type { Effect, Option } from "effect";
 import type {
@@ -8,6 +8,7 @@ import type {
   job,
   missing,
   OperationArgs,
+  OperationDefinition,
   passkeyApproval,
   personNeeded,
   ProviderDefinition,
@@ -18,8 +19,12 @@ import type {
   systemRequest,
   TypesOf,
 } from "jive-abstract-resource-provider";
+import type { connectionTables } from "./tables";
 
 export type { TypesOf };
+
+/** The base Convex DataModel every connector component has from spreading `connectionTables`. */
+export type ConnectorDataModel = DataModelFromSchemaDefinition<SchemaDefinition<typeof connectionTables, true>>;
 
 /** What a sign-in asks the outside system for, in its own terms. */
 export type SystemRequest = Infer<typeof systemRequest>;
@@ -59,24 +64,45 @@ export interface SystemCredential {
 }
 
 /**
- * What a connector's code may use of Convex: its own component's functions, and nothing of the app's. Those include the
- * ones that read and store the sealed credential, so a connector is trusted with it.
+ * What a connector's code may use of Convex in actions: its own component's functions, and nothing of the app's. Those
+ * include the ones that read and store the sealed credential, so a connector is trusted with it.
  */
 export type SystemCtx = Pick<GenericActionCtx<GenericDataModel>, "runQuery" | "runMutation" | "runAction">;
 
-/** What every call of a resource's code gets beside its own arguments. */
-export interface SystemCall<Token> {
-  readonly token: Token;
+/** What an `execution: "mutation"` operation receives of Convex: ACID database reads/writes, scheduler, and storage (no `fetch`). */
+export type SystemMutationCtx<DataModel extends GenericDataModel = ConnectorDataModel> = GenericMutationCtx<DataModel>;
+
+/** What an `execution: "query"` operation receives of Convex: deterministic read-only database and storage access (eligible for reactive subscriptions). */
+export type SystemQueryCtx<DataModel extends GenericDataModel = ConnectorDataModel> = GenericQueryCtx<DataModel>;
+
+/** What every call of an org-local (`auth: "none"`) action handler gets beside its own arguments (no external token). */
+export interface SystemLocalCall {
   readonly ctx: SystemCtx;
-  /** The exact connection authorized for this call. Several connections can share a provider account. */
+  /** The exact connection authorized for this call. */
   readonly connection: Infer<typeof connection>;
   readonly caller: Infer<typeof caller>;
-  /**
-   * The lasting ids the holder's grants pin this name to, or none when one of them pins no id. Where there are some, the
-   * code answers `missing`, or `refused` where there is no such answer, for a resource of that name whose own lasting
-   * id is not among them, before it changes anything.
-   */
   readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
+}
+
+/** What every call of an `execution: "mutation"` operation gets beside its own arguments. */
+export interface SystemMutationCall<DataModel extends GenericDataModel = ConnectorDataModel> {
+  readonly ctx: SystemMutationCtx<DataModel>;
+  readonly connection: Infer<typeof connection>;
+  readonly caller: Infer<typeof caller>;
+  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
+}
+
+/** What every call of an `execution: "query"` operation gets beside its own arguments. */
+export interface SystemQueryCall<DataModel extends GenericDataModel = ConnectorDataModel> {
+  readonly ctx: SystemQueryCtx<DataModel>;
+  readonly connection: Infer<typeof connection>;
+  readonly caller: Infer<typeof caller>;
+  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
+}
+
+/** What every call of an external-auth action handler gets beside its own arguments. */
+export interface SystemCall<Token> extends SystemLocalCall {
+  readonly token: Token;
 }
 
 type Refused = Infer<typeof refused>;
@@ -100,15 +126,23 @@ type SetupAnswer<Returns> = Returns extends NonNullable<Returns> ? (Returns exte
 
 type SetupOf<Type extends AnyResourceType> = Type["setup"] extends Option.Option<infer Setup extends SetupDefinition> ? Setup : never;
 
-type WithSystemSetup<Type extends AnyResourceType, Token, Base> = [SetupOf<Type>] extends [never]
+type WithSystemSetup<Type extends AnyResourceType, ActionCall, Base> = [SetupOf<Type>] extends [never]
   ? Base
   : SetupOf<Type> extends infer Setup extends SetupDefinition
     ? SetupDefinition extends Setup
       ? Base
       : Base & {
-          readonly setup: (input: SystemCall<Token> & OnId & SetupArgs<Setup>) => Effect.Effect<SetupAnswer<Infer<Setup["returns"]>>, SystemError>;
+          readonly setup: (input: ActionCall & OnId & SetupArgs<Setup>) => Effect.Effect<SetupAnswer<Infer<Setup["returns"]>>, SystemError>;
         }
     : Base;
+
+type OperationHandlerCall<Operation extends OperationDefinition, ActionCall, DataModel extends GenericDataModel> = Operation extends {
+  readonly execution: "mutation";
+}
+  ? SystemMutationCall<DataModel>
+  : Operation extends { readonly execution: "query" }
+    ? SystemQueryCall<DataModel>
+    : ActionCall;
 
 /**
  * A credential made for one job. `unavailable`: the job may hold it, but the system can't make it yet. An end is none only
@@ -119,34 +153,43 @@ export type SystemJobCredential =
   | { readonly status: "unavailable"; readonly reason: string }
   | Refused;
 
+type ResourceHandlers<Type extends AnyResourceType, ActionCall, DataModel extends GenericDataModel> = WithSystemSetup<
+  Type,
+  ActionCall,
+  {
+    readonly create: (input: ActionCall & { readonly spec: Infer<Type["spec"]> }) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>>, SystemError>;
+    readonly get: (input: ActionCall & OnId) => Effect.Effect<{ readonly status: "found"; readonly resource: Infer<Type["resource"]> } | Missing, SystemError>;
+    readonly list: (input: ActionCall & { readonly parent: Infer<Type["parent"]> }) => Effect.Effect<ReadonlyArray<Infer<Type["resource"]>>, SystemError>;
+    readonly update: (
+      input: ActionCall & OnId & { readonly changes: Infer<Type["changes"]> },
+    ) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>> | Missing, SystemError>;
+    readonly remove: (input: ActionCall & OnId) => Effect.Effect<{ readonly status: "removed" } | Missing | PersonNeeded | Refused, SystemError>;
+  } & {
+    [Operation in keyof Type["operations"]]: (
+      input: OperationHandlerCall<Type["operations"][Operation], ActionCall, DataModel> & OnId & OperationArgs<Type["operations"][Operation]>,
+    ) => Effect.Effect<OperationAnswer<Infer<Type["operations"][Operation]["returns"]>>, SystemError>;
+  }
+>;
+
 /**
- * One resource type on one system. Each call is already allowed by a grant and inside the connection's reach: the
- * component decides both before this code runs, so it has no check to forget and no way to hand the credential back.
- * Ids are the type's one spelling, with their parts as they were written, and a spec holds the parsed parts.
+ * One resource type on one external-auth system. Each call is already allowed by a grant and inside the connection's
+ * reach: the component decides both before this code runs, so it has no check to forget and no way to hand the credential
+ * back. Ids are the type's one spelling, with their parts as they were written, and a spec holds the parsed parts.
  *
  * Each is a property rather than a method, so a function that expects anything a call doesn't have, such as a field an
  * earlier version named otherwise, fails to compile.
  */
-export type SystemResource<Type extends AnyResourceType, Token> = WithSystemSetup<
+export type SystemResource<Type extends AnyResourceType, Token, DataModel extends GenericDataModel = ConnectorDataModel> = ResourceHandlers<
   Type,
-  Token,
-  {
-    readonly create: (input: SystemCall<Token> & { readonly spec: Infer<Type["spec"]> }) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>>, SystemError>;
-    readonly get: (
-      input: SystemCall<Token> & OnId,
-    ) => Effect.Effect<{ readonly status: "found"; readonly resource: Infer<Type["resource"]> } | Missing, SystemError>;
-    readonly list: (
-      input: SystemCall<Token> & { readonly parent: Infer<Type["parent"]> },
-    ) => Effect.Effect<ReadonlyArray<Infer<Type["resource"]>>, SystemError>;
-    readonly update: (
-      input: SystemCall<Token> & OnId & { readonly changes: Infer<Type["changes"]> },
-    ) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>> | Missing, SystemError>;
-    readonly remove: (input: SystemCall<Token> & OnId) => Effect.Effect<{ readonly status: "removed" } | Missing | PersonNeeded | Refused, SystemError>;
-  } & {
-    [Operation in keyof Type["operations"]]: (
-      input: SystemCall<Token> & OnId & OperationArgs<Type["operations"][Operation]>,
-    ) => Effect.Effect<OperationAnswer<Infer<Type["operations"][Operation]["returns"]>>, SystemError>;
-  }
+  SystemCall<Token>,
+  DataModel
+>;
+
+/** One resource type on an org-local (`auth: "none"`) connector system, with no external credential token. */
+export type LocalSystemResource<Type extends AnyResourceType, DataModel extends GenericDataModel = ConnectorDataModel> = ResourceHandlers<
+  Type,
+  SystemLocalCall,
+  DataModel
 >;
 
 /** Any provider's resource type, whatever its validators. */
@@ -190,7 +233,7 @@ export interface OnId {
  * Everything a connector is for one system: one account, one credential, whose `Token` only this code sees, and the
  * resource types of each provider it implements.
  */
-export interface ConnectorSystem<Providers extends ReadonlyArray<ProviderDefinition>, Token> {
+export interface ConnectorSystem<Providers extends ReadonlyArray<ProviderDefinition>, Token, DataModel extends GenericDataModel = ConnectorDataModel> {
   /** The system's name, as a connection records it: "github". */
   readonly system: string;
   /**
@@ -247,6 +290,24 @@ export interface ConnectorSystem<Providers extends ReadonlyArray<ProviderDefinit
     input: SystemCall<Token> & { readonly grant: Infer<typeof grant>; readonly job: Infer<typeof job> },
   ) => Effect.Effect<SystemJobCredential, SystemError>;
   readonly resources: {
-    readonly [Type in keyof TypesOf<Providers>]: TypesOf<Providers>[Type] extends AnyResourceType ? SystemResource<TypesOf<Providers>[Type], Token> : never;
+    readonly [Type in keyof TypesOf<Providers>]: TypesOf<Providers>[Type] extends AnyResourceType
+      ? SystemResource<TypesOf<Providers>[Type], Token, DataModel>
+      : never;
+  };
+}
+
+/**
+ * An org-local connector system (`auth: "none"`): stores all state in its own Convex component tables and requires no
+ * external account, OAuth/API credential, or `CONNECTION_KEY` sealing. Organization ownership, reach checks, enabled
+ * resource types, holder grants, and return-value validation remain enforced on every call.
+ */
+export interface LocalConnectorSystem<Providers extends ReadonlyArray<ProviderDefinition>, DataModel extends GenericDataModel = ConnectorDataModel> {
+  readonly auth: "none";
+  /** The system's name, as a connection records it: "workpool-convex". */
+  readonly system: string;
+  readonly resources: {
+    readonly [Type in keyof TypesOf<Providers>]: TypesOf<Providers>[Type] extends AnyResourceType
+      ? LocalSystemResource<TypesOf<Providers>[Type], DataModel>
+      : never;
   };
 }

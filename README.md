@@ -35,6 +35,63 @@ with linked generic resources from other providers (for example, `package-regist
 
 When a resource type omits `setup`, no `setup` handler or action is required and the `setup` key is omitted from `connection.schema`.
 
+### Operation execution kinds (`mutation`, `query`, and `watchable`)
+
+By default, custom resource operations compile to Convex `action` functions that open the connection's sealed credential
+and pass `SystemCall<Token>` (`{ token, ctx, connection, caller, maybeImmutableIds }`) to the system handler. When a
+resource provider (`jive-abstract-resource-provider` 0.7.0+) declares `execution: "mutation"` or `execution: "query"` on
+an operation:
+
+- **`execution: "mutation"`**: `connector.resourceType(name)` exports a Convex `mutation` function. The handler receives
+  `SystemMutationCall<DataModel>` (`{ ctx: SystemMutationCtx<DataModel>, connection, caller, maybeImmutableIds }`, with
+  ACID read/write access to the component's own tables and no external `token` or `fetch`). The full authorization gate
+  (ID parsing, secondary `idArguments`, organization ownership, reach, exact/wildcard grants, enabled resource types,
+  and return-value validation) runs directly on `ctx.db` inside the same mutation transaction.
+- **`execution: "query"`** (and **`watchable: true`**): `connector.resourceType(name)` exports a Convex `query` function
+  eligible for reactive WebSocket subscriptions when `watchable: true`. The handler receives `SystemQueryCall<DataModel>`
+  (`{ ctx: SystemQueryCtx<DataModel>, connection, caller, maybeImmutableIds }`, deterministic read-only access with no
+  timers or external `fetch`). Because the gate reads `connections`, `connectionUses`, and `grants` directly through
+  `ctx.db`, revoking a holder's grant or disconnecting automatically invalidates active reactive subscriptions.
+- **`connection.schema`**: emits `execution` only when `"mutation"` or `"query"` (omitted for `"action"`), and emits
+  `watchable: true` only on watchable queries, keeping action-only connectors byte-for-byte wire-compatible.
+
+### Org-local connectors (`auth: "none"`)
+
+Connectors that store all state in their own Convex component tables and require no external account, OAuth sign-in, API
+token, or `CONNECTION_KEY` sealing (such as a Convex-native `workpool` connector) pass a `LocalConnectorSystem` with
+`auth: "none"` to `defineConnector` and declare `signIn: { _tag: "None" }` on their `ConnectorIdentity`:
+
+```ts
+import { defineConnector, type LocalConnectorSystem } from "jive-abstract-connector";
+import { workpool } from "jive-resource-provider-workpool";
+import type { DataModel } from "./_generated/dataModel";
+
+const system: LocalConnectorSystem<readonly [typeof workpool], DataModel> = {
+  auth: "none",
+  system: "workpool-convex",
+  resources: {
+    // CRUD handlers receive SystemLocalCall ({ ctx, connection, caller, maybeImmutableIds });
+    // mutation/query operations receive SystemMutationCall<DataModel> / SystemQueryCall<DataModel>.
+    ...
+  },
+};
+
+export const connector = defineConnector({
+  providers: [workpool],
+  system,
+  requireAccountActivation: () => false,
+});
+```
+
+In `auth: "none"` mode:
+- `connection.connect` creates or updates the organization's local connection without `CONNECTION_KEY` or external token
+  exchange, and `connection.disconnect` deletes the connection and all its grants directly.
+- `connection.issue` still enforces full caller authorization before answering `{ status: "unavailable", ... }`, and
+  `connection.importSealed` refuses importing external sealed credentials.
+- Every caller authorization check — organization ownership, reach, exact/wildcard holder grants, `authorizeOn: "createdIn"`,
+  secondary `idArguments`, enabled resource types, and return-value shape/bytes validation — remains enforced identically
+  across `action`, `mutation`, and `query` operations.
+
 ### Operations on a creation parent
 
 By default, a custom operation takes the resource's `id`. Set `authorizeOn: "createdIn"` when the operation acts on
@@ -223,7 +280,8 @@ refuses a call would let every call through. The lint that `jive-connector cicd 
 ### The connector's identity
 
 `src/client/index.ts` exports the connector's `ConnectorIdentity`: its system, its name, `signIn`, which is
-`{ _tag: "NotOffered" }` or `{ _tag: "Offered", declaration: { inputs, steps } }`, and the `reach` and `passkeySites`
+`{ _tag: "NotOffered" }`, `{ _tag: "None" }` (for org-local connectors requiring no external sign-in), or
+`{ _tag: "Offered", declaration: { inputs, steps } }`, and the `reach` and `passkeySites`
 [the organization's server enforces](#what-the-identity-declares). It is plain data, with no `Option`, so
 that an organization which imports it bundles none of Effect.
 
