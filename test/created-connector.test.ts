@@ -113,7 +113,7 @@ async function audit(connector: string): Promise<{ readonly exitCode: number; re
 // An installed command that no install script set up replaces its own file the first time it runs. Another start of it at that
 // moment fails, and the audits below start it side by side.
 beforeAll(async () => {
-  expect((await run([join(checkout, "node_modules/jive-abstract-library/bin/jive-library"), "--version"], checkout)).exitCode).toBe(0);
+  expect((await run([join(checkout, "node_modules/.bin/jive-library"), "--version"], checkout)).exitCode).toBe(0);
 }, TIMEOUT_MS);
 
 describe("a new connector's audit", () => {
