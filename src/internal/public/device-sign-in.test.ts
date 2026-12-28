@@ -67,7 +67,7 @@ describe("defineDeviceSignIn on one page", () => {
       requested: REQUESTED,
     });
     expect(result).toEqual({ status: "refused", reason: "Maple couldn't start authorization. Try again." });
-    expect(await t.run((ctx) => ctx.db.query("deviceSignIns").collect())).toEqual([]);
+    expect(await t.run((ctx) => ctx.db.query("deviceSignIns").withIndex("by_creation_time").take(256))).toEqual([]);
   });
 });
 
@@ -98,7 +98,7 @@ describe("defineDeviceSignIn on one origin", () => {
         requested: REQUESTED,
       });
       expect(result).toEqual({ status: "refused", reason: "Maple couldn't start authorization. Try again." });
-      expect(await t.run((ctx) => ctx.db.query("deviceSignIns").collect())).toEqual([]);
+      expect(await t.run((ctx) => ctx.db.query("deviceSignIns").withIndex("by_creation_time").take(256))).toEqual([]);
     }
   });
 });
@@ -142,7 +142,7 @@ describe("defineDeviceSignIn multi-origin support (US and EU)", () => {
 
     // Advance pollAt into the past so poll claims immediately and verifies end-to-end sealing/opening.
     await t.run(async (ctx) => {
-      for (const { _id, state } of await ctx.db.query("deviceSignIns").collect()) {
+      for (const { _id, state } of await ctx.db.query("deviceSignIns").withIndex("by_creation_time").take(256)) {
         if (state.status === "waiting") await ctx.db.patch(_id, { state: { ...state, pollAt: Date.now() - 1 } });
       }
     });
@@ -209,7 +209,7 @@ describe("defineDeviceSignIn multi-origin support (US and EU)", () => {
       requested: REQUESTED,
     });
     expect(result).toEqual({ status: "refused", reason: "Maple couldn't start authorization. Try again." });
-    expect(await t.run((ctx) => ctx.db.query("deviceSignIns").collect())).toEqual([]);
+    expect(await t.run((ctx) => ctx.db.query("deviceSignIns").withIndex("by_creation_time").take(256))).toEqual([]);
   });
 
   test.each([
@@ -230,6 +230,6 @@ describe("defineDeviceSignIn multi-origin support (US and EU)", () => {
       requested: REQUESTED,
     });
     expect(result).toEqual({ status: "refused", reason: "Maple couldn't start authorization. Try again." });
-    expect(await t.run((ctx) => ctx.db.query("deviceSignIns").collect())).toEqual([]);
+    expect(await t.run((ctx) => ctx.db.query("deviceSignIns").withIndex("by_creation_time").take(256))).toEqual([]);
   });
 });

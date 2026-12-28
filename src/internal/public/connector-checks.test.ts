@@ -358,7 +358,7 @@ describe("CONNECTION_KEY", () => {
     const { sealed } = await on.stored();
     const tamperedWith = async (sealed: string) => {
       await t.run(async (ctx) => {
-        for (const { _id } of await ctx.db.query("connections").collect()) await ctx.db.patch(_id, { sealed });
+        for (const { _id } of await ctx.db.query("connections").withIndex("by_creation_time").take(256)) await ctx.db.patch(_id, { sealed });
       });
       return await on.get(connected);
     };
@@ -533,7 +533,7 @@ describe("a shared sign-in", () => {
     expect(await listed("org")).toMatchObject([{ connection: shared }]);
     expect(await listed("account:owner")).toEqual([]);
     await t.run(async (ctx) => {
-      for (const { _id } of await ctx.db.query("connections").collect()) await ctx.db.patch(_id, { system: "another" });
+      for (const { _id } of await ctx.db.query("connections").withIndex("by_creation_time").take(256)) await ctx.db.patch(_id, { system: "another" });
     });
     expect(await listed("org")).toEqual([]);
   });

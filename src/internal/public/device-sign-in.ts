@@ -57,7 +57,9 @@ export const deviceSignInTable = defineTable({
   /** What the sign-in requests, passed to `approve`. A request started before 0.10.0 has none, and its approval is refused. */
   requested: v.optional(v.array(resourceTypeRef)),
   state: v.union(v.object({ status: v.literal("starting") }), waiting, v.object({ status: v.literal("finished"), result: terminal })),
-}).index("by_owner", ["owner"]);
+})
+  .index("by_owner", ["owner"])
+  .index("by_organization", ["organization"]);
 
 type Model = DataModelFromSchemaDefinition<SchemaDefinition<{ deviceSignIns: typeof deviceSignInTable }, true>>;
 type DatabaseCtx = Pick<GenericQueryCtx<Model>, "db">;

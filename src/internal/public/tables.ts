@@ -78,5 +78,9 @@ export const connectionTables = {
     immutableId: v.optional(v.string()),
     /** Whether `instance` names a resource or the place one is created in, where a type's two differ; "every" for "*". */
     names: v.union(v.literal("resource"), v.literal("createdIn"), v.literal("every")),
-  }).index("by_connection_and_holder", ["connection", "holder"]),
+  })
+    .index("by_connection_and_holder", ["connection", "holder"])
+    .index("by_connection_and_organization", ["connection", "organization"])
+    .index("by_connection_holder_organization", ["connection", "holder", "organization"])
+    .index("by_connection_holder_grant", ["connection", "holder", "resourceType", "permission", "names", "instance"]),
 };

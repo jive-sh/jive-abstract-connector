@@ -95,7 +95,7 @@ const accountOf = async (connection: string, organization = "org") =>
 const statusOf = async (connection: string, organization = "org") => (await accountOf(connection, organization)).status;
 const setupOf = async (connection: string) => Option.getOrThrow(Arr.head((await accountOf(connection)).setup));
 const sealedNow = async () => (await on.stored()).sealed;
-const completedSteps = () => t.run((ctx) => ctx.db.query("completedSetupSteps").collect());
+const completedSteps = () => t.run((ctx) => ctx.db.query("completedSetupSteps").withIndex("by_creation_time").take(256));
 
 const EXPIRED = { _tag: "SignInExpired" };
 const CONNECTED = { _tag: "Connected" };

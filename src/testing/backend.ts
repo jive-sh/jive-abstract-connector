@@ -1,7 +1,7 @@
 import { afterEach, beforeEach } from "bun:test";
 import { makeFunctionReference } from "convex/server";
 import { convexTest } from "convex-test";
-import { Array as Arr, Option, Schema, Struct } from "effect";
+import { Option, Schema, Struct } from "effect";
 import * as connection from "./sample/connection";
 import * as issueTrackers from "./sample/issueTrackers";
 import * as repositories from "./sample/repositories";
@@ -76,11 +76,11 @@ export function callsOn(t: Backend) {
     get: (id: string, repository = "acme/site", caller = READER) => t.action(action("repositories:get"), { connection: id, caller, id: repository }),
     on: (name: string, id: string, args: Args) => t.action(action(name), { connection: id, caller: READER, ...args }),
     disconnect: (id: string, organization = "org") => t.action(action("connection:disconnect"), { connection: id, organization }),
-    connections: () => t.run((ctx) => ctx.db.query("connections").collect()),
+    connections: () => t.run((ctx) => ctx.db.query("connections").withIndex("by_creation_time").take(256)),
     /** The earliest connection as it is stored; throws when there is none. */
-    stored: async () => Option.getOrThrow(Arr.head(await t.run((ctx) => ctx.db.query("connections").collect()))),
-    grants: () => t.run((ctx) => ctx.db.query("grants").collect()),
-    uses: () => t.run((ctx) => ctx.db.query("connectionUses").collect()),
-    admissions: () => t.run((ctx) => ctx.db.query("accountAdmission").collect()),
+    stored: async () => Option.getOrThrow(Option.fromNullOr(await t.run((ctx) => ctx.db.query("connections").withIndex("by_creation_time").first()))),
+    grants: () => t.run((ctx) => ctx.db.query("grants").withIndex("by_creation_time").take(256)),
+    uses: () => t.run((ctx) => ctx.db.query("connectionUses").withIndex("by_creation_time").take(256)),
+    admissions: () => t.run((ctx) => ctx.db.query("accountAdmission").withIndex("by_creation_time").take(256)),
   };
 }

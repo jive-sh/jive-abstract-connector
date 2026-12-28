@@ -669,16 +669,19 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         .unique(),
     );
 
+  const MAX_CONNECTION_ROWS = 256;
+  const DELETE_BATCH = 256;
+
   async function connectionsOf(ctx: ReadCtx, organization: string): Promise<Array<StoredConnection>> {
     const [direct, uses] = await Promise.all([
       ctx.db
         .query("connections")
         .withIndex("by_organization_and_system", (q) => q.eq("organization", organization).eq("system", system.system))
-        .collect(),
+        .take(MAX_CONNECTION_ROWS),
       ctx.db
         .query("connectionUses")
         .withIndex("by_organization_and_system", (q) => q.eq("organization", organization).eq("system", system.system))
-        .collect(),
+        .take(MAX_CONNECTION_ROWS),
     ]);
     const shared = await Promise.all(uses.map(async ({ connection }) => Option.fromNullOr(await ctx.db.get(connection))));
     return [...direct.filter((found) => !isShared(found)), ...Arr.getSomes(shared).filter((found) => isShared(found) && found.system === system.system)];
@@ -702,7 +705,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
     ctx.db
       .query("completedSetupSteps")
       .withIndex("by_connection_and_organization", (q) => q.eq("connection", id).eq("organization", organization))
-      .collect();
+      .take(MAX_CONNECTION_ROWS);
 
   const stepNamed = (step: string) => Arr.findFirst(system.setupSteps, (declared) => declared.step === step);
 
@@ -760,20 +763,35 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
   }
 
   /**
-   * What is held on the connection by an organization `isEnded` accepts: its grants and its completed setup steps. A grant
-   * on a connection of one organization names none.
+   * Removes every grant and completed setup step on the connection for `maybeOrganization`, or all of them when none is named.
    */
-  async function removeHeld(ctx: GenericMutationCtx<DataModel>, id: ConnectionId, isEnded: (maybeOrganization: Option.Option<string>) => boolean) {
-    const grants = await ctx.db
-      .query("grants")
-      .withIndex("by_connection_and_holder", (q) => q.eq("connection", id))
-      .collect();
-    for (const grant of grants) if (isEnded(Option.fromUndefinedOr(grant.organization))) await ctx.db.delete(grant._id);
-    const steps = await ctx.db
-      .query("completedSetupSteps")
-      .withIndex("by_connection_and_organization", (q) => q.eq("connection", id))
-      .collect();
-    for (const step of steps) if (isEnded(Option.some(step.organization))) await ctx.db.delete(step._id);
+  async function removeHeld(ctx: GenericMutationCtx<DataModel>, id: ConnectionId, maybeOrganization: Option.Option<string>) {
+    for (;;) {
+      const grants = Option.isSome(maybeOrganization)
+        ? await ctx.db
+            .query("grants")
+            .withIndex("by_connection_and_organization", (q) => q.eq("connection", id).eq("organization", maybeOrganization.value))
+            .take(DELETE_BATCH)
+        : await ctx.db
+            .query("grants")
+            .withIndex("by_connection_and_holder", (q) => q.eq("connection", id))
+            .take(DELETE_BATCH);
+      for (const grant of grants) await ctx.db.delete(grant._id);
+      if (grants.length < DELETE_BATCH) break;
+    }
+    for (;;) {
+      const steps = Option.isSome(maybeOrganization)
+        ? await ctx.db
+            .query("completedSetupSteps")
+            .withIndex("by_connection_and_organization", (q) => q.eq("connection", id).eq("organization", maybeOrganization.value))
+            .take(DELETE_BATCH)
+        : await ctx.db
+            .query("completedSetupSteps")
+            .withIndex("by_connection_and_organization", (q) => q.eq("connection", id))
+            .take(DELETE_BATCH);
+      for (const step of steps) await ctx.db.delete(step._id);
+      if (steps.length < DELETE_BATCH) break;
+    }
   }
 
   async function connect(
@@ -992,12 +1010,12 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
           const previous = await ctx.db
             .query("connectionUses")
             .withIndex("by_connection", (q) => q.eq("connection", id))
-            .collect();
+            .take(MAX_CONNECTION_ROWS);
           for (const old of previous) {
             if (uses.some((use) => use.organization === old.organization)) continue;
             if (requiresActivation) await rememberIncumbent(ctx, old.organization, id);
             await ctx.db.delete(old._id);
-            await removeHeld(ctx, id, (maybeOrganization) => Option.contains(maybeOrganization, old.organization));
+            await removeHeld(ctx, id, Option.some(old.organization));
           }
           for (const use of uses) {
             const maybeOld = Arr.findFirst(previous, (one) => one.organization === use.organization);
@@ -1125,12 +1143,12 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
           if (Option.isSome(maybeUse)) {
             if (input.requireAccountActivation()) await rememberIncumbent(ctx, organization, id);
             await ctx.db.delete(maybeUse.value._id);
-            await removeHeld(ctx, id, (maybeOwner) => Option.contains(maybeOwner, organization));
+            await removeHeld(ctx, id, Option.some(organization));
           }
           return "forgotten" as const;
         }
         if (input.requireAccountActivation()) await rememberIncumbent(ctx, found.organization, id);
-        await removeHeld(ctx, id, () => true);
+        await removeHeld(ctx, id, Option.none());
         await ctx.db.delete(id);
         return "forgotten" as const;
       },
@@ -1163,11 +1181,26 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
           return { ...asked, instance: maybePlace.value.id, names: "createdIn" };
         });
         const maybeOrganization = grantsOrganization(found, args.organization);
-        for (const held of await ctx.db
-          .query("grants")
-          .withIndex("by_connection_and_holder", (q) => q.eq("connection", id).eq("holder", args.holder))
-          .collect()) {
-          if (isOfOrganization(held, maybeOrganization)) await ctx.db.delete(held._id);
+        for (;;) {
+          const held = Option.isSome(maybeOrganization)
+            ? await ctx.db
+                .query("grants")
+                .withIndex("by_connection_holder_organization", (q) =>
+                  q.eq("connection", id).eq("holder", args.holder).eq("organization", maybeOrganization.value),
+                )
+                .take(DELETE_BATCH)
+            : await ctx.db
+                .query("grants")
+                .withIndex("by_connection_and_holder", (q) => q.eq("connection", id).eq("holder", args.holder))
+                .take(DELETE_BATCH);
+          let deleted = 0;
+          for (const one of held) {
+            if (isOfOrganization(one, maybeOrganization)) {
+              await ctx.db.delete(one._id);
+              deleted += 1;
+            }
+          }
+          if (held.length < DELETE_BATCH || deleted === 0) break;
         }
         const owner = Option.match(maybeOrganization, { onNone: () => ({}), onSome: (organization) => ({ organization }) });
         for (const one of canonical) await ctx.db.insert("grants", { connection: id, holder: args.holder, ...one, ...owner });
@@ -1208,18 +1241,35 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         if (Option.isNone(maybeConnection)) return refusedBecause(NO_CONNECTION);
         const { found, reach: permittedReach } = maybeConnection.value;
         if (!reachIncludes(permittedReach, reach)) return refusedBecause(`the connection doesn't reach "${reach}"`);
-        const held = await ctx.db
-          .query("grants")
-          .withIndex("by_connection_and_holder", (q) => q.eq("connection", found._id).eq("holder", holder))
-          .collect();
+        const [exactMatches, wildcardMatches] = await Promise.all([
+          ctx.db
+            .query("grants")
+            .withIndex("by_connection_holder_grant", (q) =>
+              q
+                .eq("connection", found._id)
+                .eq("holder", holder)
+                .eq("resourceType", asked.resourceType)
+                .eq("permission", asked.permission)
+                .eq("names", names)
+                .eq("instance", asked.instance),
+            )
+            .take(MAX_CONNECTION_ROWS),
+          !namedOnly && names !== "every"
+            ? ctx.db
+                .query("grants")
+                .withIndex("by_connection_holder_grant", (q) =>
+                  q
+                    .eq("connection", found._id)
+                    .eq("holder", holder)
+                    .eq("resourceType", asked.resourceType)
+                    .eq("permission", asked.permission)
+                    .eq("names", "every"),
+                )
+                .take(MAX_CONNECTION_ROWS)
+            : Promise.resolve([]),
+        ]);
         const maybeOrganization = grantsOrganization(found, organization);
-        const granted = held.filter(
-          (one) =>
-            isOfOrganization(one, maybeOrganization) &&
-            one.resourceType === asked.resourceType &&
-            one.permission === asked.permission &&
-            (one.names === "every" ? !namedOnly : one.names === names && one.instance === asked.instance),
-        );
+        const granted = [...exactMatches, ...wildcardMatches].filter((one) => isOfOrganization(one, maybeOrganization));
         if (granted.length === 0) return refusedBecause(`${holder} has no grant of "${asked.permission}" on the ${asked.resourceType} "${asked.instance}"`);
         if (!enables(found, asked.resourceType)) return refusedBecause(`${labelOf(asked.resourceType)} isn't enabled on this connection`);
         // A grant that pins the system's own id holds for that resource only; one that doesn't holds for whatever has the
@@ -1259,7 +1309,7 @@ export function defineConnector<const Providers extends ReadonlyArray<ProviderDe
         const uses = await ctx.db
           .query("connectionUses")
           .withIndex("by_connection", (q) => q.eq("connection", found._id))
-          .collect();
+          .take(MAX_CONNECTION_ROWS);
         return { ...exported, uses: uses.map(({ organization, reach }) => ({ organization, reach })) };
       },
     }),

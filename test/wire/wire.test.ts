@@ -94,7 +94,7 @@ function recorded(input: { readonly active: boolean; readonly setupSteps: typeof
     stored: (step: string) =>
       note(`stored ${step}`, async () => {
         const documents = await backend.run(
-          async ({ db }) => await Promise.all(tables.map(async (table) => ({ table, rows: await db.query(table).collect() }))),
+          async ({ db }) => await Promise.all(tables.map(async (table) => ({ table, rows: await db.query(table).withIndex("by_creation_time").take(256) }))),
         );
         return documents.filter(({ rows }) => rows.length > 0);
       }),
@@ -338,7 +338,7 @@ async function older(): Promise<ReadonlyArray<Entry>> {
   const { entries, backend, action, mutation, query, stored } = recorded({ active: false, setupSteps: [] });
   const made = connectionId(await action("connection:connect", connect("lasting")));
   await backend.run(async ({ db }) => {
-    for (const row of await db.query("connections").collect()) {
+    for (const row of await db.query("connections").withIndex("by_creation_time").take(256)) {
       await db.replace(row._id, Struct.omit(row, ["_id", "_creationTime", "resources"]));
       await db.insert("deviceSignIns", {
         owner: "older",

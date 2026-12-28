@@ -358,8 +358,10 @@ on 0.15.1. None of Jive's own connectors had to change any other code for it. 0.
   from their six Jive CI/CD scripts, and use `jive-connector codegen` and `jive-connector dev` locally.
 - `jive-connector cicd audit` first runs [jive-abstract-library's audit](https://github.com/jive-sh/jive-abstract-library#the-six-hooks)
   on the connector: its type check, its tests, the lint that bans `null` and `undefined`, and the format check. Then it
-  checks that the committed generated code is current, and pushes the example app with the built package installed to a local
-  Convex backend. A connector needs `@types/bun` in its `devDependencies` and this `tsconfig.json`:
+  enforces `jive-abstract-backend-convex`'s Convex query-scan rules (`no-convex-full-table-scan`,
+  `no-convex-unbounded-read`), checks that the committed generated code is current, and pushes the example app with the
+  built package installed to a local Convex backend. A connector needs `@types/bun` in its `devDependencies` and this
+  `tsconfig.json`:
 
   ```json
   { "extends": "jive-abstract-connector/tsconfig.package.json" }

@@ -225,7 +225,7 @@ describe("the sealed credential", () => {
       await get(id),
       await t.action(action("connection:issue"), { connection: id, caller: READER, grant: may("read", "acme/site"), job: JOB }),
     ];
-    const stored = await t.run(async (ctx) => await ctx.db.query("connections").collect());
+    const stored = await t.run(async (ctx) => await ctx.db.query("connections").withIndex("by_creation_time").take(256));
     for (const text of [JSON.stringify(answers), JSON.stringify(stored)]) {
       expect(text).not.toContain(sampleToken);
       expect(text).not.toContain(sampleBlob);
@@ -251,7 +251,7 @@ describe("the sealed credential", () => {
     expect(await connectWith("bad")).toEqual({ status: "refused", reason: "connecting failed: the account refused the credential" });
     delete process.env["CONNECTION_KEY"];
     expect(await connectWith("lasting")).toMatchObject({ status: "refused" });
-    expect(await t.run(async (ctx) => await ctx.db.query("connections").collect())).toEqual([]);
+    expect(await t.run(async (ctx) => await ctx.db.query("connections").withIndex("by_creation_time").take(256))).toEqual([]);
   });
 
   test("is refreshed before it ends, stored before it is used, and refreshed once", async () => {
@@ -298,7 +298,7 @@ describe("connector-owned cleanup", () => {
     expect(await cleanup()).toEqual({ status: "maintained" });
     expect(used).toEqual([`${sampleSecondToken}-renewed`, `${sampleSecondToken}-renewed`]);
     expect(calls).toEqual([{ name: "refresh", token: sampleSecondToken, input: {} }]);
-    expect(await t.run((ctx) => ctx.db.query("grants").collect())).toEqual([]);
+    expect(await t.run((ctx) => ctx.db.query("grants").withIndex("by_creation_time").take(256))).toEqual([]);
     expect(await get(connection)).toMatchObject({ status: "refused" });
     expect(sampleConnector.connection).not.toHaveProperty("maintainStoredResource");
     expect(sampleConnector.resourceType("repository")).not.toHaveProperty("maintainStoredResource");
@@ -550,7 +550,7 @@ describe("another organization", () => {
     expect(await t.query(query("connection:status"), { connection: id, organization: "other-org" })).toEqual({ status: "missing" });
     expect(await t.action(action("connection:disconnect"), { connection: id, organization: "other-org" })).toEqual({ status: "missing" });
     expect(calls).toEqual([]);
-    expect(await t.run(async (ctx) => await ctx.db.query("connections").collect())).toHaveLength(1);
+    expect(await t.run(async (ctx) => await ctx.db.query("connections").withIndex("by_creation_time").take(256))).toHaveLength(1);
   });
 });
 
@@ -662,7 +662,7 @@ describe("what a system throws, fails with or answers", () => {
     }
     behaviour.end = thrown;
     silent(await t.action(action("connection:disconnect"), { connection: id, organization: "org" }));
-    expect(await t.run(async (ctx) => await ctx.db.query("connections").collect())).toHaveLength(1);
+    expect(await t.run(async (ctx) => await ctx.db.query("connections").withIndex("by_creation_time").take(256))).toHaveLength(1);
   });
 
   test("that doesn't come in time is a refusal, so a refresh ends well inside its turn", async () => {
@@ -1016,7 +1016,7 @@ describe("the follow-up security review", () => {
       status: "refused",
       reason: "connecting gave no credential",
     });
-    expect(await t.run((ctx) => ctx.db.query("connections").collect())).toEqual([]);
+    expect(await t.run((ctx) => ctx.db.query("connections").withIndex("by_creation_time").take(256))).toEqual([]);
     expect(calls).toMatchObject([{ name: "end", token: sampleToken }]);
   });
 
@@ -1216,7 +1216,7 @@ describe("a connection's life", () => {
     });
     expect(await answer).toMatchObject({ status: "refused" });
     expect(calls).toMatchObject([{ name: "end", token: sampleToken }]);
-    expect(await t.run(async (ctx) => await ctx.db.query("connections").collect())).toEqual([]);
+    expect(await t.run(async (ctx) => await ctx.db.query("connections").withIndex("by_creation_time").take(256))).toEqual([]);
   });
 
   test("reconnecting the same account ends its previous credential once the new one is stored", async () => {
@@ -1248,7 +1248,12 @@ describe("a connection's life", () => {
     await allow(id, READER.holder, reads("*"));
     expect(await t.action(action("connection:disconnect"), { connection: id, organization: "org" })).toEqual({ status: "disconnected" });
     expect(calls).toMatchObject([{ name: "end", token: sampleToken }]);
-    expect(await t.run(async (ctx) => ({ connections: await ctx.db.query("connections").collect(), grants: await ctx.db.query("grants").collect() }))).toEqual({
+    expect(
+      await t.run(async (ctx) => ({
+        connections: await ctx.db.query("connections").withIndex("by_creation_time").take(256),
+        grants: await ctx.db.query("grants").withIndex("by_creation_time").take(256),
+      })),
+    ).toEqual({
       connections: [],
       grants: [],
     });
@@ -1265,7 +1270,7 @@ describe("requested resources", () => {
   const getTracker = (id: string, tracker = "acme") => t.action(action("issueTrackers:get"), { connection: id, caller: READER, id: tracker });
   const connectRequesting = (requested: ReadonlyArray<{ readonly provider: string; readonly resourceType: string }>, code = "lasting") =>
     t.action(action("connection:connect"), { requested, organization: "org", reach: ["acme"], blob: JSON.stringify({ code }) });
-  const stored = () => t.run(async (ctx) => await ctx.db.query("connections").collect());
+  const stored = () => t.run(async (ctx) => await ctx.db.query("connections").withIndex("by_creation_time").take(256));
 
   test("offers every resource type with its provider's label, description and permissions, and types follows them", async () => {
     expect(await t.query(query("connection:offers"), {})).toEqual([
@@ -1540,7 +1545,7 @@ describe("moving a connection to another connector component", () => {
     });
     process.env["CONNECTION_KEY"] = connectionKey({ version: "1", byte: 8, length: 32 });
     expect(await importInto(target, value)).toEqual({ status: "refused", reason: "the sealed credential can't be opened with CONNECTION_KEY" });
-    expect(await target.run(async (ctx) => await ctx.db.query("connections").collect())).toEqual([]);
+    expect(await target.run(async (ctx) => await ctx.db.query("connections").withIndex("by_creation_time").take(256))).toEqual([]);
     expect(calls).toEqual([]);
   });
 
@@ -1549,7 +1554,7 @@ describe("moving a connection to another connector component", () => {
     const target = startBackend(mergedModules);
     expect(await importInto(target, value, { resources: [] })).toEqual({ status: "refused", reason: "a sign-in requests at least one resource type" });
     expect(await importInto(target, value, { resources: [{ provider: "sample-host", resourceType: "wiki" }] })).toMatchObject({ status: "refused" });
-    expect(await target.run(async (ctx) => await ctx.db.query("connections").collect())).toEqual([]);
+    expect(await target.run(async (ctx) => await ctx.db.query("connections").withIndex("by_creation_time").take(256))).toEqual([]);
   });
 
   test("a shared connection exports every organization it serves, and imports with them", async () => {

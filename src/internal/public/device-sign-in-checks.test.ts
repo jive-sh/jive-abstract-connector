@@ -54,7 +54,7 @@ function deviceBackend(input: { readonly grant: Changes; readonly attempt: Devic
     "/convex/deviceSignIn.ts": async () => functions,
   });
   const call = (name: string, args: Record<string, unknown>) => t.mutation(mutation(`deviceSignIn:${name}`), { owner: OWNER, ...args });
-  const rows = () => t.run((ctx) => ctx.db.query("deviceSignIns").collect());
+  const rows = () => t.run((ctx) => ctx.db.query("deviceSignIns").withIndex("by_creation_time").take(256));
   return {
     rows,
     /** The one sign-in stored; throws when there is none. */
