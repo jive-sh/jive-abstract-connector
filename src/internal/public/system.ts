@@ -200,7 +200,7 @@ type AnyResourceType = ProviderDefinition["resourceTypes"][string];
  * at the system's site, `rpId`, which the connector's identity also lists in `passkeySites`. The component keeps when
  * each organization completed it.
  */
-export interface SetupStep<Token> {
+export interface OrganizationPasskeySetupStep<Token> {
   readonly _tag: "OrganizationPasskey";
   /** Its name in the account's status, unique in the connector: "passkey". */
   readonly step: string;
@@ -222,6 +222,38 @@ export interface SetupStep<Token> {
     readonly account: { readonly id: string; readonly name: string };
   }): Effect.Effect<void, SystemError>;
 }
+
+/**
+ * A step a person takes after the sign-in before the account is ready: adding the organization's SSH public key to the
+ * account (for example, as both an Authentication Key and a Signing Key on GitHub). The organization's server supplies
+ * `sshPublicKey` when calling `completeSetupStep`; the component keeps when each organization completed the step.
+ */
+export interface OrganizationSshKeySetupStep<Token> {
+  readonly _tag: "OrganizationSshKey";
+  /** Its name in the account's status, unique in the connector: "sshKey". */
+  readonly step: string;
+  /** What the person does, the title to give the key, and the system's page for it where the account has one. Pure. */
+  guide(input: { readonly organization: string; readonly account: { readonly id: string; readonly name: string } }): {
+    readonly keyTitle: string;
+    readonly instructions: string;
+    readonly maybeUrl: Option.Option<string>;
+  };
+  /**
+   * Succeeds only when the system itself shows `sshPublicKey` is registered as required, never on the person's word. A
+   * failure's message says what is missing, and the step stays incomplete. It must change nothing at the system.
+   */
+  prove(input: {
+    readonly token: Token;
+    readonly ctx: SystemCtx;
+    readonly connection: Infer<typeof connection>;
+    readonly organization: string;
+    readonly account: { readonly id: string; readonly name: string };
+    readonly sshPublicKey: string;
+  }): Effect.Effect<void, SystemError>;
+}
+
+/** A step a person takes after signing in before the account is ready. */
+export type SetupStep<Token> = OrganizationPasskeySetupStep<Token> | OrganizationSshKeySetupStep<Token>;
 
 /** The parsed id a call is on. */
 export interface OnId {

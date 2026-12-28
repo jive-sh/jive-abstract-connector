@@ -17,11 +17,15 @@ export const accountStatus = v.union(
 export type AccountStatus = Infer<typeof accountStatus>;
 
 /**
- * One setup step of one account, completed or not. `OrganizationPasskey`: the person adds the organization's passkey to
- * the account at the system's site (`rpId`), on the page at `url` where there is one. `signerConfigured` says whether the
- * organization's server gave this connector its signer yet. `completedAt` is absent until the step is proven.
+ * One setup step of one account, completed or not:
+ * - `OrganizationPasskey`: the person adds the organization's passkey to the account at the system's site (`rpId`), on
+ *   the page at `url` where there is one. `signerConfigured` says whether the organization's server gave this connector
+ *   its signer yet.
+ * - `OrganizationSshKey`: the person adds the organization's SSH public key (`sshPublicKey`, supplied by the organization
+ *   server) to the account titled `keyTitle`, on the page at `url` where there is one.
+ * `completedAt` is absent until the step is proven.
  */
-export const setupStepState = v.object({
+export const organizationPasskeyStepState = v.object({
   _tag: v.literal("OrganizationPasskey"),
   step: v.string(),
   rpId: v.string(),
@@ -30,6 +34,18 @@ export const setupStepState = v.object({
   signerConfigured: v.boolean(),
   completedAt: v.optional(v.number()),
 });
+
+export const organizationSshKeyStepState = v.object({
+  _tag: v.literal("OrganizationSshKey"),
+  step: v.string(),
+  keyTitle: v.string(),
+  instructions: v.string(),
+  url: v.optional(v.string()),
+  sshPublicKey: v.optional(v.string()),
+  completedAt: v.optional(v.number()),
+});
+
+export const setupStepState = v.union(organizationPasskeyStepState, organizationSshKeyStepState);
 export type SetupStepState = Infer<typeof setupStepState>;
 
 /** One account an organization may use, as `connection.forOrganization` lists it. */
@@ -40,6 +56,14 @@ export const connectedAccount = v.object({
   resources: v.array(resourceTypeRef),
   status: accountStatus,
   setup: v.array(setupStepState),
+});
+
+/** What `connection.completeSetupStep` takes: the connection, organization, step name, and optional org SSH public key. */
+export const completeSetupStepArgs = v.object({
+  connection,
+  organization: v.string(),
+  step: v.string(),
+  sshPublicKey: v.optional(v.string()),
 });
 
 /** What `connection.completeSetupStep` answers: the step was proven, or why it wasn't. */

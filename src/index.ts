@@ -120,7 +120,15 @@ export {
   type ConnectorConnectionApi,
   type ConnectorProviderSchema,
 } from "./internal/public/provider-schema";
-export { accountStatus, setupStepAnswer, setupStepState, type AccountStatus, type SetupStepState } from "./internal/public/account";
+export {
+  accountStatus,
+  organizationPasskeyStepState,
+  organizationSshKeyStepState,
+  setupStepAnswer,
+  setupStepState,
+  type AccountStatus,
+  type SetupStepState,
+} from "./internal/public/account";
 export { defineConnector } from "./internal/public/connector";
 export {
   buildOrganizationPasskeyAssertion,
@@ -130,7 +138,8 @@ export {
   type OrganizationPasskeyAssertion,
   type PasskeySignature,
 } from "./internal/public/passkeys";
-export { passkeySiteUrl } from "./internal/public/passkey-site";
+export { organizationSshKeyStep } from "./internal/public/ssh-key-step";
+export { passkeySiteUrl, sitePageUrl } from "./internal/public/passkey-site";
 export { rawEcdsaToDer } from "./internal/public/webauthn";
 export { connectionTables } from "./internal/public/tables";
 export {
@@ -140,6 +149,8 @@ export {
   type LocalConnectorSystem,
   type LocalSystemResource,
   type OnId,
+  type OrganizationPasskeySetupStep,
+  type OrganizationSshKeySetupStep,
   type SetupStep,
   type SignInExpired,
   type SystemCall,

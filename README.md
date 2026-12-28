@@ -180,8 +180,12 @@ last status until a call finds out.
 
 ### Setup steps
 
-`system.setupSteps` lists what a person still has to do at the outside system after signing in, or `[]`. The one kind so
-far is `OrganizationPasskey`: the person adds the organization's passkey as a security key of the account.
+`system.setupSteps` lists what a person still has to do at the outside system after signing in, or `[]`. Two kinds are
+supported:
+
+- `OrganizationPasskey`: the person adds the organization's passkey as a security key of the account.
+- `OrganizationSshKey`: the person adds the organization's SSH public key to the account (for example, as both an
+  Authentication Key and a Signing Key on GitHub).
 
 ```ts
 setupSteps: [{
@@ -193,8 +197,8 @@ setupSteps: [{
 }]
 ```
 
-`organizationPasskeyStep` builds that step, so its link can only be a page at the passkey's own site,
-`https://<rpId>/...`:
+`organizationPasskeyStep` builds an `OrganizationPasskey` step, and `organizationSshKeyStep` builds an
+`OrganizationSshKey` step, each constraining its link to a validated page at the host's own site, `https://<host>/...`:
 
 ```ts
 setupSteps: [organizationPasskeyStep({
@@ -207,19 +211,33 @@ setupSteps: [organizationPasskeyStep({
 })]
 ```
 
-The step has no link where `pagePathSegmentsOf` answers none, or where `passkeySiteUrl` refuses the path. A connector
-declared with an `rpId` that isn't a host name, such as `"https://www.npmjs.com"`, throws when it loads.
+```ts
+setupSteps: [organizationSshKeyStep({
+  step: "sshKey",
+  host: "github.com",
+  keyTitle: ({ organization }) => `Jive - ${organization}`,
+  instructions: ({ organization }) => `Add ${organization}'s SSH public key as both an Authentication Key and a Signing Key`,
+  pagePathSegmentsOf: () => Option.some(["settings", "ssh", "new"]),
+  prove: ({ token, organization, account, sshPublicKey }) => /* succeeds only when the outside system shows sshPublicKey is registered */,
+})]
+```
 
-`passkeySiteUrl({ rpId, pathSegments })` gives `https://<rpId>/<segments>` with each segment written as
-`encodeURIComponent` writes it, so a `/`, `?`, `#` or `@` in an account's name stays inside its segment. It answers
-none when `rpId` isn't a lowercase host name with no scheme, port, path or user, or when a segment is empty, `.` or
-`..`, or holds a control character. So the link can't lead to another host (`//evil.com`, `@evil.com`) or step out of
-the account's page.
+The step has no link where `pagePathSegmentsOf` answers none, or where `sitePageUrl` / `passkeySiteUrl` refuses the
+path. A connector declared with a `rpId` or `host` that isn't a host name, such as `"https://www.npmjs.com"`, throws
+when it loads.
 
-`connection.forOrganization` answers each step in `setup`: its instructions, its link, whether the server gave the
-connector a passkey signer, and when it was completed. `connection.completeSetupStep({ connection, organization, step })`
-runs `prove` and records the step only if it succeeds. The installing server calls it for an owner of the organization.
-Connector code that proves a step in another way records it with `recordSetupStep`.
+`sitePageUrl({ host, pathSegments })` (and `passkeySiteUrl({ rpId, pathSegments })`) gives `https://<host>/<segments>`
+with each segment written as `encodeURIComponent` writes it, so a `/`, `?`, `#` or `@` in an account's name stays inside
+its segment. It answers none when the host isn't a lowercase host name with no scheme, port, path or user, or when a
+segment is empty, `.` or `..`, or holds a control character. So the link can't lead to another host (`//evil.com`,
+`@evil.com`) or step out of the account's page.
+
+`connection.forOrganization` answers each step in `setup`: its instructions, its link, step-specific metadata
+(`signerConfigured` for `OrganizationPasskey`, `keyTitle` for `OrganizationSshKey`), and when it was completed.
+`connection.completeSetupStep({ connection, organization, step, sshPublicKey? })` runs `prove` and records the step only
+if it succeeds. For `OrganizationSshKey` steps, the installing organization server passes its `sshPublicKey` (non-empty);
+calling `completeSetupStep` without it is refused before opening the credential. Connector code that proves a step in
+another way records it with `recordSetupStep`.
 
 ### Signing with the organization's passkey
 

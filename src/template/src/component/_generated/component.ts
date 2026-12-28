@@ -44,7 +44,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       completeSetupStep: FunctionReference<
         "action",
         "internal",
-        { connection: string; organization: string; step: string },
+        {
+          connection: string;
+          organization: string;
+          sshPublicKey?: string;
+          step: string;
+        },
         | { status: "completed" }
         | { status: "missing" }
         | { reason: string; status: "refused" },
@@ -115,15 +120,26 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           connection: string;
           expiresAt: number | null;
           resources: Array<{ provider: string; resourceType: string }>;
-          setup: Array<{
-            _tag: "OrganizationPasskey";
-            completedAt?: number;
-            instructions: string;
-            rpId: string;
-            signerConfigured: boolean;
-            step: string;
-            url?: string;
-          }>;
+          setup: Array<
+            | {
+                _tag: "OrganizationPasskey";
+                completedAt?: number;
+                instructions: string;
+                rpId: string;
+                signerConfigured: boolean;
+                step: string;
+                url?: string;
+              }
+            | {
+                _tag: "OrganizationSshKey";
+                completedAt?: number;
+                instructions: string;
+                keyTitle: string;
+                sshPublicKey?: string;
+                step: string;
+                url?: string;
+              }
+          >;
           status:
             | { _tag: "Connected" }
             | { _tag: "SetupIncomplete"; missing: Array<string> }

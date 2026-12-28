@@ -16,7 +16,7 @@ import {
   type SerializedResourceTypeSchema,
   type SetupDefinition,
 } from "jive-abstract-resource-provider";
-import type { connectedAccount, setupStepAnswer } from "./account";
+import type { completeSetupStepArgs, connectedAccount, setupStepAnswer } from "./account";
 
 const serializedIdArgument = v.object({
   argument: v.string(),
@@ -106,7 +106,7 @@ export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> =
   schema: FunctionReference<"query", "internal", ConnectionApi<Name>["offers"]["_args"], Array<Infer<typeof providerSchema>>, Name>;
   forOrganization: FunctionReference<"query", "internal", { organization: string }, Array<Infer<typeof connectedAccount>>, Name>;
   configurePasskeySigner: FunctionReference<"mutation", "internal", { key: string; organization: string; signer: string }, NothingAnswered, Name>;
-  completeSetupStep: FunctionReference<"action", "internal", { connection: string; organization: string; step: string }, Infer<typeof setupStepAnswer>, Name>;
+  completeSetupStep: FunctionReference<"action", "internal", Infer<typeof completeSetupStepArgs>, Infer<typeof setupStepAnswer>, Name>;
 };
 
 /** What a function that answers nothing answers with, as codegen writes it. */

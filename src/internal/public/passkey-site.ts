@@ -11,27 +11,35 @@ const CONTROL_CHARACTER = /\p{Cc}/u;
 
 const urlOf = Option.liftThrowable((text: string) => new URL(text));
 
-/** `https://<rpId>`, or none when `rpId` is anything but a host name as a URL writes it: lowercase, with no port, path or user. */
-const siteOf = (rpId: string): Option.Option<URL> => Option.filter(urlOf(`https://${rpId}`), (site) => site.host === rpId && site.hostname === rpId);
+/** `https://<host>`, or none when `host` is anything but a host name as a URL writes it: lowercase, with no port, path or user. */
+const siteOf = (host: string): Option.Option<URL> => Option.filter(urlOf(`https://${host}`), (site) => site.host === host && site.hostname === host);
 
 /**
- * The https URL of the page at `rpId`'s site whose path is `pathSegments`, each written as `encodeURIComponent` writes it,
- * or none when that is no page of the site: `rpId` isn't a host name, or a segment is empty, holds a control character, or
+ * The https URL of the page at `host`'s site whose path is `pathSegments`, each written as `encodeURIComponent` writes it,
+ * or none when that is no page of the site: `host` isn't a host name, or a segment is empty, holds a control character, or
  * is one a URL resolves away ("." or "..").
  */
-export const passkeySiteUrl = (input: { readonly rpId: string; readonly pathSegments: ReadonlyArray<string> }): Option.Option<string> => {
+export const sitePageUrl = (input: { readonly host: string; readonly pathSegments: ReadonlyArray<string> }): Option.Option<string> => {
   const maybeEncoded = Option.all(
     input.pathSegments.map((segment) =>
       segment === "" || CONTROL_CHARACTER.test(segment) ? Option.none() : Option.liftThrowable(encodeURIComponent)(segment),
     ),
   );
-  return Option.flatMap(Option.all({ site: siteOf(input.rpId), encoded: maybeEncoded }), ({ site, encoded }) => {
+  return Option.flatMap(Option.all({ site: siteOf(input.host), encoded: maybeEncoded }), ({ site, encoded }) => {
     const pathname = `/${Arr.join(encoded, "/")}`;
     const page = new URL(pathname, site);
     const isPage = page.origin === site.origin && page.pathname === pathname && page.search === "" && page.hash === "";
     return isPage ? Option.some(page.href) : Option.none();
   });
 };
+
+/**
+ * The https URL of the page at `rpId`'s site whose path is `pathSegments`, each written as `encodeURIComponent` writes it,
+ * or none when that is no page of the site: `rpId` isn't a host name, or a segment is empty, holds a control character, or
+ * is one a URL resolves away ("." or "..").
+ */
+export const passkeySiteUrl = (input: { readonly rpId: string; readonly pathSegments: ReadonlyArray<string> }): Option.Option<string> =>
+  sitePageUrl({ host: input.rpId, pathSegments: input.pathSegments });
 
 /**
  * Whether `origin` is exactly an https origin, as a URL serializes it, at `rpId`'s site or a subdomain of it: the origins

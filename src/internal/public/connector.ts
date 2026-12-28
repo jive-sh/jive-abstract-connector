@@ -46,7 +46,7 @@ import {
   type SetupDefinition,
   type TypesOf,
 } from "jive-abstract-resource-provider";
-import { accountStatusOf, connectedAccount, passkeySigner, setupStepAnswer, type SetupStepState } from "./account";
+import { accountStatusOf, completeSetupStepArgs, connectedAccount, passkeySigner, setupStepAnswer, type SetupStepState } from "./account";
 import { answered, conforms, inDeclaredWords, inItsWords, isRefused, refusedBecause, runLocalSystem, runSystem, type NotRan, type Refused } from "./answers";
 import { isAtCreationParent, providerSchema, resourceSetupOf, serializeProviderSchemas } from "./provider-schema";
 import { openCredential, sealCredential, type SealingFailure } from "./sealing";
@@ -829,18 +829,34 @@ function buildConnector<
   /** Each step the system declares, as this organization has it on one account. */
   async function setupOf(ctx: ReadCtx, found: StoredConnection, organization: string): Promise<Array<SetupStepState>> {
     if (setupSteps.length === 0) return [];
-    const [maybeSigner, completed] = await Promise.all([signerOf(ctx, organization), completedStepsOf(ctx, found._id, organization)]);
-    return setupSteps.map(({ _tag, step, rpId, guide }) => {
-      const { instructions, maybeUrl } = guide({ organization, account: found.account });
-      const maybeDone = Arr.findFirst(completed, (one) => one.step === step);
+    const needsPasskeySigner = setupSteps.some((declared) => declared._tag === "OrganizationPasskey");
+    const [maybeSigner, completed] = await Promise.all([
+      needsPasskeySigner ? signerOf(ctx, organization) : Promise.resolve(Option.none()),
+      completedStepsOf(ctx, found._id, organization),
+    ]);
+    return setupSteps.map((declared): SetupStepState => {
+      const maybeDone = Arr.findFirst(completed, (one) => one.step === declared.step);
+      const done = Option.match(maybeDone, { onNone: () => ({}), onSome: ({ completedAt }) => ({ completedAt }) });
+      if (declared._tag === "OrganizationPasskey") {
+        const { instructions, maybeUrl } = declared.guide({ organization, account: found.account });
+        return {
+          _tag: declared._tag,
+          step: declared.step,
+          rpId: declared.rpId,
+          instructions,
+          signerConfigured: Option.isSome(maybeSigner),
+          ...Option.match(maybeUrl, { onNone: () => ({}), onSome: (url) => ({ url }) }),
+          ...done,
+        };
+      }
+      const { keyTitle, instructions, maybeUrl } = declared.guide({ organization, account: found.account });
       return {
-        _tag,
-        step,
-        rpId,
+        _tag: declared._tag,
+        step: declared.step,
+        keyTitle,
         instructions,
-        signerConfigured: Option.isSome(maybeSigner),
         ...Option.match(maybeUrl, { onNone: () => ({}), onSome: (url) => ({ url }) }),
-        ...Option.match(maybeDone, { onNone: () => ({}), onSome: ({ completedAt }) => ({ completedAt }) }),
+        ...done,
       };
     });
   }
@@ -1519,12 +1535,17 @@ function buildConnector<
      * installing server decides who may ask.
      */
     completeSetupStep: action({
-      args: setupStepArgs.fields,
+      args: completeSetupStepArgs.fields,
       returns: setupStepAnswer,
       handler: async (ctx, args) => {
         const { connection: id, organization, step } = args;
         const maybeStep = stepNamed(step);
         if (Option.isNone(maybeStep)) return refusedBecause(`${system.system} has no setup step "${step}"`);
+        const declared = maybeStep.value;
+        const maybeSshPublicKey = Option.filter(Option.fromUndefinedOr(args.sshPublicKey), (key) => key.trim() !== "");
+        if (declared._tag === "OrganizationSshKey" && Option.isNone(maybeSshPublicKey)) {
+          return refusedBecause("this setup step requires the organization's SSH public key");
+        }
         const found = await ctx.runQuery(own.status, { connection: id, organization });
         if (found.status !== "connected") return found;
         const current = await openCurrent({ ctx, connection: id, read: () => storedOf(ctx, { connection: id, organization }) });
@@ -1532,7 +1553,9 @@ function buildConnector<
         const { token, secrets } = current.opened;
         const doing = "checking the setup step";
         const ran = await runSystem(doing, inItsWords(doing, secrets), () =>
-          maybeStep.value.prove({ token, ctx, connection: id, organization, account: found.account }),
+          declared._tag === "OrganizationPasskey"
+            ? declared.prove({ token, ctx, connection: id, organization, account: found.account })
+            : declared.prove({ token, ctx, connection: id, organization, account: found.account, sshPublicKey: Option.getOrThrow(maybeSshPublicKey) }),
         );
         if (!ran.ok) return await refusalOf(ctx, id, current.allowed.connection, ran);
         await ctx.runMutation(own.recordSetupStep, { connection: id, organization, step });

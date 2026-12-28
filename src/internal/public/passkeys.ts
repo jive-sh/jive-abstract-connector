@@ -4,7 +4,7 @@ import { Effect, Option, pipe } from "effect";
 import type { connection } from "jive-abstract-resource-provider";
 import type { passkeySigner, passkeySignerArgs } from "./account";
 import { isPasskeySiteOrigin, passkeySiteUrl } from "./passkey-site";
-import type { SetupStep, SystemCtx, SystemFailure } from "./system";
+import type { OrganizationPasskeySetupStep, SystemCtx, SystemFailure } from "./system";
 import { authenticatorDataFor, clientDataJSONOf, concatBytes, rawEcdsaToDer, sha256 } from "./webauthn";
 
 /**
@@ -109,7 +109,7 @@ export const buildOrganizationPasskeyAssertion = (
   });
 
 /** Who a setup step's `guide` is for. */
-type GuideInput = Parameters<SetupStep<unknown>["guide"]>[0];
+type GuideInput = Parameters<OrganizationPasskeySetupStep<unknown>["guide"]>[0];
 
 /**
  * The `OrganizationPasskey` setup step of a connector whose system takes the organization's passkey as a security key. Its
@@ -124,8 +124,8 @@ export const organizationPasskeyStep = <Token>(input: {
   readonly instructions: (on: GuideInput) => string;
   /** The path of the site's page where the person adds a security key to this account, one segment each, unencoded. */
   readonly pagePathSegmentsOf: (on: GuideInput) => Option.Option<ReadonlyArray<string>>;
-  readonly prove: SetupStep<Token>["prove"];
-}): SetupStep<Token> => {
+  readonly prove: OrganizationPasskeySetupStep<Token>["prove"];
+}): OrganizationPasskeySetupStep<Token> => {
   const { step, rpId, instructions, pagePathSegmentsOf, prove } = input;
   if (Option.isNone(passkeySiteUrl({ rpId, pathSegments: [] }))) throw new Error(`the setup step "${step}" names "${rpId}", which is no site's host name`);
   return {

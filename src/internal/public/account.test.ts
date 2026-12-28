@@ -21,6 +21,7 @@ import {
 } from "../../testing/sample/system";
 import { defineConnector } from "./connector";
 import { buildOrganizationPasskeyAssertion, recordSetupStep, signWithOrganizationPasskey } from "./passkeys";
+import { organizationSshKeyStep } from "./ssh-key-step";
 import { signInExpired } from "./system";
 
 /** What an organization is told about each account: its status, what changes it, and how a setup step is completed. */
@@ -306,6 +307,75 @@ describe("a setup step", () => {
 
   test("two of one name can't be declared", () => {
     expect(() => connectorWith([samplePasskeyStep, samplePasskeyStep])).toThrow("same name");
+  });
+});
+
+describe("an organization SSH key setup step", () => {
+  const SSH_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockOrganizationKeyData12345678901234567890 jive.sh";
+  const seenKeys: Array<string> = [];
+  let maybeAcceptedKey = Option.none<string>();
+
+  const sshStep = organizationSshKeyStep<string>({
+    step: "sshKey",
+    host: SAMPLE_SITE,
+    keyTitle: ({ organization }) => `Jive - ${organization}`,
+    instructions: ({ organization }) => `Add ${organization}'s SSH key as auth and signing`,
+    pagePathSegmentsOf: ({ account }) => (account.id === "account-of-pageless" ? Option.none() : Option.some(["settings", "ssh", "new"])),
+    prove: ({ sshPublicKey }) =>
+      Effect.suspend(() => {
+        seenKeys.push(sshPublicKey);
+        return Option.contains(maybeAcceptedKey, sshPublicKey) ? Effect.void : Effect.fail(failure("the sample is missing that SSH key"));
+      }),
+  });
+  const sshConnector = connectorWith([sshStep]);
+
+  beforeEach(() => {
+    seenKeys.length = 0;
+    maybeAcceptedKey = Option.none();
+    use(
+      startBackend({
+        "/convex/connection.ts": async () => sshConnector.connection,
+        "/convex/repositories.ts": async () => sshConnector.resourceType("repository"),
+      }),
+    );
+  });
+
+  const completeSsh = (connection: string, args: Readonly<Record<string, unknown>> = {}) =>
+    t.action(action("connection:completeSetupStep"), { connection, organization: "org", step: "sshKey", ...args });
+
+  test("lists key title, instructions and url, refuses missing or blank sshPublicKey before calling prove, and completes once proven", async () => {
+    const id = await connect();
+    expect(await statusOf(id)).toEqual({ _tag: "SetupIncomplete", missing: ["sshKey"] });
+    expect(await setupOf(id)).toEqual({
+      _tag: "OrganizationSshKey",
+      step: "sshKey",
+      keyTitle: "Jive - org",
+      instructions: "Add org's SSH key as auth and signing",
+      url: `https://${SAMPLE_SITE}/settings/ssh/new`,
+    });
+    expect(await completeSsh(id)).toEqual({ status: "refused", reason: "this setup step requires the organization's SSH public key" });
+    expect(await completeSsh(id, { sshPublicKey: "   " })).toEqual({ status: "refused", reason: "this setup step requires the organization's SSH public key" });
+    expect(seenKeys).toEqual([]);
+
+    expect(await completeSsh(id, { sshPublicKey: SSH_KEY })).toEqual({ status: "refused", reason: "the sample is missing that SSH key" });
+    expect(seenKeys).toEqual([SSH_KEY]);
+    expect(await statusOf(id)).toEqual({ _tag: "SetupIncomplete", missing: ["sshKey"] });
+
+    maybeAcceptedKey = Option.some(SSH_KEY);
+    expect(await completeSsh(id, { sshPublicKey: SSH_KEY })).toEqual({ status: "completed" });
+    expect(await statusOf(id)).toEqual(CONNECTED);
+    expect(await setupOf(id)).toMatchObject({ _tag: "OrganizationSshKey", completedAt: expect.any(Number) });
+  });
+
+  test("omits url when the account has no page, and isolates completion per organization on shared connections", async () => {
+    expect("url" in (await setupOf(await connect("pageless")))).toBe(false);
+    const org = { organization: "org", reach: ["acme"] };
+    const other = { organization: "other-org", reach: ["other"] };
+    const { connection: id } = connectedIn(await on.share("lasting", [org, other], "owner"));
+    maybeAcceptedKey = Option.some(SSH_KEY);
+    expect(await completeSsh(id, { organization: "org", sshPublicKey: SSH_KEY })).toEqual({ status: "completed" });
+    expect(await statusOf(id, "org")).toEqual(CONNECTED);
+    expect(await statusOf(id, "other-org")).toEqual({ _tag: "SetupIncomplete", missing: ["sshKey"] });
   });
 });
 
