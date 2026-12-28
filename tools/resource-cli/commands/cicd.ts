@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import { auditConvexScans } from "jive-abstract-backend-convex";
-import { runLibraryHook } from "jive-abstract-library";
+import { runLibraryHook, withCiStepTiming } from "jive-abstract-library";
 import { makeCicdCommand, makeDeployCommand, makeDeployPlanCommand, makePipelineCommand } from "../common/command";
 import { resourceModules } from "../modules";
 import type { ResourceAbstract } from "../public/abstract";
@@ -24,12 +24,23 @@ export function cicdCommands(abstract: ResourceAbstract) {
     }),
     function* () {
       const packageJson = yield* (yield* resourceModules.Package).load();
-      yield* (yield* resourceModules.ComponentPackage).build(packageJson);
+      const componentPackage = yield* resourceModules.ComponentPackage;
+      yield* withCiStepTiming(
+        "build:component",
+        Effect.gen(() => componentPackage.build(packageJson)),
+      );
       if (Option.isSome(abstract.contract)) {
-        yield* (yield* resourceModules.Contract).check({
-          contract: abstract.contract.value,
-          abstractPackageName: abstract.abstractPackageName,
-        });
+        const contract = yield* resourceModules.Contract;
+        const contractSpec = abstract.contract.value;
+        yield* withCiStepTiming(
+          "build:contract",
+          Effect.gen(() =>
+            contract.check({
+              contract: contractSpec,
+              abstractPackageName: abstract.abstractPackageName,
+            }),
+          ),
+        );
       }
       yield* Effect.log("Build complete");
     },
@@ -42,8 +53,16 @@ export function cicdCommands(abstract: ResourceAbstract) {
       const packageJson = yield* (yield* resourceModules.Package).load();
       yield* runLibraryHook("audit");
       yield* auditConvexScans({ rootDir: process.cwd(), maybeFiles: Option.none() });
-      yield* (yield* resourceModules.ComponentPackage).checkGeneratedCodeCurrent();
-      yield* (yield* resourceModules.ExampleApp).pushWithBuiltPackage(packageJson);
+      const componentPackage = yield* resourceModules.ComponentPackage;
+      yield* withCiStepTiming(
+        "audit:check-generated",
+        Effect.gen(() => componentPackage.checkGeneratedCodeCurrent()),
+      );
+      const exampleApp = yield* resourceModules.ExampleApp;
+      yield* withCiStepTiming(
+        "audit:example-app",
+        Effect.gen(() => exampleApp.pushWithBuiltPackage(packageJson)),
+      );
       yield* Effect.log("Audit complete");
     },
   );

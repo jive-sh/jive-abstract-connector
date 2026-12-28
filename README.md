@@ -436,7 +436,10 @@ on 0.15.1. None of Jive's own connectors had to change any other code for it. 0.
   on the connector: its type check, its tests, the lint that bans `null` and `undefined`, and the format check. Then it
   enforces `jive-abstract-backend-convex`'s Convex query-scan rules (`no-convex-full-table-scan`,
   `no-convex-unbounded-read`), checks that the committed generated code is current, and pushes the example app with the
-  built package installed to a local Convex backend. A connector needs `@types/bun` in its `devDependencies` and this
+  built package installed to a local Convex backend. When `JIVE_CI_STEP_TIMINGS_FILE` is set by Jive's reusable pipeline,
+  `jive-connector`'s build and audit hooks record per-sub-step durations (`build:component`, `build:contract`,
+  `audit:check-generated`, `audit:example-app`, plus `audit:lint-scans` and `jive-abstract-library`'s audit sub-steps)
+  via `withCiStepTiming`. A connector needs `@types/bun` in its `devDependencies` and this
   `tsconfig.json`:
 
   ```json
