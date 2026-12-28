@@ -139,7 +139,6 @@ async function declarations(): Promise<ReadonlyArray<Entry>> {
 
 async function connections(): Promise<ReadonlyArray<Entry>> {
   const { entries, action, mutation, query, stored, reached } = recorded({ active: false, setupSteps: [] });
-  await query("connection:offers", {});
   await query("connection:types", {});
   await query("connection:schema", {});
   for (const requested of [

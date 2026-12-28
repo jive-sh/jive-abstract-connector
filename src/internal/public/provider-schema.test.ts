@@ -40,7 +40,6 @@ describe("jive-abstract-resource-provider's compatibility and re-exports", () =>
       "job",
       "listedOf",
       "missing",
-      "offer",
       "passkeyApproval",
       "personNeeded",
       "refused",
@@ -78,6 +77,7 @@ describe("jive-abstract-resource-provider's compatibility and re-exports", () =>
     for (const name of sharedExports) {
       expect(connectorPackage[name]).toBe(resourceProvider[name]);
     }
+    expect("offer" in connectorPackage).toBe(false);
   });
 
   test("defineConnector accepts a provider defined directly with jive-abstract-resource-provider", async () => {

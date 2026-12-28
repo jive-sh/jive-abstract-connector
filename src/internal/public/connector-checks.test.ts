@@ -248,10 +248,10 @@ describe("a definition", () => {
 });
 
 describe("what a sign-in requests", () => {
-  test("names the provider that offers it", async () => {
+  test("names the provider that provides it", async () => {
     const requested = [{ provider: "other-host", resourceType: "repository" }];
-    expect(await t.query(query("connection:request"), { requested })).toEqual(refusedFor('sample offers no resource type "repository" of "other-host"'));
-    expect(await on.signIn("lasting", { requested })).toEqual(refusedFor('sample offers no resource type "repository" of "other-host"'));
+    expect(await t.query(query("connection:request"), { requested })).toEqual(refusedFor('sample provides no resource type "repository" of "other-host"'));
+    expect(await on.signIn("lasting", { requested })).toEqual(refusedFor('sample provides no resource type "repository" of "other-host"'));
     expect(exchanges).toEqual([]);
   });
 

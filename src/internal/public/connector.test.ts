@@ -1272,21 +1272,27 @@ describe("requested resources", () => {
     t.action(action("connection:connect"), { requested, organization: "org", reach: ["acme"], blob: JSON.stringify({ code }) });
   const stored = () => t.run(async (ctx) => await ctx.db.query("connections").withIndex("by_creation_time").take(256));
 
-  test("offers every resource type with its provider's label, description and permissions, and types follows them", async () => {
-    expect(await t.query(query("connection:offers"), {})).toEqual([
+  test("exposes every resource type with its provider's label, description and permissions through schema, and types follows them without offers", async () => {
+    expect("offers" in sampleConnector.connection).toBe(false);
+    expect("offers" in sampleConnector).toBe(false);
+    expect("offers" in connection).toBe(false);
+    expect(await t.query(query("connection:schema"), {})).toMatchObject([
       {
         provider: "sample-host",
-        resourceType: "repository",
-        label: "Repositories",
-        description: "Repositories in the account's organizations",
-        permissions: ["read", "provision", "administer"],
-      },
-      {
-        provider: "sample-host",
-        resourceType: "issueTracker",
-        label: "Issue trackers",
-        description: "The issue tracker of each organization",
-        permissions: ["read"],
+        resourceTypes: [
+          {
+            name: "repository",
+            label: "Repositories",
+            description: "Repositories in the account's organizations",
+            permissions: ["read", "provision", "administer"],
+          },
+          {
+            name: "issueTracker",
+            label: "Issue trackers",
+            description: "The issue tracker of each organization",
+            permissions: ["read"],
+          },
+        ],
       },
     ]);
     expect(await t.query(query("connection:types"), {})).toEqual([
@@ -1295,7 +1301,7 @@ describe("requested resources", () => {
     ]);
   });
 
-  test("request answers the system's request and warning for what is requested, in the offers' order", async () => {
+  test("request answers the system's request and warning for what is requested, in the providers' order", async () => {
     expect(await t.query(query("connection:request"), { requested: [ISSUE_TRACKERS, REPOSITORIES] })).toEqual({
       status: "ready",
       request: { scopes: ["repo", "issues"], parameters: {} },
@@ -1350,7 +1356,7 @@ describe("requested resources", () => {
     });
   });
 
-  test("request refuses nothing requested, a type the connector doesn't offer, and a type asked twice", async () => {
+  test("request refuses nothing requested, a type the connector doesn't provide, and a type asked twice", async () => {
     for (const requested of [
       [],
       [{ provider: "sample-host", resourceType: "wiki" }],
@@ -1469,7 +1475,7 @@ describe("requested resources", () => {
     });
   });
 
-  test("a system whose legacy resources its connector doesn't offer can't be defined", () => {
+  test("a system whose legacy resources its connector doesn't provide can't be defined", () => {
     expect(() =>
       defineConnector({
         providers: [sampleHost],
@@ -1549,7 +1555,7 @@ describe("moving a connection to another connector component", () => {
     expect(calls).toEqual([]);
   });
 
-  test("an import refuses resources the connector doesn't offer, or none", async () => {
+  test("an import refuses resources the connector doesn't provide, or none", async () => {
     const value = await exported();
     const target = startBackend(mergedModules);
     expect(await importInto(target, value, { resources: [] })).toEqual({ status: "refused", reason: "a sign-in requests at least one resource type" });

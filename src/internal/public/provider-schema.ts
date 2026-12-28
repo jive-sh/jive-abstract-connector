@@ -97,13 +97,13 @@ export interface ConnectorProviderSchema {
 
 /**
  * `ConnectionApi` (from `jive-abstract-resource-provider`) as this abstract's connectors implement it: `schema`, the
- * read-only query for dynamic CLI and app discovery, which takes no arguments, as `offers` does; `forOrganization` with
+ * read-only query for dynamic CLI and app discovery, which takes no arguments, as `types` does; `forOrganization` with
  * each account's status and setup steps; and the functions the organization's server completes a step and gives its
  * passkey signer with. Each uses `Infer` of its validator so the function reference matches what `convex codegen` emits
  * in `_generated/component.ts`.
  */
-export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> = Omit<ConnectionApi<Name>, "forOrganization"> & {
-  schema: FunctionReference<"query", "internal", ConnectionApi<Name>["offers"]["_args"], Array<Infer<typeof providerSchema>>, Name>;
+export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> = Omit<ConnectionApi<Name>, "forOrganization" | "offers"> & {
+  schema: FunctionReference<"query", "internal", ConnectionApi<Name>["types"]["_args"], Array<Infer<typeof providerSchema>>, Name>;
   forOrganization: FunctionReference<"query", "internal", { organization: string }, Array<Infer<typeof connectedAccount>>, Name>;
   configurePasskeySigner: FunctionReference<"mutation", "internal", { key: string; organization: string; signer: string }, NothingAnswered, Name>;
   completeSetupStep: FunctionReference<"action", "internal", Infer<typeof completeSetupStepArgs>, Infer<typeof setupStepAnswer>, Name>;

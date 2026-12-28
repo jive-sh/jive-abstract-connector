@@ -2,7 +2,7 @@
 
 What every Jive **connector** is written against. A connector links an organization to one outside system, such as
 GitHub, npm or Jira. Its Convex component keeps one sign-in sealed and uses it to serve the resources that account
-offers. This package supplies the provider contract, sign-in and permission checks, and the CLI that builds and
+provides. This package supplies the provider contract, sign-in and permission checks, and the CLI that builds and
 publishes connectors. The organization server installs the component and checks who is asking.
 
 | Package | Is |
@@ -10,7 +10,7 @@ publishes connectors. The organization server installs the component and checks 
 | `jive-abstract-resource-provider` | The base contract for resource provider definitions, ID formats, shared validators, and Convex validator serialization (`jive-abstract-connector` depends on it and re-exports its public API during transition) |
 | `jive-abstract-connector` | The shared connector runtime, sealing/gate functions, device sign-in helpers, and `jive-connector` CLI |
 | `jive-resource-provider-<kind>` / `jive-abstract-resource-provider-<kind>` | The resource types, functions and permissions for a kind of system, such as `jive-resource-provider-observability` or `jive-abstract-resource-provider-git-host` |
-| `jive-connector-<system>` | The component implementing every provider its account offers. For example, `jive-connector-github` implements the git-host and static-site-host providers with one sign-in |
+| `jive-connector-<system>` | The component implementing every provider its account provides. For example, `jive-connector-github` implements the git-host and static-site-host providers with one sign-in |
 
 ## A provider
 
@@ -18,8 +18,9 @@ publishes connectors. The organization server installs the component and checks 
 system has (`resource`), what `update` may change, what `list` is limited to, the permissions an organization may
 grant, the permission each function needs, an optional cross-resource deploy-time `setup` contract, and the type's own
 operations. Each type also requires a plural `label`,
-such as “Repositories”, and a one-line `description`. `connection.offers` returns those fields with the provider,
-resource type and permissions for each type the connector implements.
+such as “Repositories”, and a one-line `description`. `connection.schema` returns those fields with each provider,
+resource type, permissions, operations, and Convex validator schemas (`connection.types` returns the provider, resource
+type, and permissions).
 
 ### Cross-resource `setup` contracts
 
@@ -126,7 +127,7 @@ connection is available and the caller must choose a connection ID.
 // src/component/connector.ts
 export const connector = defineConnector({ providers: [gitHost, staticSiteHost], system, requireAccountActivation: () => false });
 // src/component/connection.ts
-export const { offers, status, forOrganization, types, schema, forget, allow, issue, sealedOf, exportSealed, beginRefresh, reseal, releaseRefresh, expireSignIn, recordSetupStep, configurePasskeySigner, passkeySignerOf } = connector.connection;
+export const { status, forOrganization, types, schema, forget, allow, issue, sealedOf, exportSealed, beginRefresh, reseal, releaseRefresh, expireSignIn, recordSetupStep, configurePasskeySigner, passkeySignerOf } = connector.connection;
 export const completeSetupStep: typeof connector.connection.completeSetupStep = connector.connection.completeSetupStep;
 export const connect: typeof connector.connection.connect = connector.connection.connect;
 export const request: typeof connector.connection.request = connector.connection.request;
@@ -328,7 +329,8 @@ decodes them with it.
 
 ### Requested resources
 
-A sign-in requests a list of `{ provider, resourceType }` pairs from `connection.offers`. Each selected type requests
+A sign-in requests a list of `{ provider, resourceType }` pairs from the providers and resource types declared in
+`connection.schema` (or `connection.types`). Each selected type requests
 all the permissions it declares. The system's `credentialFor({ requested })` specifies what to ask the outside system
 for and explains what the resulting credential can do. Call `connection.request({ requested })` to preview that warning.
 When the user is replacing a sign-in for the same account, pass `replacing: { connection, organization }` with the

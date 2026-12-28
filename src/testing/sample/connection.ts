@@ -3,7 +3,6 @@ import { connector } from "./connector";
 export const {
   connect,
   request,
-  offers,
   store,
   status,
   ofOrganization,

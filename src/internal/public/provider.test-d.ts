@@ -77,6 +77,8 @@ export type TemplateMatchesConnectorConnectionApi = Check<
   >
 >;
 export type ConnectorContractHasTheConnectorsConnectionApi = Check<Equal<Component["connection"], ConnectorConnectionApi<"resource">>>;
+export type ConnectorConnectionHasNoOffers = Check<Equal<"offers" extends keyof ConnectorConnectionApi<"resource"> ? true : false, false>>;
+export type TemplateConnectionHasNoOffers = Check<Equal<"offers" extends keyof TemplateComponentApi<"resource">["connection"] ? true : false, false>>;
 
 /** A resource type declaring an optional `setup` contract with required and optional linked cross-resource arguments. */
 type PackageResource = VObject<{ id: string; name: string }, { id: VString; name: VString }>;

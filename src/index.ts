@@ -46,7 +46,6 @@ export {
   KindSchema,
   listedOf,
   missing,
-  offer,
   OPERATION_DEFAULTS,
   operationExecutionOf,
   OperationExecutionSchema,
@@ -179,3 +178,14 @@ export {
   type DeviceSignInOptions,
   type DeviceSignInStart,
 } from "./internal/public/device-sign-in";
+export {
+  ConformanceFailure,
+  guardLoopbackOnlyFetch,
+  runConnectorConformance,
+  type ConformanceAccountKind,
+  type ConformanceBackend,
+  type ConformanceGrant,
+  type ConnectorConformanceReport,
+  type ConnectorConformanceSpec,
+  type LoopbackGuardOptions,
+} from "./internal/public/conformance";

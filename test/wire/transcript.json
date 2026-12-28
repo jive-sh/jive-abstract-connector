@@ -34,17 +34,6 @@
    }
   },
   {
-   "step": "declares connection:offers",
-   "value": {
-    "kind": [
-     "isQuery",
-     "isPublic"
-    ],
-    "args": "{\"type\":\"object\",\"value\":{}}",
-    "returns": "{\"type\":\"array\",\"value\":{\"type\":\"object\",\"value\":{\"provider\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"resourceType\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"label\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"description\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"permissions\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"string\"}},\"optional\":false}}}}"
-   }
-  },
-  {
    "step": "declares connection:store",
    "value": {
     "kind": [
@@ -535,31 +524,6 @@
  ],
  "connections": [
   {
-   "step": "connection:offers {}",
-   "value": [
-    {
-     "description": "Repositories in the account's organizations",
-     "label": "Repositories",
-     "permissions": [
-      "read",
-      "provision",
-      "administer"
-     ],
-     "provider": "sample-host",
-     "resourceType": "repository"
-    },
-    {
-     "description": "The issue tracker of each organization",
-     "label": "Issue trackers",
-     "permissions": [
-      "read"
-     ],
-     "provider": "sample-host",
-     "resourceType": "issueTracker"
-    }
-   ]
-  },
-  {
    "step": "connection:types {}",
    "value": [
     {
@@ -860,7 +824,7 @@
   {
    "step": "connection:request {\"requested\":[{\"provider\":\"sample-host\",\"resourceType\":\"wiki\"}]}",
    "value": {
-    "reason": "sample offers no resource type \"wiki\" of \"sample-host\"",
+    "reason": "sample provides no resource type \"wiki\" of \"sample-host\"",
     "status": "refused"
    }
   },

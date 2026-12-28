@@ -30,7 +30,6 @@ import {
   job,
   listedOf,
   missing,
-  offer,
   operationExecutionOf,
   personNeeded,
   refused,
@@ -74,7 +73,7 @@ import type {
  * export default defineSchema({ ...connectionTables });
  * // src/component/connection.ts
  * export const request: typeof connector.connection.request = connector.connection.request;
- * export const offers = connector.connection.offers;
+ * export const types = connector.connection.types;
  * // src/component/repositories.ts
  * export const { create, get, list, update, remove, archiveLink } = connector.resourceType("repository");
  * ```
@@ -386,7 +385,13 @@ function buildConnector<
   }
   if (new Set(setupSteps.map(({ step }) => step)).size !== setupSteps.length) throw new Error("two setup steps of one connector have the same name");
   /** Each resource type a sign-in may request, in the providers' order: the single list every other list here follows. */
-  const offers: ReadonlyArray<Infer<typeof offer>> = providers.flatMap((provider) =>
+  const resourceTypes: ReadonlyArray<{
+    readonly provider: string;
+    readonly resourceType: string;
+    readonly label: string;
+    readonly description: string;
+    readonly permissions: ReadonlyArray<string>;
+  }> = providers.flatMap((provider) =>
     Object.entries<AnyType>(provider.resourceTypes).map(([resourceType, type]) => ({
       provider: provider.kind,
       resourceType,
@@ -397,34 +402,37 @@ function buildConnector<
   );
   /** Serialized providers and resource types with Convex validator JSON, served by `connection.schema`. */
   const providerSchemas = serializeProviderSchemas(providers);
-  const isOffered = (asked: ResourceTypeRef): boolean => offers.some((one) => one.provider === asked.provider && one.resourceType === asked.resourceType);
-  /** The offer of a resource type, by its name alone: names are unique across providers. */
-  const offerNamed = (resourceType: string): Option.Option<Infer<typeof offer>> => Arr.findFirst(offers, (one) => one.resourceType === resourceType);
+  const hasResourceType = (asked: ResourceTypeRef): boolean =>
+    resourceTypes.some((one) => one.provider === asked.provider && one.resourceType === asked.resourceType);
+  /** A resource type's metadata by its name alone: names are unique across providers. */
+  const resourceTypeNamed = (resourceType: string) => Arr.findFirst(resourceTypes, (one) => one.resourceType === resourceType);
   /** A resource type as a person is shown it. */
-  const labelOf = (resourceType: string): string => Option.match(offerNamed(resourceType), { onNone: () => resourceType, onSome: ({ label }) => label });
+  const labelOf = (resourceType: string): string => Option.match(resourceTypeNamed(resourceType), { onNone: () => resourceType, onSome: ({ label }) => label });
 
-  /** The requested types, in offers order: refused when empty, when one isn't offered, or when one is asked twice. */
+  /** The requested types, in providers' order: refused when empty, when one isn't provided, or when one is asked twice. */
   const requestedOf = (requested: ReadonlyArray<ResourceTypeRef>): Array<ResourceTypeRef> | Refused => {
     if (requested.length === 0) return refusedBecause(NOTHING_REQUESTED);
-    const maybeUnknown = Arr.findFirst(requested, (asked) => !isOffered(asked));
+    const maybeUnknown = Arr.findFirst(requested, (asked) => !hasResourceType(asked));
     if (Option.isSome(maybeUnknown))
-      return refusedBecause(`${system.system} offers no resource type "${maybeUnknown.value.resourceType}" of "${maybeUnknown.value.provider}"`);
-    const chosen = offers.filter((one) => requested.some((asked) => asked.provider === one.provider && asked.resourceType === one.resourceType));
+      return refusedBecause(`${system.system} provides no resource type "${maybeUnknown.value.resourceType}" of "${maybeUnknown.value.provider}"`);
+    const chosen = resourceTypes.filter((one) => requested.some((asked) => asked.provider === one.provider && asked.resourceType === one.resourceType));
     if (chosen.length !== requested.length) return refusedBecause("a resource type is requested more than once");
     return chosen.map(({ provider, resourceType }) => ({ provider, resourceType }));
   };
 
   const legacyResources = isLocalSystem(system)
-    ? offers.map(({ provider, resourceType }) => ({ provider, resourceType }))
+    ? resourceTypes.map(({ provider, resourceType }) => ({ provider, resourceType }))
     : requestedOf(system.legacyResources);
-  if (isRefused(legacyResources)) throw new Error(`the system's legacyResources aren't resource types its connector offers: ${legacyResources.reason}`);
+  if (isRefused(legacyResources)) throw new Error(`the system's legacyResources aren't resource types its connector provides: ${legacyResources.reason}`);
 
   /** The resource types a stored connection serves. */
   const enabledOf = (found: StoredConnection): ReadonlyArray<ResourceTypeRef> =>
     Option.getOrElse(Option.fromUndefinedOr(found.resources), () => legacyResources);
 
   const enables = (found: StoredConnection, resourceType: string): boolean =>
-    Option.exists(offerNamed(resourceType), ({ provider }) => enabledOf(found).some((one) => one.provider === provider && one.resourceType === resourceType));
+    Option.exists(resourceTypeNamed(resourceType), ({ provider }) =>
+      enabledOf(found).some((one) => one.provider === provider && one.resourceType === resourceType),
+    );
 
   /** Whether the connection enables the recorded resource's type and reaches its id, which is written as the type writes it. */
   const serves = (found: StoredConnection, reach: ReadonlyArray<string>, { resourceType, id }: Infer<typeof storedTarget>): boolean =>
@@ -1110,7 +1118,7 @@ function buildConnector<
         if (Option.isNone(maybeConnection)) return refusedBecause(NO_CONNECTION);
 
         const enabled = enabledOf(maybeConnection.value.found);
-        const dropped = offers
+        const dropped = resourceTypes
           .filter(
             ({ provider, resourceType }) =>
               enabled.some((one) => one.provider === provider && one.resourceType === resourceType) &&
@@ -1122,11 +1130,6 @@ function buildConnector<
         const labels = new Intl.ListFormat("en", { type: "conjunction" }).format(dropped);
         return { ...asked, warning: `${asked.warning} If you replace this sign-in, you’ll lose access to ${labels}.` };
       },
-    }),
-    offers: query({
-      args: {},
-      returns: v.array(offer),
-      handler: async () => offers.map((one) => ({ ...one, permissions: [...one.permissions] })),
     }),
     store: internalMutation({
       args: storeArgs.fields,
@@ -1241,7 +1244,7 @@ function buildConnector<
     types: query({
       args: {},
       returns: v.array(v.object({ provider: v.string(), type: v.string(), permissions: v.array(v.string()) })),
-      handler: async () => offers.map(({ provider, resourceType, permissions }) => ({ provider, type: resourceType, permissions: [...permissions] })),
+      handler: async () => resourceTypes.map(({ provider, resourceType, permissions }) => ({ provider, type: resourceType, permissions: [...permissions] })),
     }),
     /** The providers and serialized resource-type schemas the connector implements, for dynamic CLI and app discovery. */
     schema: query({
@@ -1901,7 +1904,6 @@ function buildConnector<
   return {
     /** The providers the connector implements: what the build checks the component's functions against. */
     providers,
-    offers,
     /** What the system is asked for to cover `requested`, as `connection.request` answers it; for a connector's own sign-in code. */
     request,
     maintainStoredResource,
