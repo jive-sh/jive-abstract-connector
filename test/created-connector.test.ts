@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Record } from "effect";
-import { currentEnvironment } from "jive-abstract-library";
+import { CI_STEP_TIMINGS_ENV, CI_TELEMETRY_ACTIVE_ENV, CI_TELEMETRY_DISABLED_ENV, currentEnvironment } from "jive-abstract-library";
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -27,11 +27,23 @@ const bin = join(scratch, "bin");
 mkdirSync(bin);
 writeFileSync(join(bin, "bunx"), '#!/bin/sh\necho "bunx $*"\n');
 chmodSync(join(bin, "bunx"), 0o755);
-/** This process's environment without a Convex credential: no test here may reach a deployment. */
-const environment = Record.map(
-  Record.filter(currentEnvironment(), (_, name) => !name.startsWith("CONVEX_")),
-  (value, name) => (name === "PATH" ? `${bin}:${value}` : value),
-);
+const ISOLATED_CI_ENV_VARS = new Set([
+  "CI",
+  "GITHUB_ACTIONS",
+  "GITHUB_TOKEN",
+  "ACTIONS_ID_TOKEN_REQUEST_URL",
+  "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+  CI_STEP_TIMINGS_ENV,
+  CI_TELEMETRY_ACTIVE_ENV,
+]);
+/** This process's environment without Convex credentials or outer CI/telemetry vars so nested audits run deterministically. */
+const environment = {
+  ...Record.map(
+    Record.filter(currentEnvironment(), (_, name) => !name.startsWith("CONVEX_") && !ISOLATED_CI_ENV_VARS.has(name)),
+    (value, name) => (name === "PATH" ? `${bin}:${value}` : value),
+  ),
+  [CI_TELEMETRY_DISABLED_ENV]: "1",
+};
 
 async function run(command: ReadonlyArray<string>, cwd: string): Promise<{ readonly exitCode: number; readonly output: string }> {
   const child = Bun.spawn([...command], { cwd, env: environment, stdin: "ignore", stdout: "pipe", stderr: "pipe" });

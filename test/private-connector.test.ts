@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { Option, Record, Schema } from "effect";
-import { currentEnvironment } from "jive-abstract-library";
+import { CI_STEP_TIMINGS_ENV, CI_TELEMETRY_ACTIVE_ENV, CI_TELEMETRY_DISABLED_ENV, currentEnvironment } from "jive-abstract-library";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -47,12 +47,24 @@ function newConnector(input: { readonly name: string; readonly fields: object })
   return connector;
 }
 
+const ISOLATED_CI_ENV_VARS = new Set([
+  "NPM_TOKEN",
+  "CI",
+  "GITHUB_ACTIONS",
+  "GITHUB_TOKEN",
+  "ACTIONS_ID_TOKEN_REQUEST_URL",
+  "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+  CI_STEP_TIMINGS_ENV,
+  CI_TELEMETRY_ACTIVE_ENV,
+]);
+
 async function runHook(input: { readonly connector: string; readonly hook: string }) {
   // Async spawn: the registry is served from this process, so a synchronous spawn would block it.
   const child = Bun.spawn(["bun", CLI, "cicd", input.hook], {
     cwd: input.connector,
     env: {
-      ...Record.remove(currentEnvironment(), "NPM_TOKEN"),
+      ...Record.filter(currentEnvironment(), (_, name) => !ISOLATED_CI_ENV_VARS.has(name)),
+      [CI_TELEMETRY_DISABLED_ENV]: "1",
       // npm keeps a compile cache in the temporary folder.
       TMPDIR: scratch,
       JIVE_DEPLOY_ENVIRONMENT: "latest",

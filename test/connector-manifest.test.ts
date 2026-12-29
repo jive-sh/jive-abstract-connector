@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { defineComponent } from "convex/server";
 import { v } from "convex/values";
 import { Effect, Option, Record, Result, Schema, pipe } from "effect";
+import { CI_TELEMETRY_DISABLED_ENV, currentEnvironment } from "jive-abstract-library";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { connectorAbstract } from "../src/internal/cli/abstract";
@@ -231,6 +232,7 @@ describe("the build", () => {
       writeFileSync(join(root, "src/component/_generated/component.ts"), "export type ComponentApi = {};\n");
       const built = Bun.spawnSync(["bun", resolve(import.meta.dir, "../src/entrypoints/jive-connector.ts"), "cicd", "build"], {
         cwd: root,
+        env: { ...currentEnvironment(), [CI_TELEMETRY_DISABLED_ENV]: "1" },
         stdout: "pipe",
         stderr: "pipe",
       });
