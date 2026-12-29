@@ -16,13 +16,91 @@ export interface ConnectorConnectDeclaration {
   readonly steps: ConnectorSignInSteps;
 }
 
+/** Lowercase slug pattern for connection option IDs (e.g. "personal-account", "jive-app"). */
+export const CONNECTION_OPTION_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/** Implicit option ID used when normalizing a single-option `Offered` sign-in via `connectionOptionsOf`. */
+export const DEFAULT_CONNECTION_OPTION_ID = "default";
+
+/** One named way to connect a system (for example, "personal-account" OAuth vs "jive-app" GitHub App). */
+export interface ConnectorConnectionOption {
+  /** Unique lowercase slug identifier (e.g. "personal-account", "jive-app"). */
+  readonly id: string;
+  /** Short human-readable title shown in UIs and CLIs (e.g. "Personal account", "Jive GitHub App"). */
+  readonly label: string;
+  /** One-line explanation of when to choose this option. */
+  readonly description: string;
+  /** Inputs and interactive sign-in steps for this option. */
+  readonly declaration: ConnectorConnectDeclaration;
+}
+
 /**
  * Whether a person can sign in to the system from Jive, and how. `None` marks an org-local connector that stores all
- * state in its own Convex component tables and requires no external account or credential. Plain data rather than an
- * `Option`: an organization's convex.config.ts bundles a connector's identity, and an `Option` would bring Effect with it.
+ * state in its own Convex component tables and requires no external account or credential. `Offered` declares a single
+ * sign-in flow; `Options` declares one or more named connection options (such as personal OAuth vs a GitHub App).
+ * Plain data rather than an `Option`: an organization's convex.config.ts bundles a connector's identity, and an `Option`
+ * would bring Effect with it.
  */
 export type ConnectorSignIn =
-  { readonly _tag: "NotOffered" } | { readonly _tag: "None" } | { readonly _tag: "Offered"; readonly declaration: ConnectorConnectDeclaration };
+  | { readonly _tag: "NotOffered" }
+  | { readonly _tag: "None" }
+  | { readonly _tag: "Offered"; readonly declaration: ConnectorConnectDeclaration }
+  | { readonly _tag: "Options"; readonly options: ReadonlyArray<ConnectorConnectionOption> };
+
+/** Whether `id` is a valid lowercase slug connection option identifier. */
+export const isValidConnectionOptionId = (id: string): boolean => CONNECTION_OPTION_ID_PATTERN.test(id);
+
+/** Validates a connector's declared connection options (at least one, unique lowercase slug IDs, non-empty label/description). */
+export const validateConnectionOptions = (
+  options: ReadonlyArray<ConnectorConnectionOption>,
+): { readonly valid: true } | { readonly valid: false; readonly reason: string } => {
+  if (options.length === 0) {
+    return { valid: false, reason: "connection options must include at least one option" };
+  }
+  const seen = new Set<string>();
+  for (const option of options) {
+    if (!isValidConnectionOptionId(option.id)) {
+      return {
+        valid: false,
+        reason: `connection option id "${option.id}" must be a lowercase slug matching ${CONNECTION_OPTION_ID_PATTERN.source}`,
+      };
+    }
+    if (seen.has(option.id)) {
+      return { valid: false, reason: `duplicate connection option id "${option.id}"` };
+    }
+    seen.add(option.id);
+    if (option.label.trim().length === 0) {
+      return { valid: false, reason: `connection option "${option.id}" must have a non-empty label` };
+    }
+    if (option.description.trim().length === 0) {
+      return { valid: false, reason: `connection option "${option.id}" must have a non-empty description` };
+    }
+  }
+  return { valid: true };
+};
+
+/**
+ * Normalizes any `ConnectorSignIn` into a plain list of `ConnectorConnectionOption`s so organization servers, CLIs, and
+ * apps can handle single-option (`Offered`) and multi-option (`Options`) connectors uniformly.
+ */
+export const connectionOptionsOf = (signIn: ConnectorSignIn): ReadonlyArray<ConnectorConnectionOption> => {
+  switch (signIn._tag) {
+    case "NotOffered":
+    case "None":
+      return [];
+    case "Offered":
+      return [
+        {
+          id: DEFAULT_CONNECTION_OPTION_ID,
+          label: "Default",
+          description: "Connect with the default sign-in method.",
+          declaration: signIn.declaration,
+        },
+      ];
+    case "Options":
+      return [...signIn.options];
+  }
+};
 
 /**
  * What a sign-in may act on. `account`: everything the account holds. `repositoryOwner`: only what belongs to the git

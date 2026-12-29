@@ -233,3 +233,230 @@ describe("defineDeviceSignIn multi-origin support (US and EU)", () => {
     expect(await t.run((ctx) => ctx.db.query("deviceSignIns").withIndex("by_creation_time").take(256))).toEqual([]);
   });
 });
+
+describe("defineDeviceSignIn multi-option support", () => {
+  const OAUTH_URL = "https://github.com/login/device";
+  const APP_URL = "https://github.com/apps/jive-sh/installations/new";
+
+  function setupMultiOption() {
+    const startedWith: Array<{
+      readonly method: string;
+      readonly owner: string;
+      readonly organization: string;
+      readonly inputs: Readonly<Record<string, string>>;
+    }> = [];
+    const approvedWith: Array<{ readonly method: string; readonly deviceCode: string; readonly organization: string }> = [];
+    const deviceSignIn = defineDeviceSignIn({
+      system: "github",
+      name: "GitHub",
+      maybeSealingKey: () => Option.some(CONNECTION_KEY),
+      methods: {
+        "personal-account": {
+          verification: DeviceVerification.Page({ url: OAUTH_URL }),
+          begin: async ({ owner, organization, inputs }) => {
+            startedWith.push({ method: "personal-account", owner, organization, inputs });
+            return {
+              status: "granted",
+              grant: {
+                userCode: "OAUTH-1234",
+                deviceCode: "oauth-device-code",
+                expiresAt: Date.now() + 600_000,
+                intervalMs: 1_000,
+                maybeVerificationUrl: Option.none(),
+                maybeVerificationUrlComplete: Option.none(),
+              },
+            };
+          },
+          approve: async (_ctx, { deviceCode, organization }) => {
+            approvedWith.push({ method: "personal-account", deviceCode, organization });
+            return { status: "connected", account: "octocat", maybeConnectionId: Option.some("conn-oauth"), maybePreviousNotEnded: Option.none() };
+          },
+        },
+        "jive-app": {
+          verification: DeviceVerification.Page({ url: APP_URL }),
+          begin: async ({ owner, organization, inputs }) => {
+            startedWith.push({ method: "jive-app", owner, organization, inputs });
+            return {
+              status: "granted",
+              grant: {
+                userCode: "",
+                deviceCode: "app-install-state",
+                expiresAt: Date.now() + 600_000,
+                intervalMs: 1_000,
+                maybeVerificationUrl: Option.some(APP_URL),
+                maybeVerificationUrlComplete: Option.some(APP_URL),
+              },
+            };
+          },
+          approve: async (_ctx, { deviceCode, organization }) => {
+            approvedWith.push({ method: "jive-app", deviceCode, organization });
+            return { status: "connected", account: "jive-sh[bot] (acme)", maybeConnectionId: Option.some("conn-app"), maybePreviousNotEnded: Option.none() };
+          },
+        },
+      },
+    });
+    const t = convexTest(deviceSchema, {
+      "/convex/_generated/api.js": async () => ({}),
+      "/convex/deviceSignIn.ts": async () => deviceSignIn,
+    });
+    return { t, startedWith, approvedWith };
+  }
+
+  test("refuses missing or unknown method naming valid option IDs", async () => {
+    const { t, startedWith } = setupMultiOption();
+    expect(
+      await t.action(action("deviceSignIn:start"), {
+        owner: "user-1",
+        organization: "org-1",
+        requested: REQUESTED,
+      }),
+    ).toEqual({
+      status: "refused",
+      reason: "GitHub requires a connection option (method); valid options: personal-account, jive-app.",
+    });
+    expect(
+      await t.action(action("deviceSignIn:start"), {
+        owner: "user-1",
+        organization: "org-1",
+        requested: REQUESTED,
+        method: "pat",
+      }),
+    ).toEqual({
+      status: "refused",
+      reason: 'GitHub has no connection option "pat"; valid options: personal-account, jive-app.',
+    });
+    expect(startedWith).toEqual([]);
+  });
+
+  test("dispatches start, present, and poll to the chosen option and distinguishes methods during concurrent starts", async () => {
+    const { t, startedWith, approvedWith } = setupMultiOption();
+    const appStart = await t.action(action("deviceSignIn:start"), {
+      owner: "user-1",
+      organization: "org-1",
+      inputs: { organization: "acme" },
+      requested: REQUESTED,
+      method: "jive-app",
+    });
+    expect(appStart).toMatchObject({
+      status: "started",
+      userCode: "",
+      verificationUrl: APP_URL,
+      verificationUrlComplete: APP_URL,
+    });
+    const appRequestId = requestIdIn(appStart);
+    expect(startedWith).toEqual([{ method: "jive-app", owner: "user-1", organization: "org-1", inputs: { organization: "acme" } }]);
+
+    // Re-starting the same method re-shows the existing sign-in; starting a different method is busy.
+    expect(
+      await t.action(action("deviceSignIn:start"), {
+        owner: "user-1",
+        organization: "org-1",
+        requested: REQUESTED,
+        method: "jive-app",
+      }),
+    ).toMatchObject({ status: "started", requestId: appRequestId, verificationUrl: APP_URL });
+    expect(
+      await t.action(action("deviceSignIn:start"), {
+        owner: "user-1",
+        organization: "org-1",
+        requested: REQUESTED,
+        method: "personal-account",
+      }),
+    ).toEqual({ status: "refused", reason: "A GitHub sign-in is already in progress for this account." });
+    expect(
+      await t.query(query("deviceSignIn:present"), {
+        owner: "user-1",
+        organization: "org-1",
+        requestId: appRequestId,
+      }),
+    ).toMatchObject({ status: "started", requestId: appRequestId, verificationUrl: APP_URL, verificationUrlComplete: APP_URL });
+
+    // Advance pollAt and verify poll dispatches to jive-app's approve handler.
+    await t.run(async (ctx) => {
+      for (const { _id, state } of await ctx.db.query("deviceSignIns").withIndex("by_creation_time").take(256)) {
+        if (state.status === "waiting") await ctx.db.patch(_id, { state: { ...state, pollAt: Date.now() - 1 } });
+      }
+    });
+    expect(
+      await t.action(action("deviceSignIn:poll"), {
+        owner: "user-1",
+        requestId: appRequestId,
+        organization: "org-1",
+        uses: [{ organization: "org-1", reach: ["acme"] }],
+      }),
+    ).toEqual({ status: "connected", account: "jive-sh[bot] (acme)", connectionId: "conn-app" });
+    expect(approvedWith).toEqual([{ method: "jive-app", deviceCode: "app-install-state", organization: "org-1" }]);
+
+    // After finishing jive-app, personal-account can start and poll cleanly.
+    const oauthStart = await t.action(action("deviceSignIn:start"), {
+      owner: "user-1",
+      organization: "org-1",
+      requested: REQUESTED,
+      method: "personal-account",
+    });
+    expect(oauthStart).toMatchObject({ status: "started", userCode: "OAUTH-1234", verificationUrl: OAUTH_URL });
+    const oauthRequestId = requestIdIn(oauthStart);
+    await t.run(async (ctx) => {
+      for (const { _id, state } of await ctx.db.query("deviceSignIns").withIndex("by_creation_time").take(256)) {
+        if (state.status === "waiting") await ctx.db.patch(_id, { state: { ...state, pollAt: Date.now() - 1 } });
+      }
+    });
+    expect(
+      await t.action(action("deviceSignIn:poll"), {
+        owner: "user-1",
+        requestId: oauthRequestId,
+        organization: "org-1",
+        uses: [{ organization: "org-1", reach: ["acme"] }],
+      }),
+    ).toEqual({ status: "connected", account: "octocat", connectionId: "conn-oauth" });
+    expect(approvedWith).toEqual([
+      { method: "jive-app", deviceCode: "app-install-state", organization: "org-1" },
+      { method: "personal-account", deviceCode: "oauth-device-code", organization: "org-1" },
+    ]);
+  });
+
+  test("single-option legacy defineDeviceSignIn accepts omitted or default method and refuses unknown method", async () => {
+    const t = setup(DeviceVerification.Page({ url: OAUTH_URL }), noPages);
+    expect(
+      await t.action(action("deviceSignIn:start"), {
+        owner: "user-1",
+        organization: "org-1",
+        requested: REQUESTED,
+        method: "unknown",
+      }),
+    ).toEqual({ status: "refused", reason: 'Maple does not support connection option "unknown".' });
+    expect(
+      await t.action(action("deviceSignIn:start"), {
+        owner: "user-1",
+        organization: "org-1",
+        requested: REQUESTED,
+        method: "default",
+      }),
+    ).toMatchObject({ status: "started", verificationUrl: OAUTH_URL });
+  });
+
+  test("throws at startup on empty methods or invalid method slug", () => {
+    expect(() =>
+      defineDeviceSignIn({
+        system: "github",
+        name: "GitHub",
+        maybeSealingKey: () => Option.some(CONNECTION_KEY),
+        methods: {},
+      }),
+    ).toThrow("must declare at least one method");
+    expect(() =>
+      defineDeviceSignIn({
+        system: "github",
+        name: "GitHub",
+        maybeSealingKey: () => Option.some(CONNECTION_KEY),
+        methods: {
+          InvalidSlug: {
+            verification: DeviceVerification.Page({ url: OAUTH_URL }),
+            begin: async () => ({ status: "failed" }),
+            approve: async () => ({ status: "expired" }),
+          },
+        },
+      }),
+    ).toThrow('invalid method id "InvalidSlug"');
+  });
+});

@@ -9,6 +9,7 @@ export const {
   forOrganization,
   types,
   schema,
+  options,
   disconnect,
   forget,
   allow,

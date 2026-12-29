@@ -14,6 +14,8 @@ export const CONNECTOR_MANIFEST_KEY = "connector";
 const Identifier = Schema.String.check(Schema.isPattern(/^[A-Za-z_$][\w$]*$/));
 /** An environment variable's name, as Convex takes it. */
 const VariableName = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/));
+const ConnectionOptionId = Schema.String.check(Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/));
+const NonEmptyText = Schema.String.check(Schema.makeFilter((value) => value.trim().length > 0));
 
 export const ConnectorManifestSchema = Schema.Struct({
   /** The main entry's export that is the connector's `ConnectorIdentity`, such as `githubIdentity`. */
@@ -38,6 +40,22 @@ const ConnectorSignInStepsSchema = Schema.Union([
   Schema.Tuple([Schema.Struct({ kind: Schema.Literal("done") })]),
 ]);
 
+const ConnectorConnectDeclarationSchema = Schema.Struct({
+  inputs: Schema.Array(ConnectorInputSchema),
+  steps: ConnectorSignInStepsSchema,
+});
+
+const ConnectorConnectionOptionSchema = Schema.Struct({
+  id: ConnectionOptionId,
+  label: NonEmptyText,
+  description: NonEmptyText,
+  declaration: ConnectorConnectDeclarationSchema,
+});
+
+const UniqueConnectionOptionsSchema = Schema.Array(ConnectorConnectionOptionSchema).check(
+  Schema.makeFilter((options) => options.length > 0 && new Set(options.map(({ id }) => id)).size === options.length),
+);
+
 /**
  * `ConnectorIdentity` (`src/internal/public/declaration.ts`) checked as a value, which the build needs and the
  * interface alone can't give; `connector-manifest.test-d.ts` holds the two types equal. An identity may carry more
@@ -51,7 +69,11 @@ export const ConnectorIdentitySchema = Schema.Struct({
     Schema.Struct({ _tag: Schema.Literal("None") }),
     Schema.Struct({
       _tag: Schema.Literal("Offered"),
-      declaration: Schema.Struct({ inputs: Schema.Array(ConnectorInputSchema), steps: ConnectorSignInStepsSchema }),
+      declaration: ConnectorConnectDeclarationSchema,
+    }),
+    Schema.Struct({
+      _tag: Schema.Literal("Options"),
+      options: UniqueConnectionOptionsSchema,
     }),
   ]),
   reach: Schema.Literals(["account", "repositoryOwner"]),

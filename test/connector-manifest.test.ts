@@ -128,6 +128,50 @@ describe("the jive.connector block, from a built connector's modules", () => {
     expect(Result.isFailure(read) && read.failure).toContain("must be names an organization can import and mount");
   });
 
+  test("takes a multi-option identity with signIn Options and validates option IDs, uniqueness, and labels", () => {
+    const personalOption = {
+      id: "personal-account",
+      label: "Personal account",
+      description: "Sign in with OAuth device authorization",
+      declaration: { inputs: [], steps: [{ kind: "device-code" as const }, { kind: "done" as const }] },
+    };
+    const appOption = {
+      id: "jive-app",
+      label: "Jive GitHub App",
+      description: "Install the jive.sh GitHub App",
+      declaration: {
+        inputs: [{ name: "organization", input: { _tag: "FreeText" as const } }],
+        steps: [{ kind: "device-code" as const }, { kind: "done" as const }],
+      },
+    };
+    const dualOptionGithub = {
+      ...githubIdentity,
+      signIn: {
+        _tag: "Options" as const,
+        options: [personalOption, appOption],
+      },
+    };
+    expect(connectorManifestOf({ entry: { dualOptionGithub }, component })).toEqual(
+      Result.succeed({
+        identity: "dualOptionGithub",
+        component: "github",
+        environment: ["CONNECTION_KEY", "REQUIRE_ACCOUNT_ACTIVATION", "GITHUB_API_URL"],
+      }),
+    );
+    for (const badOptions of [
+      [],
+      [personalOption, personalOption],
+      [{ ...personalOption, id: "PersonalAccount" }],
+      [{ ...personalOption, id: "bad_slug" }],
+      [{ ...personalOption, id: "-leading-hyphen" }],
+      [{ ...personalOption, label: "   " }],
+      [{ ...personalOption, description: "" }],
+    ]) {
+      const invalid = { ...githubIdentity, signIn: { _tag: "Options" as const, options: badOptions } };
+      expect(Schema.is(ConnectorIdentitySchema)(invalid)).toBe(false);
+    }
+  });
+
   test("the template's identity is one", () => {
     expect(Schema.is(ConnectorIdentitySchema)(exampleConnectorIdentity)).toBe(true);
   });

@@ -47,7 +47,16 @@ import {
 } from "jive-abstract-resource-provider";
 import { accountStatusOf, completeSetupStepArgs, connectedAccount, passkeySigner, setupStepAnswer, type SetupStepState } from "./account";
 import { answered, conforms, inDeclaredWords, inItsWords, isRefused, refusedBecause, runLocalSystem, runSystem, type NotRan, type Refused } from "./answers";
-import { isAtCreationParent, providerSchema, resourceSetupOf, serializeProviderSchemas } from "./provider-schema";
+import { DEFAULT_CONNECTION_OPTION_ID, validateConnectionOptions, type ConnectorConnectionOption } from "./declaration";
+import {
+  connectionRequestArgs,
+  isAtCreationParent,
+  providerSchema,
+  resourceSetupOf,
+  serializeConnectionOptions,
+  serializedConnectionOption,
+  serializeProviderSchemas,
+} from "./provider-schema";
 import { openCredential, sealCredential, type SealingFailure } from "./sealing";
 import type {
   ConnectorDataModel,
@@ -326,10 +335,21 @@ function buildConnector<
 >(input: {
   readonly providers: Providers;
   readonly system: ConnectorSystem<Providers, Token, CustomDataModel> | LocalConnectorSystem<Providers, CustomDataModel>;
+  readonly maybeConnectionOptions: Option.Option<ReadonlyArray<ConnectorConnectionOption>>;
   /** Whether each organization stays at its incumbent connection until the installing app activates additional accounts. */
   readonly requireAccountActivation: () => boolean;
 }) {
-  const { providers, system } = input;
+  const { providers, system, maybeConnectionOptions } = input;
+  const declaredConnectionOptions: ReadonlyArray<ConnectorConnectionOption> = Option.match(maybeConnectionOptions, {
+    onNone: () => [],
+    onSome: (options) => {
+      const checked = validateConnectionOptions(options);
+      if (!checked.valid) throw new Error(`invalid connectionOptions for ${system.system}: ${checked.reason}`);
+      return options;
+    },
+  });
+  const serializedOptions = serializeConnectionOptions(declaredConnectionOptions);
+  const optionIds = declaredConnectionOptions.map(({ id }) => id);
   const setupSteps = isLocalSystem(system) ? [] : system.setupSteps;
   const refusals = isLocalSystem(system) ? {} : system.refusals;
   const types = new Map<string, AnyType>();
@@ -442,10 +462,35 @@ function buildConnector<
       (parsed) => parsed.id === id && reachIncludes(reach, parsed.reach),
     );
 
+  /** Resolves an optional `method` argument against declared connection options, or refuses naming valid option IDs. */
+  const resolvedMethodOf = (maybeMethod: Option.Option<string>): Option.Option<string> | Refused => {
+    if (declaredConnectionOptions.length === 0) {
+      if (Option.isNone(maybeMethod) || maybeMethod.value === DEFAULT_CONNECTION_OPTION_ID) return Option.none();
+      return refusedBecause(`${system.system} does not support connection option "${maybeMethod.value}"`);
+    }
+    if (declaredConnectionOptions.length === 1) {
+      const only = Option.getOrThrow(Arr.head(optionIds));
+      if (Option.isNone(maybeMethod) || maybeMethod.value === only) return Option.some(only);
+      return refusedBecause(`${system.system} has no connection option "${maybeMethod.value}"; valid options: ${only}`);
+    }
+    if (Option.isNone(maybeMethod)) {
+      return refusedBecause(`${system.system} requires a connection option (method); valid options: ${optionIds.join(", ")}`);
+    }
+    if (!optionIds.includes(maybeMethod.value)) {
+      return refusedBecause(`${system.system} has no connection option "${maybeMethod.value}"; valid options: ${optionIds.join(", ")}`);
+    }
+    return maybeMethod;
+  };
+
   /** What the system is asked for to cover `requested`, checked: the system's code is a connector's, so its answer is checked before use. */
-  const request = (requested: ReadonlyArray<ResourceTypeRef>): Infer<typeof credentialRequest> | Refused => {
+  const request = (
+    requested: ReadonlyArray<ResourceTypeRef>,
+    maybeMethod: Option.Option<string> = Option.none(),
+  ): Infer<typeof credentialRequest> | Refused => {
     const chosen = requestedOf(requested);
     if (isRefused(chosen)) return chosen;
+    const method = resolvedMethodOf(maybeMethod);
+    if (isRefused(method)) return method;
     if (isLocalSystem(system)) {
       return {
         status: "ready" as const,
@@ -454,7 +499,7 @@ function buildConnector<
       };
     }
     try {
-      const { request: asked, warning } = system.credentialFor({ requested: chosen });
+      const { request: asked, warning } = system.credentialFor({ requested: chosen, maybeMethod: method });
       const answer = { status: "ready" as const, request: asked, warning };
       return conforms(credentialRequest, answer) ? answer : refusedBecause(`${system.system} gave no request for those resource types`);
     } catch {
@@ -1107,12 +1152,13 @@ function buildConnector<
      * `requested` leaves out, which stops working once the new credential is stored.
      */
     request: query({
-      args: { requested: v.array(resourceTypeRef), replacing: v.optional(v.object({ connection, organization: v.string() })) },
+      args: connectionRequestArgs.fields,
       returns: v.union(credentialRequest, refused),
       handler: async (ctx, args) => {
         const { requested } = args;
         const maybeReplacing = Option.fromUndefinedOr(args.replacing);
-        const asked = request(requested);
+        const maybeMethod = Option.fromUndefinedOr(args.method);
+        const asked = request(requested, maybeMethod);
         if (isRefused(asked) || Option.isNone(maybeReplacing)) return asked;
         const maybeConnection = await connectionOf(ctx, maybeReplacing.value.connection, maybeReplacing.value.organization);
         if (Option.isNone(maybeConnection)) return refusedBecause(NO_CONNECTION);
@@ -1251,6 +1297,12 @@ function buildConnector<
       args: {},
       returns: v.array(providerSchema),
       handler: async () => providerSchemas,
+    }),
+    /** The connection options the connector declares (empty for single-option legacy or org-local connectors). */
+    options: query({
+      args: {},
+      returns: v.array(serializedConnectionOption),
+      handler: async () => serializedOptions,
     }),
     /** Ends the credential at the system, then forgets it and every grant on it. Failing to end it keeps the connection, to be tried again. */
     disconnect: action({
@@ -1925,6 +1977,18 @@ export function defineConnector<
 }): ReturnType<typeof buildConnector<Providers, Token, CustomDataModel>>;
 export function defineConnector<
   const Providers extends ReadonlyArray<ProviderDefinition>,
+  Token,
+  CustomDataModel extends GenericDataModel = ConnectorDataModel,
+>(input: {
+  readonly providers: Providers;
+  readonly system: ConnectorSystem<Providers, Token, CustomDataModel>;
+  /** Named connection options this connector supports (e.g. `connectionOptionsOf(identity.signIn)`). */
+  readonly connectionOptions: ReadonlyArray<ConnectorConnectionOption>;
+  /** Whether each organization stays at its incumbent connection until the installing app activates additional accounts. */
+  readonly requireAccountActivation: () => boolean;
+}): ReturnType<typeof buildConnector<Providers, Token, CustomDataModel>>;
+export function defineConnector<
+  const Providers extends ReadonlyArray<ProviderDefinition>,
   Token = never,
   CustomDataModel extends GenericDataModel = ConnectorDataModel,
 >(input: {
@@ -1937,10 +2001,24 @@ export function defineConnector<
   const Providers extends ReadonlyArray<ProviderDefinition>,
   Token = never,
   CustomDataModel extends GenericDataModel = ConnectorDataModel,
->(input: {
-  readonly providers: Providers;
-  readonly system: ConnectorSystem<Providers, Token, CustomDataModel> | LocalConnectorSystem<Providers, CustomDataModel>;
-  readonly requireAccountActivation: () => boolean;
-}) {
-  return buildConnector(input);
+>(
+  input:
+    | {
+        readonly providers: Providers;
+        readonly system: ConnectorSystem<Providers, Token, CustomDataModel> | LocalConnectorSystem<Providers, CustomDataModel>;
+        readonly requireAccountActivation: () => boolean;
+      }
+    | {
+        readonly providers: Providers;
+        readonly system: ConnectorSystem<Providers, Token, CustomDataModel>;
+        readonly connectionOptions: ReadonlyArray<ConnectorConnectionOption>;
+        readonly requireAccountActivation: () => boolean;
+      },
+) {
+  return buildConnector({
+    providers: input.providers,
+    system: input.system,
+    maybeConnectionOptions: "connectionOptions" in input ? Option.some(input.connectionOptions) : Option.none(),
+    requireAccountActivation: input.requireAccountActivation,
+  });
 }

@@ -2,9 +2,13 @@ import type { FunctionReference } from "convex/server";
 import { v, type Infer } from "convex/values";
 import { Option, Predicate, Result } from "effect";
 import {
+  connection,
+  credentialRequest,
   getSegmentedIdMetadata,
   isWatchableOperation,
   operationExecutionOf,
+  refused,
+  resourceTypeRef,
   serializePropertyValidators,
   serializeSetup,
   serializeValidator,
@@ -17,6 +21,7 @@ import {
   type SetupDefinition,
 } from "jive-abstract-resource-provider";
 import type { completeSetupStepArgs, connectedAccount, setupStepAnswer } from "./account";
+import type { ConnectorConnectionOption } from "./declaration";
 
 const serializedIdArgument = v.object({
   argument: v.string(),
@@ -95,15 +100,56 @@ export interface ConnectorProviderSchema {
   readonly resourceTypes: ReadonlyArray<(typeof SerializedResourceTypeSchema)["Encoded"]>;
 }
 
+/** Convex validator for one input field of a connection option, as `connection.options` returns it. */
+export const serializedConnectorInput = v.object({
+  name: v.string(),
+  input: v.union(v.object({ _tag: v.literal("FreeText") }), v.object({ _tag: v.literal("Choice"), options: v.array(v.string()) })),
+});
+
+/** Convex validator for one connection option returned by `connection.options`. */
+export const serializedConnectionOption = v.object({
+  id: v.string(),
+  label: v.string(),
+  description: v.string(),
+  inputs: v.array(serializedConnectorInput),
+  steps: v.array(v.object({ kind: v.union(v.literal("device-code"), v.literal("oauth-pkce"), v.literal("done")) })),
+});
+
+export type SerializedConnectionOption = Infer<typeof serializedConnectionOption>;
+
+/** Arguments for `connection.request`, including the optional connection option `method` ID. */
+export const connectionRequestArgs = v.object({
+  requested: v.array(resourceTypeRef),
+  replacing: v.optional(v.object({ connection, organization: v.string() })),
+  method: v.optional(v.string()),
+});
+
+/** Serializes a connector's declared connection options for `connection.options`. */
+export function serializeConnectionOptions(options: ReadonlyArray<ConnectorConnectionOption>): Array<SerializedConnectionOption> {
+  return options.map(({ id, label, description, declaration }) => ({
+    id,
+    label,
+    description,
+    inputs: declaration.inputs.map(({ name, input }) => ({
+      name,
+      input: input._tag === "Choice" ? { _tag: "Choice" as const, options: [...input.options] } : { _tag: "FreeText" as const },
+    })),
+    steps: declaration.steps.map(({ kind }) => ({ kind })),
+  }));
+}
+
 /**
  * `ConnectionApi` (from `jive-abstract-resource-provider`) as this abstract's connectors implement it: `schema`, the
- * read-only query for dynamic CLI and app discovery, which takes no arguments, as `types` does; `forOrganization` with
+ * read-only query for dynamic CLI and app discovery, which takes no arguments, as `types` does; `options`, the read-only
+ * query returning declared connection options; `request`, accepting an optional `method` option ID; `forOrganization` with
  * each account's status and setup steps; and the functions the organization's server completes a step and gives its
  * passkey signer with. Each uses `Infer` of its validator so the function reference matches what `convex codegen` emits
  * in `_generated/component.ts`.
  */
-export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> = Omit<ConnectionApi<Name>, "forOrganization" | "offers"> & {
+export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> = Omit<ConnectionApi<Name>, "forOrganization" | "offers" | "request"> & {
+  request: FunctionReference<"query", "internal", Infer<typeof connectionRequestArgs>, Infer<typeof credentialRequest> | Infer<typeof refused>, Name>;
   schema: FunctionReference<"query", "internal", ConnectionApi<Name>["types"]["_args"], Array<Infer<typeof providerSchema>>, Name>;
+  options: FunctionReference<"query", "internal", ConnectionApi<Name>["types"]["_args"], Array<SerializedConnectionOption>, Name>;
   forOrganization: FunctionReference<"query", "internal", { organization: string }, Array<Infer<typeof connectedAccount>>, Name>;
   configurePasskeySigner: FunctionReference<"mutation", "internal", { key: string; organization: string; signer: string }, NothingAnswered, Name>;
   completeSetupStep: FunctionReference<"action", "internal", Infer<typeof completeSetupStepArgs>, Infer<typeof setupStepAnswer>, Name>;

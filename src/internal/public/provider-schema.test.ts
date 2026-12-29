@@ -774,3 +774,114 @@ describe("connection.schema", () => {
     expect(() => connectorPackage.serializeProviderSchemas([unknownPermissionSetup])).toThrow('names "publish"');
   });
 });
+
+describe("connection.options and multi-option connection.request", () => {
+  const PERSONAL_OPTION: connectorPackage.ConnectorConnectionOption = {
+    id: "personal-account",
+    label: "Personal account",
+    description: "Sign in with OAuth device authorization",
+    declaration: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] },
+  };
+  const APP_OPTION: connectorPackage.ConnectorConnectionOption = {
+    id: "jive-app",
+    label: "Jive GitHub App",
+    description: "Install the jive.sh GitHub App",
+    declaration: {
+      inputs: [{ name: "organization", input: { _tag: "FreeText" } }],
+      steps: [{ kind: "device-code" }, { kind: "done" }],
+    },
+  };
+  const DUAL_OPTIONS: ReadonlyArray<connectorPackage.ConnectorConnectionOption> = [PERSONAL_OPTION, APP_OPTION];
+  const REPO_REF = { provider: "sample-host", resourceType: "repository" };
+
+  test("returns empty options on single-option legacy connectors and accepts omitted or default method", async () => {
+    const t = startBackend({});
+    expect(await t.query(query("connection:options"), {})).toEqual([]);
+    expect(await t.query(query("connection:request"), { requested: [REPO_REF] })).toMatchObject({ status: "ready" });
+    expect(await t.query(query("connection:request"), { requested: [REPO_REF], method: "default" })).toMatchObject({ status: "ready" });
+    expect(await t.query(query("connection:request"), { requested: [REPO_REF], method: "jive-app" })).toEqual({
+      status: "refused",
+      reason: 'sample does not support connection option "jive-app"',
+    });
+  });
+
+  test("exposes declared connection options via connection.options and dispatches connection.request by method", async () => {
+    const multi = connectorPackage.defineConnector({
+      providers: [sampleHost],
+      connectionOptions: DUAL_OPTIONS,
+      system: {
+        ...sampleSystem,
+        credentialFor: ({ requested, maybeMethod }) => {
+          const method = Option.getOrElse(maybeMethod, () => "none");
+          if (method === "jive-app") {
+            return {
+              request: { scopes: ["contents:write", "metadata:read"], parameters: { method } },
+              warning: `Jive App permissions for ${requested.map((one) => one.resourceType).join(", ")}.`,
+            };
+          }
+          return {
+            request: { scopes: ["repo"], parameters: { method } },
+            warning: `Personal OAuth scopes for ${requested.map((one) => one.resourceType).join(", ")}.`,
+          };
+        },
+      },
+      requireAccountActivation: () => false,
+    });
+    const t = startBackend({ "/convex/connection.ts": async () => multi.connection });
+
+    expect(await t.query(query("connection:options"), {})).toEqual([
+      {
+        id: "personal-account",
+        label: "Personal account",
+        description: "Sign in with OAuth device authorization",
+        inputs: [],
+        steps: [{ kind: "device-code" }, { kind: "done" }],
+      },
+      {
+        id: "jive-app",
+        label: "Jive GitHub App",
+        description: "Install the jive.sh GitHub App",
+        inputs: [{ name: "organization", input: { _tag: "FreeText" } }],
+        steps: [{ kind: "device-code" }, { kind: "done" }],
+      },
+    ]);
+
+    expect(await t.query(query("connection:request"), { requested: [REPO_REF] })).toEqual({
+      status: "refused",
+      reason: "sample requires a connection option (method); valid options: personal-account, jive-app",
+    });
+    expect(await t.query(query("connection:request"), { requested: [REPO_REF], method: "unknown" })).toEqual({
+      status: "refused",
+      reason: 'sample has no connection option "unknown"; valid options: personal-account, jive-app',
+    });
+    expect(await t.query(query("connection:request"), { requested: [REPO_REF], method: "personal-account" })).toEqual({
+      status: "ready",
+      request: { scopes: ["repo"], parameters: { method: "personal-account" } },
+      warning: "Personal OAuth scopes for repository.",
+    });
+    expect(await t.query(query("connection:request"), { requested: [REPO_REF], method: "jive-app" })).toEqual({
+      status: "ready",
+      request: { scopes: ["contents:write", "metadata:read"], parameters: { method: "jive-app" } },
+      warning: "Jive App permissions for repository.",
+    });
+  });
+
+  test("defineConnector throws at startup on invalid connectionOptions", () => {
+    expect(() =>
+      connectorPackage.defineConnector({
+        providers: [sampleHost],
+        connectionOptions: [],
+        system: sampleSystem,
+        requireAccountActivation: () => false,
+      }),
+    ).toThrow("at least one option");
+    expect(() =>
+      connectorPackage.defineConnector({
+        providers: [sampleHost],
+        connectionOptions: [PERSONAL_OPTION, PERSONAL_OPTION],
+        system: sampleSystem,
+        requireAccountActivation: () => false,
+      }),
+    ).toThrow('duplicate connection option id "personal-account"');
+  });
+});

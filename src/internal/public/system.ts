@@ -289,8 +289,12 @@ export interface ConnectorSystem<Providers extends ReadonlyArray<ProviderDefinit
   /**
    * What the system must be asked for so its credential covers `requested`, and a plain-language `warning` of what that
    * credential can do. Pure: it runs before any sign-in starts, for the connector's page and for the sign-in itself.
+   * For multi-option connectors, `maybeMethod` holds the validated connection option ID.
    */
-  credentialFor(input: { readonly requested: ReadonlyArray<ResourceTypeRef> }): { readonly request: SystemRequest; readonly warning: string };
+  credentialFor(input: { readonly requested: ReadonlyArray<ResourceTypeRef>; readonly maybeMethod: Option.Option<string> }): {
+    readonly request: SystemRequest;
+    readonly warning: string;
+  };
   /**
    * The resource types a connection stored before requested resources (by a 0.9.0 connector) covers: every type the
    * system's old fixed sign-in asked for. Such a connection serves exactly these.

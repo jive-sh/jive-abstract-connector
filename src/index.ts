@@ -5,9 +5,15 @@
  */
 export type { Connect, ConnectFailed, ConnectHost, ConnectPage, Credential } from "./internal/public/connect";
 export {
+  CONNECTION_OPTION_ID_PATTERN,
   CONNECTOR_OAUTH_CALLBACK_PATH,
+  connectionOptionsOf,
   ConnectorSignInResultSchema,
+  DEFAULT_CONNECTION_OPTION_ID,
+  isValidConnectionOptionId,
+  validateConnectionOptions,
   type ConnectorConnectDeclaration,
+  type ConnectorConnectionOption,
   type ConnectorDeclaration,
   type ConnectorIdentity,
   type ConnectorInput,
@@ -113,11 +119,16 @@ export {
   type TypesOf,
 } from "jive-abstract-resource-provider";
 export {
+  connectionRequestArgs,
   providerSchema,
+  serializeConnectionOptions,
+  serializedConnectionOption,
+  serializedConnectorInput,
   serializeProviderSchemas,
   type ConnectorComponentApi,
   type ConnectorConnectionApi,
   type ConnectorProviderSchema,
+  type SerializedConnectionOption,
 } from "./internal/public/provider-schema";
 export {
   accountStatus,
@@ -175,8 +186,11 @@ export {
   DeviceVerification,
   type DeviceCodeGrant,
   type DeviceSignInAttempt,
+  type DeviceSignInMethodHandler,
   type DeviceSignInOptions,
   type DeviceSignInStart,
+  type MultiOptionDeviceSignInOptions,
+  type SingleOptionDeviceSignInOptions,
 } from "./internal/public/device-sign-in";
 export {
   ConformanceFailure,
