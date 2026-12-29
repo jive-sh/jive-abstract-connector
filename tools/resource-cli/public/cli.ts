@@ -2,7 +2,7 @@ import { Effect, Runtime, pipe } from "effect";
 import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { Cli } from "jive-abstract-library";
 import { cicdCommands } from "../commands/cicd";
-import { codegen } from "../commands/codegen";
+import { codegenCommand } from "../commands/codegen";
 import { createCommand } from "../commands/create";
 import { dev } from "../commands/dev";
 import type { ResourceAbstract } from "./abstract";
@@ -11,7 +11,7 @@ import type { ResourceAbstract } from "./abstract";
  * The CLI of a connector provider: the six hooks, `create`, `codegen` and `dev`. Each provider passes its own definition.
  */
 export function makeResourceCli(abstract: ResourceAbstract) {
-  return Cli.make(abstract.cliName, { cicd: cicdCommands(abstract), create: createCommand(abstract), codegen, dev });
+  return Cli.make(abstract.cliName, { cicd: cicdCommands(abstract), create: createCommand(abstract), codegen: codegenCommand(abstract), dev });
 }
 
 /** What an abstract's entrypoint runs: its kind's definition, and the version `--version` prints, its own package.json's. */

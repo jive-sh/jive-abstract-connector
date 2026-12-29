@@ -1,7 +1,7 @@
 import { Effect, Option, Schema } from "effect";
 import { auditConvexScans } from "jive-abstract-backend-convex";
 import { runLibraryHook, withCiStepTiming } from "jive-abstract-library";
-import { makeCicdCommand, makeDeployCommand, makeDeployPlanCommand, makePipelineCommand } from "../common/command";
+import { makeResourceCicdCommandFactory } from "../common/command";
 import { resourceModules } from "../modules";
 import type { ResourceAbstract } from "../public/abstract";
 import { JivePackageConfig } from "../public/manifest";
@@ -11,6 +11,7 @@ import { JivePackageConfig } from "../public/manifest";
  * between resource kinds, by the contract it checks.
  */
 export function cicdCommands(abstract: ResourceAbstract) {
+  const { makeCicdCommand, makePipelineCommand, makeDeployCommand, makeDeployPlanCommand } = makeResourceCicdCommandFactory(abstract.abstractPackageName);
   const getConfig = makeCicdCommand("get-config", "print this package's validated jive config as JSON for the pipeline's context job", function* () {
     const { jive } = yield* (yield* resourceModules.Package).load();
     process.stdout.write(`${JSON.stringify(Schema.encodeUnknownSync(JivePackageConfig)(jive))}\n`);

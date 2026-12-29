@@ -79,6 +79,11 @@ const EXAMPLE_APP_TSCONFIG = json({
   exclude: ["./_generated"],
 });
 
+const RENOVATE_JSON = json({
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["github>jive-sh/.github"],
+});
+
 const GITIGNORE = lines(
   "node_modules",
   "dist",
@@ -199,6 +204,7 @@ export function commonScaffoldFiles(abstract: ResourceAbstract, input: ScaffoldI
     "tsconfig.json": TSCONFIG,
     "convex.json": json({ functions: EXAMPLE_APP_DIR }),
     ".gitignore": GITIGNORE,
+    "renovate.json": RENOVATE_JSON,
     ".github/workflows/pipeline.yml": PIPELINE_YML,
     "README.md": readme(abstract, input),
     "src/component/convex.config.ts": componentConfigSource({ ...input, env: {} }),
