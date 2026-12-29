@@ -432,8 +432,20 @@ on 0.15.1. None of Jive's own connectors had to change any other code for it. 0.
 - `test/created-connector.test.ts` audits a new connector as `jive create connector` and `jive-connector create` make it, and
   with one mistake at a time.
 - `tsconfig.json` is this package's own. `tsconfig.package.json` is the one it publishes for connectors to extend.
-- Run `jive create connector` to start from the sample connector. Connector packages call `jive-connector cicd <hook>`
-  from their six Jive CI/CD scripts, and use `jive-connector codegen` and `jive-connector dev` locally.
+- Run `jive create connector` to start from the sample connector. Connector packages define the six plan-driven Jive CI/CD
+  scripts (`jive:cicd:build:plan`, `jive:cicd:build`, `jive:cicd:audit`, `jive:cicd:deploy:plan`,
+  `jive:cicd:upload-artifacts`, `jive:cicd:deploy`) pointing at `jive-connector cicd <hook>`, omit `jive.cicd` and
+  `jive:cicd:get-config` (setting `"jive": {}`), and use `jive-connector codegen` and `jive-connector dev` locally:
+  - `jive-connector cicd build-plan` validates the connector's `package.json` and prints a `BuildPlan` JSON scheduling
+    a `base` build task and post-matrix `assemble` job on `ubuntu-latest`.
+  - `jive-connector cicd deploy-plan` in unified plan mode (`JIVE_DEPLOY_ENVIRONMENT` unset) validates `package.json`,
+    reads `JIVE_PIPELINE_CONTEXT`, and prints a `UnifiedDeployPlan` JSON scheduling `Publish Tag latest` on
+    `ubuntu-latest` requiring `["NPM_TOKEN"]` for non-private connectors on `COMMIT` / `DIRECT_WORKFLOW_RUN` runs of
+    `main` whose version is not yet on npm (or `{"tasks":[],"ordering":"sequential"}` otherwise). When
+    `JIVE_DEPLOY_ENVIRONMENT` is set (legacy fallback), it prints `{"deploy":false}` or
+    `{"deploy":true,"url":"<npm page>"}`.
+  - `jive-connector cicd get-config` remains available during transition for unmigrated connectors that still carry
+    `jive.cicd`.
 - `jive-connector cicd audit` first runs [jive-abstract-library's audit](https://github.com/jive-sh/jive-abstract-library#the-six-hooks)
   on the connector: its type check, its tests, the lint that bans `null` and `undefined`, and the format check. Then it
   enforces `jive-abstract-backend-convex`'s Convex query-scan rules (`no-convex-full-table-scan`,
@@ -454,8 +466,9 @@ on 0.15.1. None of Jive's own connectors had to change any other code for it. 0.
   from its main entry bundles that identity and none of the component code behind the entry's other exports. A
   connector's modules must have no import-time side effects: a module imported only for its side effects is dropped.
 - A connector with `"private": true` in its `package.json` is never published: the build writes the field into the published
-  manifest, `deploy-plan` plans no deploy and says why, and `deploy` refuses. It needs no `NPM_TOKEN` in
-  `jive.cicd.requiredSecrets`, which can be `[]`.
+  manifest, `deploy-plan` plans no deploy (`{"tasks":[],"ordering":"sequential"}` in unified plan mode, or
+  `{"deploy":false}` in legacy mode) and logs why to stderr without asking npm or requesting `NPM_TOKEN`, and `deploy`
+  refuses.
 - From 0.10.2 the build writes what an organization needs to install the connector into the published manifest, under
   `jive.connector`:
   - `identity`: the one export of the main entry, `src/client/index.ts`, that is a `ConnectorIdentity`, such as

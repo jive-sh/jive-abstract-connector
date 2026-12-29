@@ -17,7 +17,7 @@ function lines(...text: ReadonlyArray<string>): string {
 }
 
 const HOOKS = {
-  "jive:cicd:get-config": "get-config",
+  "jive:cicd:build:plan": "build-plan",
   "jive:cicd:build": "build",
   "jive:cicd:audit": "audit",
   "jive:cicd:deploy:plan": "deploy-plan",
@@ -45,14 +45,7 @@ function packageJson(abstract: ResourceAbstract, input: ScaffoldInput): string {
       convex: CONVEX_VERSION_RANGE,
       typescript: TYPESCRIPT_VERSION_RANGE,
     },
-    jive: {
-      cicd: {
-        deploy: { verb: "Publish Tag", branches: { main: ["latest"] }, previews: false, sequentially: true },
-        runsOnPullRequests: true,
-        runsOn: "ubuntu-latest",
-        requiredSecrets: ["NPM_TOKEN"],
-      },
-    },
+    jive: {},
   });
 }
 

@@ -21,6 +21,8 @@ function hasConvex(maybeDependencies: Option.Option<Readonly<Record<string, stri
   return Option.exists(maybeDependencies, Record.has("convex"));
 }
 
+const BUILD_PLAN_SCRIPT = "jive:cicd:build:plan";
+
 /**
  * A resource's package.json. `convex` must be a peer dependency, because the installing app's copy is the one
  * that runs the component, and a dev dependency, because building and auditing the package run it.
@@ -30,7 +32,9 @@ export const PackageJsonSchema = Schema.Struct({
   ...generatedFields,
 }).check(
   Schema.makeFilter((packageJson) => {
+    const hasBuildPlan = Option.isSome(Option.fromUndefinedOr(packageJson.scripts[BUILD_PLAN_SCRIPT]));
     const problems = [
+      ...(hasBuildPlan || Option.isSome(packageJson.jive.cicd) ? [] : [`jive.cicd is required when scripts does not define "${BUILD_PLAN_SCRIPT}"`]),
       ...(hasConvex(packageJson.peerDependencies) ? [] : [`"convex" must be in peerDependencies: the installing app's copy runs the component`]),
       ...(hasConvex(packageJson.devDependencies) ? [] : [`"convex" must be in devDependencies: building and auditing the component run it`]),
     ];
@@ -39,5 +43,5 @@ export const PackageJsonSchema = Schema.Struct({
 );
 export type PackageJson = typeof PackageJsonSchema.Type;
 
-/** The `jive` block `get-config` prints. */
+/** The `jive` block legacy `get-config` prints. */
 export const JivePackageConfig = PackageJsonSchema.fields.jive;

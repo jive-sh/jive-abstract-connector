@@ -32,7 +32,10 @@ const manifestIn = (files: Readonly<Record<string, string>>) =>
 test("the scaffolded package.json satisfies the schema the hooks decode it with", () => {
   const files = commonScaffoldFiles(exampleProvider, { packageName: "jive-connector-example", componentName: "example" });
   const decoded = Schema.decodeUnknownSync(PackageJsonSchema)(manifestIn(files));
+  expect(Option.fromUndefinedOr(decoded.scripts["jive:cicd:build:plan"])).toEqual(Option.some("jive-resource-provider-example cicd build-plan"));
   expect(decoded.scripts["jive:cicd:audit"]).toBe("jive-resource-provider-example cicd audit");
+  expect(Record.has(decoded.scripts, "jive:cicd:get-config")).toBe(false);
+  expect(Option.isNone(decoded.jive.cicd)).toBe(true);
 });
 
 test("the schema refuses a manifest without convex as a peer dependency, or with fields the build generates", () => {
