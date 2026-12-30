@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Formatter, Option, Record, pipe } from "effect";
+import { Effect, FileSystem, Formatter, Option, Predicate, Record, Schema, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { relative, resolve } from "node:path";
 import { LOCAL_ENVIRONMENT, releaseVersion } from "jive-abstract-library";
@@ -11,6 +11,7 @@ import {
   OUTDIR,
   PACKAGE_OUTDIR,
 } from "../../common/constants";
+import { CONNECTOR_MANIFEST_KEY, ConnectorManifestSchema } from "../../public/connector-manifest";
 import type { PackageJson } from "../../public/manifest";
 import { resourceModules } from "../index";
 import type { IComponentPackage } from "./interface";
@@ -108,6 +109,32 @@ export class ComponentPackageImpl
       );
     }
     yield* Effect.log(`${COMPONENT_GENERATED_DIR} matches the component`);
+  }
+
+  *validateBuiltManifest(): EffectGen<void, string> {
+    const fs = this.getDependency(FileSystem.FileSystem);
+    const manifestPath = `${PACKAGE_OUTDIR}/package.json`;
+    if (!(yield* this.exists(manifestPath))) {
+      return yield* Effect.fail(`${PACKAGE_OUTDIR} has no built package: run the jive:cicd:build hook first`);
+    }
+    const raw = yield* this.fsOp(fs.readFileString(manifestPath));
+    const parsed = yield* pipe(
+      Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(raw),
+      Effect.mapError((error) => `${manifestPath} is not a valid JSON object: ${error.message}`),
+    );
+    const maybeJive = Option.filter(Record.get(parsed, "jive"), Predicate.isObject);
+    const maybeConnector = Option.flatMap(maybeJive, Record.get(CONNECTOR_MANIFEST_KEY));
+    if (Option.isNone(maybeConnector)) {
+      return yield* Effect.fail(`${manifestPath} is missing jive.${CONNECTOR_MANIFEST_KEY}: run jive:cicd:build first`);
+    }
+    yield* pipe(
+      Schema.decodeUnknownEffect(ConnectorManifestSchema)(maybeConnector.value),
+      Effect.mapError((error) => `${manifestPath} has invalid jive.${CONNECTOR_MANIFEST_KEY}: ${error.message}`),
+    );
+    if ((yield* this.exists(BUILT_ENTRY)) && (yield* this.exists(BUILT_COMPONENT_CONFIG))) {
+      yield* this.dependencies.ConnectorManifest.read({ entry: BUILT_ENTRY, componentConfig: BUILT_COMPONENT_CONFIG });
+    }
+    yield* Effect.log(`${manifestPath} jive.${CONNECTOR_MANIFEST_KEY} manifest is valid`);
   }
 
   /** The text of each generated file, by its name. */

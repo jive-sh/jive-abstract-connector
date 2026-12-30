@@ -1,12 +1,14 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { defineComponent } from "convex/server";
 import { v } from "convex/values";
-import { Effect, Option, Record, Result, Schema, pipe } from "effect";
+import { Effect, Formatter, Option, Record, Result, Schema, pipe } from "effect";
 import { CI_TELEMETRY_DISABLED_ENV, currentEnvironment } from "jive-abstract-library";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { WebhookIngressDescriptor } from "../src/index";
 import { connectorAbstract } from "../src/internal/cli/abstract";
 import { exampleConnectorIdentity } from "../src/template/src/client/index";
+import { layerLive } from "../tools/resource-cli/common/layer";
 import { publishedManifestOf } from "../tools/resource-cli/modules/component-package/published-manifest";
 import { ConnectorManifestImpl } from "../tools/resource-cli/modules/connector-manifest/impl";
 import { resourceModules } from "../tools/resource-cli/modules/index";
@@ -175,6 +177,49 @@ describe("the jive.connector block, from a built connector's modules", () => {
   test("the template's identity is one", () => {
     expect(Schema.is(ConnectorIdentitySchema)(exampleConnectorIdentity)).toBe(true);
   });
+
+  test("emits validated webhookIngress when declared on identity and fails loudly on invalid webhookIngress", () => {
+    const githubWebhookIngress: WebhookIngressDescriptor = {
+      connector: "github",
+      edgeVerify: {
+        kind: "ip-allowlist-feed",
+        url: "https://api.github.com/meta",
+        jsonPath: ["hooks"],
+        refreshIntervalSeconds: 3600,
+      },
+      handshake: { kind: "header-equals-ok", header: "x-github-event", value: "ping" },
+      routingKey: { from: "jsonPath", path: ["installation", "id"] },
+      deliveryId: { from: "header", name: "x-github-delivery" },
+      maxBodyBytes: 1_048_576,
+    };
+
+    const withWebhooks = { ...githubIdentity, webhookIngress: githubWebhookIngress };
+    expect(Schema.is(ConnectorIdentitySchema)(withWebhooks)).toBe(true);
+    expect(connectorManifestOf({ entry: { githubIdentity: withWebhooks }, component })).toEqual(
+      Result.succeed({
+        identity: "githubIdentity",
+        component: "github",
+        environment: ["CONNECTION_KEY", "REQUIRE_ACCOUNT_ACTIVATION", "GITHUB_API_URL"],
+        webhookIngress: githubWebhookIngress,
+      }),
+    );
+
+    for (const badWebhookIngress of [
+      {
+        ...githubWebhookIngress,
+        edgeVerify: { kind: "ip-allowlist-feed", url: "http://api.github.com/meta", jsonPath: ["hooks"], refreshIntervalSeconds: 3600 },
+      },
+      { ...githubWebhookIngress, edgeVerify: { kind: "ip-allowlist-static", cidrs: [] } },
+      { ...githubWebhookIngress, connector: "Bad_Slug" },
+      { ...githubWebhookIngress, maxBodyBytes: 20_000_000 },
+    ]) {
+      const invalid = { ...githubIdentity, webhookIngress: badWebhookIngress };
+      expect(Schema.is(ConnectorIdentitySchema)(invalid)).toBe(false);
+      const read = connectorManifestOf({ entry: { githubIdentity: invalid }, component });
+      expect(Result.isFailure(read)).toBe(true);
+      expect(Result.isFailure(read) && read.failure).toStartWith("Invalid webhookIngress on githubIdentity:");
+    }
+  });
 });
 
 describe("reading the built files", () => {
@@ -240,6 +285,20 @@ describe("the published manifest", () => {
     expect(manifest["exports"]).toMatchObject({ ".": { default: "./dist/client/index.js" } });
   });
 
+  test("emits jive.connector.webhookIngress into the published manifest when present", () => {
+    const webhookIngress: WebhookIngressDescriptor = {
+      connector: "sample",
+      edgeVerify: { kind: "mtls-client-cert", allowedSans: ["platform-tls-client.slack.com"] },
+      handshake: { kind: "json-field-echo", matchPath: ["type"], matchValue: "url_verification", echoPath: ["challenge"] },
+      routingKey: { from: "jsonPath", path: ["team_id"] },
+      deliveryId: { from: "jsonPath", path: ["event_id"] },
+      maxBodyBytes: 1_048_576,
+    };
+    const connector = { identity: "sampleIdentity", component: "sample", environment: ["CONNECTION_KEY"], webhookIngress };
+    const manifest = publishedManifestOf({ packageJson, version: "0.1.0-local", rootFiles: [], hasConnect: false, connector });
+    expect(manifest).toMatchObject({ jive: { connector: { identity: "sampleIdentity", webhookIngress } } });
+  });
+
   test.each([
     { fields: { private: true }, says: { private: true } },
     { fields: { private: false }, says: {} },
@@ -289,6 +348,151 @@ describe("the build", () => {
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("emits jive.connector.webhookIngress on build and rejects invalid webhookIngress during build and audit", async () => {
+    const scratch = resolve(import.meta.dir, "../.scratch");
+    mkdirSync(scratch, { recursive: true });
+    const root = mkdtempSync(join(scratch, "webhook-build-"));
+    const previousCwd = process.cwd();
+    const runBuild = () =>
+      Bun.spawnSync(["bun", resolve(import.meta.dir, "../src/entrypoints/jive-connector.ts"), "cicd", "build"], {
+        cwd: root,
+        env: { ...currentEnvironment(), [CI_TELEMETRY_DISABLED_ENV]: "1" },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+    const validateAuditManifest = () =>
+      Effect.runPromise(
+        pipe(
+          Effect.gen(function* () {
+            yield* (yield* resourceModules.ComponentPackage).validateBuiltManifest();
+          }),
+          Effect.provide(layerLive),
+          Effect.result,
+        ),
+      );
+    try {
+      const scaffolded = commonScaffoldFiles(connectorAbstract, { packageName: "jive-connector-webhook-sample", componentName: "webhookSample" });
+      writeFileSync(join(root, "package.json"), fileIn(scaffolded, "package.json"));
+      mkdirSync(join(root, "src/client"), { recursive: true });
+      mkdirSync(join(root, "src/component/_generated"), { recursive: true });
+      mkdirSync(join(root, "node_modules/jive-abstract-connector"), { recursive: true });
+      symlinkSync(resolve(import.meta.dir, "../node_modules/convex"), join(root, "node_modules/convex"));
+      symlinkSync(resolve(import.meta.dir, "../node_modules/effect"), join(root, "node_modules/effect"));
+      symlinkSync(resolve(import.meta.dir, "../node_modules/typescript"), join(root, "node_modules/typescript"));
+      symlinkSync(resolve(import.meta.dir, "../src"), join(root, "node_modules/jive-abstract-connector/src"));
+      writeFileSync(
+        join(root, "node_modules/jive-abstract-connector/package.json"),
+        JSON.stringify({ name: "jive-abstract-connector", version: "0.29.0", type: "module", exports: { ".": "./src/index.ts" } }),
+      );
+      writeFileSync(join(root, "src/component/convex.config.ts"), fileIn(scaffolded, "src/component/convex.config.ts"));
+      writeFileSync(join(root, "src/component/_generated/component.ts"), "export type ComponentApi = {};\n");
+      writeFileSync(join(root, "src/component/connector.ts"), `export const connector = { providers: [] as const };\n`);
+      const validWebhookIngress: WebhookIngressDescriptor = {
+        connector: "webhook-sample",
+        edgeVerify: {
+          kind: "ip-allowlist-feed",
+          url: "https://api.github.com/meta",
+          jsonPath: ["hooks"],
+          refreshIntervalSeconds: 3600,
+        },
+        handshake: { kind: "header-equals-ok", header: "x-github-event", value: "ping" },
+        routingKey: { from: "jsonPath", path: ["installation", "id"] },
+        deliveryId: { from: "header", name: "x-github-delivery" },
+        maxBodyBytes: 1_048_576,
+      };
+      writeFileSync(
+        join(root, "src/client/index.ts"),
+        [
+          `import type { ConnectorIdentity } from "jive-abstract-connector";`,
+          `export const webhookSampleIdentity: ConnectorIdentity = {`,
+          `  system: "webhook-sample",`,
+          `  name: "Webhook Sample",`,
+          `  signIn: { _tag: "NotOffered" },`,
+          `  reach: "account",`,
+          `  passkeySites: [],`,
+          `  webhookIngress: ${JSON.stringify(validWebhookIngress)},`,
+          `};`,
+          "",
+        ].join("\n"),
+      );
+
+      // Contract check runs against generated ComponentApi which has `connection` + `items`, so compile ComponentPackage.build directly via CLI
+      // and verify the manifest emitted into dist/package/package.json (even before contract check or with matching connector).
+      const built = runBuild();
+      const manifestPath = join(root, "dist/package/package.json");
+      expect(existsSync(manifestPath)).toBe(true);
+      const builtManifest = Schema.decodeUnknownSync(
+        Schema.fromJsonString(
+          Schema.Struct({
+            jive: Schema.Struct({
+              connector: Schema.Struct({
+                identity: Schema.String,
+                component: Schema.String,
+                environment: Schema.Array(Schema.String),
+                webhookIngress: Schema.Unknown,
+              }),
+            }),
+          }),
+        ),
+      )(readFileSync(manifestPath, "utf8"));
+      expect(builtManifest.jive.connector.webhookIngress).toEqual(validWebhookIngress);
+      // Note: contract check may fail for this minimal stub connector, which is fine — manifest emission ran in build:component.
+      expect(`${built.stdout.toString()}${built.stderr.toString()}`).toContain("Built jive-connector-webhook-sample@");
+
+      // Audit manifest validation passes for valid dist/package/package.json.
+      process.chdir(root);
+      expect(Result.isSuccess(await validateAuditManifest())).toBe(true);
+
+      // Audit manifest validation rejects an invalid webhookIngress written into dist/package/package.json.
+      const tampered = {
+        ...JSON.parse(readFileSync(manifestPath, "utf8")),
+        jive: {
+          connector: {
+            ...builtManifest.jive.connector,
+            webhookIngress: {
+              ...validWebhookIngress,
+              edgeVerify: { kind: "ip-allowlist-feed", url: "http://insecure.example/ips.json", jsonPath: ["ips"], refreshIntervalSeconds: 60 },
+            },
+          },
+        },
+      };
+      writeFileSync(manifestPath, Formatter.formatJson(tampered, { space: 2 }));
+      const tamperedResult = await validateAuditManifest();
+      expect(Result.isFailure(tamperedResult)).toBe(true);
+      expect(Result.isFailure(tamperedResult) && tamperedResult.failure).toContain("has invalid jive.connector");
+
+      // Build itself fails loudly when src/client/index.ts declares an invalid webhookIngress.
+      process.chdir(previousCwd);
+      writeFileSync(
+        join(root, "src/client/index.ts"),
+        [
+          `import type { ConnectorIdentity } from "jive-abstract-connector";`,
+          `export const webhookSampleIdentity: ConnectorIdentity = {`,
+          `  system: "webhook-sample",`,
+          `  name: "Webhook Sample",`,
+          `  signIn: { _tag: "NotOffered" },`,
+          `  reach: "account",`,
+          `  passkeySites: [],`,
+          `  webhookIngress: {`,
+          `    connector: "webhook-sample",`,
+          `    edgeVerify: { kind: "ip-allowlist-static", cidrs: [] },`,
+          `    routingKey: { from: "header", name: "x-tenant" },`,
+          `    deliveryId: { from: "header", name: "x-delivery" },`,
+          `    maxBodyBytes: 1024,`,
+          `  },`,
+          `};`,
+          "",
+        ].join("\n"),
+      );
+      const invalidBuild = runBuild();
+      expect(invalidBuild.exitCode).not.toBe(0);
+      expect(`${invalidBuild.stdout.toString()}${invalidBuild.stderr.toString()}`).toContain("Invalid webhookIngress on webhookSampleIdentity:");
+    } finally {
+      process.chdir(previousCwd);
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe("jive-connector create", () => {

@@ -1,4 +1,5 @@
-import { Array as Arr, Option, Predicate, Result, Schema, pipe } from "effect";
+import { Array as Arr, Option, Predicate, Record, Result, Schema, pipe } from "effect";
+import { validateWebhookIngressDescriptor, WebhookIngressDescriptorSchema } from "jive-abstract-connector";
 import { CLIENT_ENTRYPOINT, COMPONENT_CONFIG_FILE } from "../common/constants";
 
 /**
@@ -24,6 +25,8 @@ export const ConnectorManifestSchema = Schema.Struct({
   component: Identifier,
   /** Every environment variable the component declares, in the order it declares them. */
   environment: Schema.Array(VariableName),
+  /** Optional validated secret-free webhook ingress contract declared by the connector's identity. */
+  webhookIngress: Schema.optionalKey(WebhookIngressDescriptorSchema),
 });
 export type ConnectorManifest = typeof ConnectorManifestSchema.Type;
 
@@ -56,12 +59,7 @@ const UniqueConnectionOptionsSchema = Schema.Array(ConnectorConnectionOptionSche
   Schema.makeFilter((options) => options.length > 0 && new Set(options.map(({ id }) => id)).size === options.length),
 );
 
-/**
- * `ConnectorIdentity` (`src/internal/public/declaration.ts`) checked as a value, which the build needs and the
- * interface alone can't give; `connector-manifest.test-d.ts` holds the two types equal. An identity may carry more
- * fields, such as `connectHosts`.
- */
-export const ConnectorIdentitySchema = Schema.Struct({
+const BaseConnectorIdentitySchema = Schema.Struct({
   system: Schema.String,
   name: Schema.String,
   signIn: Schema.Union([
@@ -81,6 +79,16 @@ export const ConnectorIdentitySchema = Schema.Struct({
 });
 
 /**
+ * `ConnectorIdentity` (`src/internal/public/declaration.ts`) checked as a value, which the build needs and the
+ * interface alone can't give; `connector-manifest.test-d.ts` holds the two types equal. An identity may carry more
+ * fields, such as `connectHosts`.
+ */
+export const ConnectorIdentitySchema = Schema.Struct({
+  ...BaseConnectorIdentitySchema.fields,
+  webhookIngress: Schema.optionalKey(WebhookIngressDescriptorSchema),
+});
+
+/**
  * Convex's analysis of a component definition (`definition.export()`, what Convex runs on every `convex.config.js` it
  * pushes): its name, and each environment variable it declares with that variable's validator. A definition shows
  * neither publicly.
@@ -90,7 +98,7 @@ const ComponentAnalysisSchema = Schema.Struct({
   envVars: Schema.OptionFromOptionalKey(Schema.Array(Schema.Tuple([Schema.String, Schema.Unknown]))),
 });
 
-const isIdentity = Schema.is(ConnectorIdentitySchema);
+const isBaseIdentity = Schema.is(BaseConnectorIdentitySchema);
 
 const NOT_A_COMPONENT = `The default export of ${COMPONENT_CONFIG_FILE} isn't a component definition this Convex can analyze: export default defineComponent("<name>", { env })`;
 
@@ -117,26 +125,43 @@ export const connectorManifestOf = (input: {
 }): Result.Result<ConnectorManifest, string> =>
   Result.gen(function* () {
     const identities = Object.entries(input.entry)
-      .filter(([, value]) => isIdentity(value))
-      .map(([name]) => name)
-      .sort();
+      .filter(([, value]) => isBaseIdentity(value))
+      .sort(([a], [b]) => a.localeCompare(b));
     if (Arr.isArrayEmpty(identities)) {
       return yield* Result.fail(
         `The main entry exports no ConnectorIdentity: export the connector's identity (its system, name, signIn, reach and passkeySites) from ${CLIENT_ENTRYPOINT}`,
       );
     }
     if (!Predicate.isTupleOf(identities, 1)) {
-      return yield* Result.fail(`The main entry exports more than one ConnectorIdentity (${identities.join(", ")}): export only the connector's own`);
+      const names = identities.map(([name]) => name);
+      return yield* Result.fail(`The main entry exports more than one ConnectorIdentity (${names.join(", ")}): export only the connector's own`);
     }
-    const [identity] = identities;
+    const [[identity, identityValue]] = identities;
+    const maybeRawWebhookIngress = Predicate.isObject(identityValue)
+      ? Option.flatMap(Record.get(identityValue, "webhookIngress"), Option.fromUndefinedOr)
+      : Option.none();
+    const maybeWebhookIngress = Option.isSome(maybeRawWebhookIngress)
+      ? Option.some(
+          yield* Result.mapError(
+            validateWebhookIngressDescriptor(maybeRawWebhookIngress.value),
+            (reason) => `Invalid webhookIngress on ${identity}: ${reason}`,
+          ),
+        )
+      : Option.none();
     const analysis = yield* analysisOf(input.component);
     const declared = pipe(
       analysis.envVars,
       Option.getOrElse(() => []),
       Arr.map(([name]) => name),
     );
+    const candidate = {
+      identity,
+      component: analysis.name,
+      environment: declared,
+      ...Option.match(maybeWebhookIngress, { onNone: () => ({}), onSome: (webhookIngress) => ({ webhookIngress }) }),
+    };
     return yield* Result.mapError(
-      Schema.decodeUnknownResult(ConnectorManifestSchema)({ identity, component: analysis.name, environment: declared }),
+      Schema.decodeUnknownResult(ConnectorManifestSchema)(candidate),
       () =>
         `The identity's export (${identity}), the component's name (${analysis.name}) and its environment variables (${declared.join(", ")}) must be names an organization can import and mount`,
     );

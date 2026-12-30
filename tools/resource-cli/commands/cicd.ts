@@ -129,6 +129,10 @@ export function cicdCommands(abstract: ResourceAbstract) {
         "audit:check-generated",
         Effect.gen(() => componentPackage.checkGeneratedCodeCurrent()),
       );
+      yield* withCiStepTiming(
+        "audit:manifest",
+        Effect.gen(() => componentPackage.validateBuiltManifest()),
+      );
       const exampleApp = yield* resourceModules.ExampleApp;
       yield* withCiStepTiming(
         "audit:example-app",

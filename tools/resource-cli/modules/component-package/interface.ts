@@ -16,4 +16,9 @@ export interface IComponentPackage {
    * code is committed (Convex needs a backend to produce it), so a stale copy would ship types that lie.
    */
   checkGeneratedCodeCurrent(): EffectGen<void, string>;
+  /**
+   * Validates the built package's `jive.connector` manifest (including `webhookIngress` when present) and checks it
+   * against the built component modules when present.
+   */
+  validateBuiltManifest(): EffectGen<void, string>;
 }

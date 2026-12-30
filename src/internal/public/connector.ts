@@ -32,6 +32,7 @@ import {
   operationExecutionOf,
   personNeeded,
   refused,
+  resourceEventValidator,
   resourceTypeRef,
   SETUP_ACTION,
   setupArgValidators,
@@ -39,6 +40,7 @@ import {
   type OperationDefinition,
   type ParsedId,
   type ProviderDefinition,
+  type ResourceEvent,
   type ResourceTypeDefinition,
   type ResourceTypeRef,
   type SetupDefinition,
@@ -52,11 +54,15 @@ import {
   connectionImportArgs,
   connectionRequestArgs,
   isAtCreationParent,
+  pollEventsArgs,
+  pollEventsResult,
   providerSchema,
   resourceSetupOf,
   serializeConnectionOptions,
   serializedConnectionOption,
   serializeProviderSchemas,
+  webhookReceiveArgs,
+  webhookReceiveResult,
 } from "./provider-schema";
 import { openCredential, sealCredential, type SealingFailure } from "./sealing";
 import { ScopedIssuance } from "./system";
@@ -203,6 +209,7 @@ const own = {
 /** What `validator` describes, as a schema, so that a field that takes null is written from an `Option` and no shape is written twice. */
 const describedBy = <Shape extends GenericValidator>(validator: Shape) => Schema.declare((value): value is Infer<Shape> => conforms(validator, value));
 const encodeExpiry = Schema.encodeSync(Schema.Struct({ expiresAt: Schema.OptionFromNullOr(describedBy(v.number())) }));
+const encodeNextCursor = Schema.encodeSync(Schema.Struct({ nextCursor: Schema.OptionFromNullOr(describedBy(v.string())) }));
 const encodePins = Schema.encodeSync(Schema.Struct({ immutableIds: Schema.OptionFromNullOr(describedBy(v.array(v.string()))) }));
 const encodeReplaced = Schema.encodeSync(Schema.Struct({ replaced: Schema.OptionFromNullOr(describedBy(sealedConnection)) }));
 const encodeAnswer = Schema.encodeSync(Schema.OptionFromNullOr(Schema.Unknown));
@@ -380,10 +387,12 @@ function buildConnector<
   const setupSteps = isLocalSystem(system) ? [] : system.setupSteps;
   const refusals = isLocalSystem(system) ? {} : system.refusals;
   const types = new Map<string, AnyType>();
+  const typeByProviderAndName = new Map<string, AnyType>();
   const typeNamed = (name: string): Option.Option<AnyType> => Option.fromUndefinedOr(types.get(name));
   for (const provider of providers) {
     for (const [name, type] of Object.entries<AnyType>(provider.resourceTypes)) {
       if (types.has(name)) throw new Error(`two providers of one connector have the resource type "${name}"`);
+      typeByProviderAndName.set(`${provider.kind}\0${name}`, type);
       for (const [operationName, operation] of Object.entries(type.operations)) {
         if (!saysItsIds(operation))
           throw new Error(
@@ -1991,6 +2000,195 @@ function buildConnector<
     return { ...operations, ...Option.match(maybeSetup, { onNone: () => ({}), onSome: (setup) => ({ setup }) }), ...standard };
   }
 
+  /**
+   * Validates every emitted `ResourceEvent` against the connector's declared `providers`:
+   * - `(provider, resourceType, eventType)` must be declared on `resourceType.events`
+   * - `instance` must parse cleanly against `resourceType.id` (canonicalized to `parsed.id`)
+   * - `payload` must satisfy the declared `EventDefinition.payload` Convex validator
+   */
+  const validateEmittedEvents = (rawEvents: unknown): Array<ResourceEvent> | Refused => {
+    if (!Array.isArray(rawEvents)) return refusedBecause("events must be an array");
+    const validated: Array<ResourceEvent> = [];
+    for (const rawEvent of rawEvents) {
+      if (!conforms(resourceEventValidator, rawEvent)) {
+        return refusedBecause("emitted event does not match the ResourceEvent contract");
+      }
+      if (rawEvent.eventId.trim().length === 0) {
+        return refusedBecause("emitted event must have a non-empty eventId");
+      }
+      if (!Number.isFinite(rawEvent.occurredAt)) {
+        return refusedBecause("emitted event must have a finite occurredAt timestamp");
+      }
+      const maybeType = Option.fromUndefinedOr(typeByProviderAndName.get(`${rawEvent.provider}\0${rawEvent.resourceType}`));
+      if (Option.isNone(maybeType)) {
+        return refusedBecause(`undeclared event resource type "${rawEvent.provider}.${rawEvent.resourceType}"`);
+      }
+      const type = maybeType.value;
+      const maybeEventDef = Option.flatMap(Option.fromUndefinedOr(type.events), Record.get(rawEvent.eventType));
+      if (Option.isNone(maybeEventDef)) {
+        return refusedBecause(`undeclared event "${rawEvent.eventType}" on "${rawEvent.provider}.${rawEvent.resourceType}"`);
+      }
+      const maybeParsed = idOf(type.id, rawEvent.instance);
+      if (Option.isNone(maybeParsed)) {
+        return refusedBecause(`invalid ${rawEvent.resourceType} instance id for event "${rawEvent.eventType}"`);
+      }
+      if (!conforms(maybeEventDef.value.payload, rawEvent.payload)) {
+        return refusedBecause(`invalid payload for event "${rawEvent.eventType}" on "${rawEvent.provider}.${rawEvent.resourceType}"`);
+      }
+      validated.push({ ...rawEvent, instance: maybeParsed.value.id });
+    }
+    return validated;
+  };
+
+  /** Optional inbound event functions (`events.receive` and `events.poll`), schema-validated and secret-scrubbed. */
+  const eventFunctions = {
+    receive: action({
+      args: webhookReceiveArgs.fields,
+      returns: webhookReceiveResult,
+      handler: async (ctx, args) => {
+        const maybeReceiveWebhook = Predicate.hasProperty(system, "receiveWebhook") ? Option.fromUndefinedOr(system.receiveWebhook) : Option.none();
+        if (Option.isNone(maybeReceiveWebhook)) {
+          return refusedBecause(`${system.system} does not support webhook event reception`);
+        }
+        const maybeConnectionId = Option.fromUndefinedOr(args.connectionId);
+        const maybeSecret = Option.fromUndefinedOr(args.secret);
+        const secrets: Array<string> = Option.isSome(maybeSecret) ? [maybeSecret.value] : [];
+        let maybeStoredConnection = Option.none<Sealed>();
+        if (!isLocalSystem(system) && Option.isSome(maybeConnectionId)) {
+          const stored = await storedOf(ctx, { connection: maybeConnectionId.value, organization: args.organization });
+          if (!isRefused(stored)) {
+            maybeStoredConnection = Option.some(stored.connection);
+            const opened = await openedOf(stored.connection);
+            if (!isRefused(opened)) secrets.push(...opened.secrets);
+          }
+        }
+        const doing = "receiving webhook event";
+        const ran = await runSystem(doing, inItsWords(doing, secrets), () =>
+          maybeReceiveWebhook.value({
+            ctx,
+            organization: args.organization,
+            headers: args.headers,
+            body: args.body,
+            maybeConnectionId,
+            maybeSecret,
+          }),
+        );
+        if (!ran.ok) {
+          if (Option.isSome(maybeConnectionId) && Option.isSome(maybeStoredConnection)) {
+            return await refusalOf(ctx, maybeConnectionId.value, maybeStoredConnection.value, ran);
+          }
+          return ran.refusal;
+        }
+        try {
+          const result = ran.value;
+          if (isRefused(result)) return answered(doing, refused, secrets, refusedBecause(result.reason));
+          if (!Predicate.isObject(result) || !Predicate.hasProperty(result, "status")) {
+            return refusedBecause(`${doing} gave an answer that can't be returned`);
+          }
+          if (result.status === "ignored") {
+            return answered(doing, webhookReceiveResult, secrets, result);
+          }
+          if (result.status === "received" && Predicate.hasProperty(result, "events")) {
+            const validated = validateEmittedEvents(result.events);
+            if (isRefused(validated)) return answered(doing, refused, secrets, validated);
+            return answered(doing, webhookReceiveResult, secrets, { status: "received", events: validated });
+          }
+          return refusedBecause(`${doing} gave an answer that can't be returned`);
+        } catch {
+          return refusedBecause(`${doing} gave an answer that can't be returned`);
+        }
+      },
+    }),
+    poll: action({
+      args: pollEventsArgs.fields,
+      returns: pollEventsResult,
+      handler: async (ctx, args) => {
+        const maybeCursor = Option.fromUndefinedOr(args.cursor);
+        const doing = "polling events";
+        const finishPoll = (result: unknown, secrets: ReadonlyArray<string>): Infer<typeof pollEventsResult> => {
+          try {
+            if (isRefused(result)) return answered(doing, refused, secrets, refusedBecause(result.reason));
+            if (
+              !Predicate.isObject(result) ||
+              !Predicate.hasProperty(result, "status") ||
+              result.status !== "polled" ||
+              !Predicate.hasProperty(result, "events") ||
+              !Predicate.hasProperty(result, "maybeNextCursor") ||
+              !Option.isOption(result.maybeNextCursor) ||
+              Predicate.hasProperty(result, "nextCursor")
+            ) {
+              return refusedBecause(`${doing} gave an answer that can't be returned`);
+            }
+            const maybeNextCursor = Option.match(result.maybeNextCursor, {
+              onNone: () => Option.some(Option.none<string>()),
+              onSome: (cursor) => (typeof cursor === "string" ? Option.some(Option.some(cursor)) : Option.none()),
+            });
+            if (Option.isNone(maybeNextCursor)) return refusedBecause(`${doing} gave an answer that can't be returned`);
+            const maybeRawHasMore = Predicate.hasProperty(result, "hasMore") ? Option.fromUndefinedOr(result.hasMore) : Option.none();
+            const maybeHasMore = Option.match(maybeRawHasMore, {
+              onNone: () => Option.some(false),
+              onSome: (value) => (typeof value === "boolean" ? Option.some(value) : Option.none()),
+            });
+            if (Option.isNone(maybeHasMore)) return refusedBecause(`${doing} gave an answer that can't be returned`);
+            const validated = validateEmittedEvents(result.events);
+            if (isRefused(validated)) return answered(doing, refused, secrets, validated);
+            return answered(doing, pollEventsResult, secrets, {
+              status: "polled",
+              events: validated,
+              ...encodeNextCursor({ nextCursor: maybeNextCursor.value }),
+              hasMore: maybeHasMore.value,
+            });
+          } catch {
+            return refusedBecause(`${doing} gave an answer that can't be returned`);
+          }
+        };
+
+        if (isLocalSystem(system)) {
+          const maybeLocalPoll = Predicate.hasProperty(system, "pollEvents") ? Option.fromUndefinedOr(system.pollEvents) : Option.none();
+          if (Option.isNone(maybeLocalPoll)) return refusedBecause(`${system.system} does not support event polling`);
+          const stored = await storedOf(ctx, { connection: args.connection, organization: args.caller.organization });
+          if (isRefused(stored)) return stored;
+          const ran = await runSystem(doing, inItsWords(doing, []), () =>
+            maybeLocalPoll.value({
+              ctx,
+              connection: args.connection,
+              caller: args.caller,
+              maybeImmutableIds: Option.none(),
+              maybeCursor,
+            }),
+          );
+          if (!ran.ok) return ran.refusal;
+          return finishPoll(ran.value, []);
+        }
+
+        const maybeExternalPoll = Predicate.hasProperty(system, "pollEvents") ? Option.fromUndefinedOr(system.pollEvents) : Option.none();
+        if (Option.isNone(maybeExternalPoll)) return refusedBecause(`${system.system} does not support event polling`);
+        const current = await openCurrent({
+          ctx,
+          connection: args.connection,
+          read: () => storedOf(ctx, { connection: args.connection, organization: args.caller.organization }),
+        });
+        if (isRefused(current)) return current;
+        const {
+          allowed,
+          opened: { token, secrets },
+        } = current;
+        const ran = await runSystem(doing, inItsWords(doing, secrets), () =>
+          maybeExternalPoll.value({
+            token,
+            ctx,
+            connection: args.connection,
+            caller: args.caller,
+            maybeImmutableIds: Option.none(),
+            maybeCursor,
+          }),
+        );
+        if (!ran.ok) return await refusalOf(ctx, args.connection, allowed.connection, ran);
+        return finishPoll(ran.value, secrets);
+      },
+    }),
+  };
+
   return {
     /** The providers the connector implements: what the build checks the component's functions against. */
     providers,
@@ -1998,6 +2196,7 @@ function buildConnector<
     request,
     maintainStoredResource,
     connection: connectionFunctions,
+    events: eventFunctions,
     resourceType,
   };
 }

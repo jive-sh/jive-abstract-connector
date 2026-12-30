@@ -2,6 +2,7 @@ import type { FunctionReference } from "convex/server";
 import { v, type Infer } from "convex/values";
 import { Option, Predicate, Result } from "effect";
 import {
+  caller,
   connection,
   credentialRequest,
   getSegmentedIdMetadata,
@@ -9,7 +10,10 @@ import {
   isWatchableOperation,
   operationExecutionOf,
   refused,
+  resourceEventValidator,
   resourceTypeRef,
+  serializedEvent,
+  serializeEvents,
   serializePropertyValidators,
   serializeSetup,
   serializeValidator,
@@ -81,6 +85,7 @@ const serializedResourceType = v.object({
   idParts: v.optional(v.array(v.string())),
   setup: v.optional(serializedSetup),
   operations: v.array(serializedOperation),
+  events: v.optional(v.array(serializedEvent)),
 });
 
 /**
@@ -135,6 +140,40 @@ export const connectionRequestArgs = v.object({
   method: v.optional(v.string()),
 });
 
+/** Arguments for `events.receive` (inbound webhook delivery routed to this organization's connector). */
+export const webhookReceiveArgs = v.object({
+  organization: v.string(),
+  headers: v.record(v.string(), v.string()),
+  body: v.string(),
+  connectionId: v.optional(connection),
+  secret: v.optional(v.string()),
+});
+
+/** Result returned by `events.receive`. */
+export const webhookReceiveResult = v.union(
+  v.object({ status: v.literal("received"), events: v.array(resourceEventValidator) }),
+  v.object({ status: v.literal("ignored"), reason: v.string() }),
+  refused,
+);
+
+/** Arguments for `events.poll` (pull-based event polling using an authorized organization connection). */
+export const pollEventsArgs = v.object({
+  connection,
+  caller,
+  cursor: v.optional(v.string()),
+});
+
+/** Result returned by `events.poll`. */
+export const pollEventsResult = v.union(
+  v.object({
+    status: v.literal("polled"),
+    events: v.array(resourceEventValidator),
+    nextCursor: v.union(v.string(), v.null()),
+    hasMore: v.boolean(),
+  }),
+  refused,
+);
+
 /** Serializes a connector's declared connection options for `connection.options`. */
 export function serializeConnectionOptions(options: ReadonlyArray<ConnectorConnectionOption>): Array<SerializedConnectionOption> {
   return options.map(({ id, label, description, declaration }) => ({
@@ -176,6 +215,12 @@ type NothingAnswered = Infer<ReturnType<typeof v.null>>;
 
 /** The component a function reference is in, as Convex types it. */
 type ComponentPath = FunctionReference<"query">["_componentPath"];
+
+/** Optional `events` module exported by connectors that receive webhooks or poll inbound events (`connector.events`). */
+export type ConnectorEventsApi<Name extends ComponentPath = ComponentPath> = {
+  receive: FunctionReference<"action", "internal", Infer<typeof webhookReceiveArgs>, Infer<typeof webhookReceiveResult>, Name>;
+  poll: FunctionReference<"action", "internal", Infer<typeof pollEventsArgs>, Infer<typeof pollEventsResult>, Name>;
+};
 
 /**
  * What the build checks a connector's generated `ComponentApi` against: the resource functions of each provider it
@@ -260,6 +305,7 @@ function serializeResourceType(providerKind: string, typeName: string, type: Res
   const path = `${providerKind}.resourceTypes.${typeName}`;
   const maybeIdMetadata = getSegmentedIdMetadata(type.id);
   const maybeSetup = resourceSetupOf(path, type);
+  const maybeEvents = Option.filter(Option.fromUndefinedOr(type.events), (events) => Object.keys(events).length > 0);
   return {
     name: typeName,
     module: type.module,
@@ -280,6 +326,10 @@ function serializeResourceType(providerKind: string, typeName: string, type: Res
     ...Option.match(maybeIdMetadata, { onNone: () => ({}), onSome: ({ parts }) => ({ idParts: parts.map((part) => part.name) }) }),
     ...Option.match(maybeSetup, { onNone: () => ({}), onSome: (setup) => ({ setup: serializeSetupDefinition(path, type, setup) }) }),
     operations: Object.entries(type.operations).map(([operationName, operation]) => serializeOperation(path, operationName, operation)),
+    ...Option.match(maybeEvents, {
+      onNone: () => ({}),
+      onSome: (events) => ({ events: [...unwrap(serializeEvents(events, `${path}.events`))] }),
+    }),
   };
 }
 

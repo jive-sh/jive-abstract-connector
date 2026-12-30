@@ -257,6 +257,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           resourceTypes: Array<{
             changes: any;
             description: string;
+            events?: Array<{ description: string; name: string; payload: any }>;
             idParts?: Array<string>;
             label: string;
             module: string;

@@ -13,6 +13,7 @@ import type {
   personNeeded,
   ProviderDefinition,
   refused,
+  ResourceEvent,
   ResourceTypeRef,
   SetupArgs,
   SetupDefinition,
@@ -269,10 +270,69 @@ export interface OnId {
 }
 
 /**
- * Everything a connector is for one system: one account, one credential, whose `Token` only this code sees, and the
- * resource types of each provider it implements.
+ * Input passed to `ConnectorSystem.receiveWebhook`. The connector itself verifies any symmetric HMAC signature using
+ * `maybeSecret` or its own component config/storage, and normalizes the delivery into declared `ResourceEvent`s.
  */
-export interface ConnectorSystem<Providers extends ReadonlyArray<ProviderDefinition>, Token, DataModel extends GenericDataModel = ConnectorDataModel> {
+export interface SystemWebhookInput {
+  readonly ctx: SystemCtx;
+  readonly organization: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+  readonly maybeConnectionId: Option.Option<string>;
+  readonly maybeSecret: Option.Option<string>;
+}
+
+/** Result returned by `ConnectorSystem.receiveWebhook`. */
+export type SystemWebhookResult =
+  { readonly status: "received"; readonly events: ReadonlyArray<ResourceEvent> } | { readonly status: "ignored"; readonly reason: string } | Refused;
+
+/** Result returned by `ConnectorSystem.pollEvents`. */
+export type SystemPollEventsResult =
+  | {
+      readonly status: "polled";
+      readonly events: ReadonlyArray<ResourceEvent>;
+      readonly maybeNextCursor: Option.Option<string>;
+    }
+  | {
+      readonly status: "polled";
+      readonly events: ReadonlyArray<ResourceEvent>;
+      readonly maybeNextCursor: Option.Option<string>;
+      readonly hasMore: boolean;
+    }
+  | Refused;
+
+interface ReceiveWebhookHandler {
+  /**
+   * Optional inbound webhook receiver invoked by `events.receive`. Verifies provider-specific symmetric signatures (e.g.
+   * HMAC-SHA256) inside the organization's own connector and normalizes deliveries into declared `ResourceEvent`s.
+   */
+  readonly receiveWebhook: (input: SystemWebhookInput) => Effect.Effect<SystemWebhookResult, SystemError>;
+}
+
+interface PollEventsHandler<PollCall> {
+  /**
+   * Optional inbound event poller invoked by `events.poll`. Polls the outside system starting from `maybeCursor` and
+   * returns normalized declared `ResourceEvent`s plus the next cursor.
+   */
+  readonly pollEvents: (input: PollCall & { readonly maybeCursor: Option.Option<string> }) => Effect.Effect<SystemPollEventsResult, SystemError>;
+}
+
+/** Static optional-key helper using Effect `Schema.optionalKey` so `ConnectorSystem` stays an interface with optional handlers. */
+type OptionalKeys<Fields extends object> = Schema.Struct<{
+  readonly [Key in keyof Fields]: Schema.optionalKey<Schema.declare<Fields[Key]>>;
+}>["Type"];
+
+type OptionalEventHandlers<PollCall> = OptionalKeys<ReceiveWebhookHandler & PollEventsHandler<PollCall>>;
+
+/**
+ * Everything a connector is for one system: one account, one credential, whose `Token` only this code sees, the
+ * resource types of each provider it implements, and optional `receiveWebhook` / `pollEvents` inbound event handlers.
+ */
+export interface ConnectorSystem<
+  Providers extends ReadonlyArray<ProviderDefinition>,
+  Token,
+  DataModel extends GenericDataModel = ConnectorDataModel,
+> extends OptionalEventHandlers<SystemCall<Token>> {
   /** The system's name, as a connection records it: "github". */
   readonly system: string;
   /**
@@ -349,7 +409,10 @@ export interface ConnectorSystem<Providers extends ReadonlyArray<ProviderDefinit
  * external account, OAuth/API credential, or `CONNECTION_KEY` sealing. Organization ownership, reach checks, enabled
  * resource types, holder grants, and return-value validation remain enforced on every call.
  */
-export interface LocalConnectorSystem<Providers extends ReadonlyArray<ProviderDefinition>, DataModel extends GenericDataModel = ConnectorDataModel> {
+export interface LocalConnectorSystem<
+  Providers extends ReadonlyArray<ProviderDefinition>,
+  DataModel extends GenericDataModel = ConnectorDataModel,
+> extends OptionalEventHandlers<SystemLocalCall> {
   readonly auth: "none";
   /** The system's name, as a connection records it: "workpool-convex". */
   readonly system: string;

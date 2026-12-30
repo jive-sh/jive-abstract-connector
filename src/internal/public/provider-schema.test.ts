@@ -70,7 +70,15 @@ describe("jive-abstract-resource-provider's compatibility and re-exports", () =>
       "SETUP_ACTION",
       "ArgumentNameSchema",
       "ResourceTypeNameSchema",
+      "EventNameSchema",
+      "SerializedEventSchema",
+      "serializeEvent",
+      "serializeEvents",
+      "resourceEventValidator",
+      "eventSchemaValidator",
+      "serializedEvent",
       "isValidArgumentName",
+      "isValidEventName",
       "isValidResourceTypeName",
     ] as const;
 

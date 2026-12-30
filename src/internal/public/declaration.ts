@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import type { OptionalWebhookIngressField } from "./webhook-ingress";
 
 /** The data-only form of a named jive create input, with choices already computed. Never collect credentials here. */
 export interface ConnectorInput {
@@ -108,18 +109,22 @@ export const connectionOptionsOf = (signIn: ConnectorSignIn): ReadonlyArray<Conn
  */
 export type ConnectorReach = "account" | "repositoryOwner";
 
+type Flat<T> = { readonly [Key in keyof T]: T[Key] };
+
 /**
  * What a connector package declares about itself. The organization's server applies it without asking which system the
  * connector is, so it is fixed when the server is deployed.
  */
-export interface ConnectorIdentity {
-  readonly system: string;
-  readonly name: string;
-  readonly signIn: ConnectorSignIn;
-  readonly reach: ConnectorReach;
-  /** The sites (WebAuthn relying party ids) the organization's passkey may sign for when this connector asks; [] for none. */
-  readonly passkeySites: ReadonlyArray<string>;
-}
+export type ConnectorIdentity = Flat<
+  {
+    readonly system: string;
+    readonly name: string;
+    readonly signIn: ConnectorSignIn;
+    readonly reach: ConnectorReach;
+    /** The sites (WebAuthn relying party ids) the organization's passkey may sign for when this connector asks; [] for none. */
+    readonly passkeySites: ReadonlyArray<string>;
+  } & typeof OptionalWebhookIngressField.Type
+>;
 
 /** The server takes category from the mounted provider's kind. Connector packages do not declare it again. */
 export type ConnectorDeclaration<Category extends string = string> = ConnectorIdentity & {

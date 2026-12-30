@@ -103,7 +103,8 @@ type PackageWithSetup = ReturnType<
       ];
       readonly args: { readonly workflowFile: VString<string, "optional"> };
       readonly returns: ReturnType<typeof ensuredOf<PackageResource>>;
-    }
+    },
+    Record<never, never>
   >
 >;
 
