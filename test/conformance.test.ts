@@ -14,6 +14,12 @@ function makeSampleBackend(setupSteps = [samplePasskeyStep]) {
   const connector = defineConnector({
     providers: [sampleHost],
     system: { ...sampleSystem, setupSteps },
+    connectionOptions: ["organization", "personal"].map((id) => ({
+      id,
+      label: id,
+      description: id,
+      declaration: { inputs: [], steps: [{ kind: "done" }] as const },
+    })),
     requireAccountActivation: () => false,
   });
   const t = convexTest(schema, {
@@ -41,6 +47,7 @@ function makeSpec(t: ReturnType<typeof makeSampleBackend>["t"], backend: ReturnT
     accountKinds: [
       {
         kind: "organization",
+        method: "organization",
         organization: "org-acme",
         otherOrganization: "org-other",
         holder: "repository:1",
@@ -51,6 +58,7 @@ function makeSpec(t: ReturnType<typeof makeSampleBackend>["t"], backend: ReturnT
               organization: "org-acme",
               reach: ["acme"],
               requested: [REPOSITORIES],
+              method: "organization",
               blob: JSON.stringify({ code: "lasting" }),
             }),
           ).connection,
@@ -132,6 +140,7 @@ function makeSpec(t: ReturnType<typeof makeSampleBackend>["t"], backend: ReturnT
                 organization: "org-acme",
                 reach: ["acme"],
                 requested: [REPOSITORIES],
+                method: "organization",
                 blob: JSON.stringify({ code: "lasting" }),
               }),
             ).connection,
@@ -142,6 +151,7 @@ function makeSpec(t: ReturnType<typeof makeSampleBackend>["t"], backend: ReturnT
       },
       {
         kind: "personal",
+        method: "personal",
         organization: "org-personal",
         otherOrganization: "org-other",
         holder: "repository:2",
@@ -152,6 +162,7 @@ function makeSpec(t: ReturnType<typeof makeSampleBackend>["t"], backend: ReturnT
               organization: "org-personal",
               reach: ["acme"],
               requested: [REPOSITORIES],
+              method: "personal",
               blob: JSON.stringify({ code: "personal" }),
             }),
           ).connection,
@@ -230,6 +241,15 @@ describe("runConnectorConformance", () => {
     );
     expect(Result.isFailure(mismatchResult)).toBe(true);
     if (Result.isFailure(mismatchResult)) expect(mismatchResult.failure.step).toBe("discovery:types");
+  });
+
+  test("fails when the connected account reports a different method from the one requested", async () => {
+    const { t, backend } = makeSampleBackend([]);
+    const spec = makeSpec(t, backend);
+    const personal = Option.getOrThrow(Arr.get(spec.accountKinds, 1));
+    const result = await Effect.runPromise(Effect.result(runConnectorConformance({ ...spec, accountKinds: [{ ...personal, method: "organization" }] })));
+    expect(Result.isFailure(result)).toBe(true);
+    if (Result.isFailure(result)) expect(result.failure.step).toBe("accountKind:personal:method");
   });
 
   test("fails when accountKinds is empty", async () => {

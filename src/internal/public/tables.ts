@@ -19,6 +19,8 @@ export const connectionTables = {
     shared: v.optional(v.literal(true)),
     system: v.string(),
     account: v.object({ id: v.string(), name: v.string() }),
+    /** Connection option used for this sign-in. Older connections may have no recorded option. */
+    method: v.optional(v.string()),
     /** The names the connection may act on, lowercased: the GitHub organizations of the Jive organization. */
     reach: v.array(v.string()),
     sealed: v.string(),

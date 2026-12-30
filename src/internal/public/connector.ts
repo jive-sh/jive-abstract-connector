@@ -24,7 +24,6 @@ import {
   ensuredOf,
   exportedConnection,
   grant,
-  importedConnection,
   isSafeId,
   issued,
   job,
@@ -49,6 +48,8 @@ import { accountStatusOf, completeSetupStepArgs, connectedAccount, passkeySigner
 import { answered, conforms, inDeclaredWords, inItsWords, isRefused, refusedBecause, runLocalSystem, runSystem, type NotRan, type Refused } from "./answers";
 import { DEFAULT_CONNECTION_OPTION_ID, validateConnectionOptions, type ConnectorConnectionOption } from "./declaration";
 import {
+  connectionConnectArgs,
+  connectionImportArgs,
   connectionRequestArgs,
   isAtCreationParent,
   providerSchema,
@@ -158,7 +159,9 @@ const storeArgs = v.object({
   refreshable: v.boolean(),
   uses: v.optional(v.array(connectionUse)),
   resources: v.array(resourceTypeRef),
+  method: v.optional(v.string()),
 });
+type ConnectionMethod = Pick<Infer<typeof storeArgs>, "method">;
 const storeResult = v.union(v.object({ connection, replaced: v.union(sealedConnection, v.null()) }), refused);
 const forgetArgs = v.object({ connection, was: v.string(), organization: v.optional(v.string()) });
 const forgetResult = v.union(v.literal("forgotten"), v.literal("replaced"));
@@ -327,6 +330,15 @@ const isLocalSystem = <Providers extends ReadonlyArray<ProviderDefinition>, Toke
   system: ConnectorSystem<Providers, Token, CustomDataModel> | LocalConnectorSystem<Providers, CustomDataModel>,
 ): system is LocalConnectorSystem<Providers, CustomDataModel> => Predicate.hasProperty(system, "auth") && system.auth === "none";
 
+type LegacyMethod = (account: { readonly id: string; readonly name: string }) => Option.Option<string>;
+
+type WithLegacyMethod<Input> =
+  | Input
+  | (Input & {
+      /** Infers the option for a connection stored without one. Return None when its account is ambiguous. */
+      readonly legacyMethod: LegacyMethod;
+    });
+
 /** Builds a connector's Convex functions for either an external-auth or org-local (`auth: "none"`) system. */
 function buildConnector<
   const Providers extends ReadonlyArray<ProviderDefinition>,
@@ -336,6 +348,7 @@ function buildConnector<
   readonly providers: Providers;
   readonly system: ConnectorSystem<Providers, Token, CustomDataModel> | LocalConnectorSystem<Providers, CustomDataModel>;
   readonly maybeConnectionOptions: Option.Option<ReadonlyArray<ConnectorConnectionOption>>;
+  readonly maybeLegacyMethod: Option.Option<LegacyMethod>;
   /** Whether each organization stays at its incumbent connection until the installing app activates additional accounts. */
   readonly requireAccountActivation: () => boolean;
 }) {
@@ -350,6 +363,11 @@ function buildConnector<
   });
   const serializedOptions = serializeConnectionOptions(declaredConnectionOptions);
   const optionIds = declaredConnectionOptions.map(({ id }) => id);
+  const maybeOnlyMethod = optionIds.length === 1 ? Arr.head(optionIds) : Option.none<string>();
+  const methodOf = (found: StoredConnection) =>
+    Option.orElse(Option.fromUndefinedOr(found.method), () =>
+      Option.match(input.maybeLegacyMethod, { onNone: () => maybeOnlyMethod, onSome: (legacyMethod) => legacyMethod(found.account) }),
+    );
   const setupSteps = isLocalSystem(system) ? [] : system.setupSteps;
   const refusals = isLocalSystem(system) ? {} : system.refusals;
   const types = new Map<string, AnyType>();
@@ -982,7 +1000,7 @@ function buildConnector<
 
   async function connect(
     ctx: ActionCtx,
-    args: {
+    args: ConnectionMethod & {
       readonly organization: string;
       readonly reach: ReadonlyArray<string>;
       readonly blob: string;
@@ -1001,6 +1019,7 @@ function buildConnector<
           account,
           reach: [...args.reach],
           resources: [...requested],
+          ...Struct.pick(args, ["method"]),
           ...Option.match(args.maybeUses, { onNone: () => ({}), onSome: (uses) => ({ uses: [...uses] }) }),
           sealed: `auth:none:${crypto.randomUUID()}`,
           keyVersion: 0,
@@ -1046,6 +1065,7 @@ function buildConnector<
       organization: args.organization,
       reach: args.reach,
       maybeUses: args.maybeUses,
+      ...Struct.pick(args, ["method"]),
       account,
       resources: requested,
       opened: issuedNow,
@@ -1061,7 +1081,7 @@ function buildConnector<
    */
   async function keep(
     ctx: ActionCtx,
-    args: {
+    args: ConnectionMethod & {
       readonly organization: string;
       readonly reach: ReadonlyArray<string>;
       readonly maybeUses: Option.Option<ReadonlyArray<ConnectionUse>>;
@@ -1083,6 +1103,7 @@ function buildConnector<
         account: args.account,
         reach: [...args.reach],
         resources: [...args.resources],
+        ...Struct.pick(args, ["method"]),
         ...Option.match(args.maybeUses, { onNone: () => ({}), onSome: (uses) => ({ uses: [...uses] }) }),
         sealed: sealed.sealed,
         keyVersion: sealed.keyVersion,
@@ -1121,7 +1142,7 @@ function buildConnector<
   const connectionFunctions = {
     /** Exchanges and seals the sign-in for one organization. */
     connect: action({
-      args: { organization: v.string(), reach: v.array(v.string()), blob: v.string(), requested: v.array(resourceTypeRef) },
+      args: connectionConnectArgs.fields,
       returns: v.union(connected, refused),
       handler: async (ctx, args) => {
         const maybeReach = parsedReach(args.reach);
@@ -1131,7 +1152,7 @@ function buildConnector<
     }),
     /** One sign-in for an account, serving only the organizations and reach the installing app authorizes. */
     connectShared: action({
-      args: { owner: v.string(), uses: v.array(connectionUse), blob: v.string(), requested: v.array(resourceTypeRef) },
+      args: { owner: v.string(), uses: v.array(connectionUse), ...Struct.pick(connectionConnectArgs.fields, ["blob", "requested", "method"]) },
       returns: v.union(connected, refused),
       handler: async (ctx, args) => {
         const uses = usesOf(args.uses);
@@ -1140,8 +1161,7 @@ function buildConnector<
         return await connect(ctx, {
           organization: `account:${args.owner}`,
           reach: [],
-          blob: args.blob,
-          requested: args.requested,
+          ...Struct.pick(args, ["blob", "requested", "method"]),
           maybeUses: Option.some(uses),
         });
       },
@@ -1203,7 +1223,7 @@ function buildConnector<
         const id = Option.isSome(maybeExisting)
           ? maybeExisting.value._id
           : await ctx.db.insert("connections", { ...stored, organization, ...(shared ? { shared: true as const } : {}) });
-        if (Option.isSome(maybeExisting)) await ctx.db.replace(id, { ...accepted(maybeExisting.value), ...stored });
+        if (Option.isSome(maybeExisting)) await ctx.db.replace(id, { ...Struct.omit(accepted(maybeExisting.value), ["method"]), ...stored });
         if (requiresActivation) {
           for (const served of organizations) await rememberIncumbent(ctx, served, id);
         }
@@ -1278,6 +1298,7 @@ function buildConnector<
           return {
             connection: found._id,
             ...Struct.pick(found, ["account", "expiresAt"]),
+            ...Option.match(methodOf(found), { onNone: () => ({}), onSome: (method) => ({ method }) }),
             resources: [...enabledOf(found)],
             status: accountStatusOf({ signInExpired: isExpired(found), setup }),
             setup,
@@ -1500,7 +1521,7 @@ function buildConnector<
      * still holds it; storing it over this account's earlier connection ends that one, as a sign-in does.
      */
     importSealed: action({
-      args: importedConnection.fields,
+      args: connectionImportArgs.fields,
       returns: v.union(connected, refused),
       handler: async (ctx, args) => {
         if (isLocalSystem(system)) return refusedBecause(`${system.system} is an org-local connector and cannot import sealed external credentials`);
@@ -1529,6 +1550,7 @@ function buildConnector<
           organization: args.organization,
           reach: maybeReach.value,
           maybeUses,
+          ...Struct.pick(args, ["method"]),
           account,
           resources,
           opened: credential,
@@ -1969,24 +1991,28 @@ export function defineConnector<
   const Providers extends ReadonlyArray<ProviderDefinition>,
   Token,
   CustomDataModel extends GenericDataModel = ConnectorDataModel,
->(input: {
-  readonly providers: Providers;
-  readonly system: ConnectorSystem<Providers, Token, CustomDataModel>;
-  /** Whether each organization stays at its incumbent connection until the installing app activates additional accounts. */
-  readonly requireAccountActivation: () => boolean;
-}): ReturnType<typeof buildConnector<Providers, Token, CustomDataModel>>;
+>(
+  input: WithLegacyMethod<{
+    readonly providers: Providers;
+    readonly system: ConnectorSystem<Providers, Token, CustomDataModel>;
+    /** Whether each organization stays at its incumbent connection until the installing app activates additional accounts. */
+    readonly requireAccountActivation: () => boolean;
+  }>,
+): ReturnType<typeof buildConnector<Providers, Token, CustomDataModel>>;
 export function defineConnector<
   const Providers extends ReadonlyArray<ProviderDefinition>,
   Token,
   CustomDataModel extends GenericDataModel = ConnectorDataModel,
->(input: {
-  readonly providers: Providers;
-  readonly system: ConnectorSystem<Providers, Token, CustomDataModel>;
-  /** Named connection options this connector supports (e.g. `connectionOptionsOf(identity.signIn)`). */
-  readonly connectionOptions: ReadonlyArray<ConnectorConnectionOption>;
-  /** Whether each organization stays at its incumbent connection until the installing app activates additional accounts. */
-  readonly requireAccountActivation: () => boolean;
-}): ReturnType<typeof buildConnector<Providers, Token, CustomDataModel>>;
+>(
+  input: WithLegacyMethod<{
+    readonly providers: Providers;
+    readonly system: ConnectorSystem<Providers, Token, CustomDataModel>;
+    /** Named connection options this connector supports (e.g. `connectionOptionsOf(identity.signIn)`). */
+    readonly connectionOptions: ReadonlyArray<ConnectorConnectionOption>;
+    /** Whether each organization stays at its incumbent connection until the installing app activates additional accounts. */
+    readonly requireAccountActivation: () => boolean;
+  }>,
+): ReturnType<typeof buildConnector<Providers, Token, CustomDataModel>>;
 export function defineConnector<
   const Providers extends ReadonlyArray<ProviderDefinition>,
   Token = never,
@@ -2002,7 +2028,7 @@ export function defineConnector<
   Token = never,
   CustomDataModel extends GenericDataModel = ConnectorDataModel,
 >(
-  input:
+  input: WithLegacyMethod<
     | {
         readonly providers: Providers;
         readonly system: ConnectorSystem<Providers, Token, CustomDataModel> | LocalConnectorSystem<Providers, CustomDataModel>;
@@ -2013,11 +2039,13 @@ export function defineConnector<
         readonly system: ConnectorSystem<Providers, Token, CustomDataModel>;
         readonly connectionOptions: ReadonlyArray<ConnectorConnectionOption>;
         readonly requireAccountActivation: () => boolean;
-      },
+      }
+  >,
 ) {
   return buildConnector({
     providers: input.providers,
     system: input.system,
+    maybeLegacyMethod: "legacyMethod" in input ? Option.some(input.legacyMethod) : Option.none(),
     maybeConnectionOptions: "connectionOptions" in input ? Option.some(input.connectionOptions) : Option.none(),
     requireAccountActivation: input.requireAccountActivation,
   });

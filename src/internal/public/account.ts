@@ -52,6 +52,7 @@ export type SetupStepState = Infer<typeof setupStepState>;
 export const connectedAccount = v.object({
   connection,
   account: v.object({ id: v.string(), name: v.string() }),
+  method: v.optional(v.string()),
   expiresAt: v.union(v.number(), v.null()),
   resources: v.array(resourceTypeRef),
   status: accountStatus,

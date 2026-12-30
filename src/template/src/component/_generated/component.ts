@@ -67,6 +67,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           blob: string;
+          method?: string;
           organization: string;
           reach: Array<string>;
           requested: Array<{ provider: string; resourceType: string }>;
@@ -119,6 +120,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           account: { id: string; name: string };
           connection: string;
           expiresAt: number | null;
+          method?: string;
           resources: Array<{ provider: string; resourceType: string }>;
           setup: Array<
             | {
@@ -155,6 +157,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           expiresAt: number | null;
           fromSystem: string;
           keyVersion: number;
+          method?: string;
           organization: string;
           reach: Array<string>;
           refreshable: boolean;

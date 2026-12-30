@@ -69,7 +69,8 @@ type Component = ConnectorComponentApi<TwoProviders, "resource">;
 export type ConnectorChecksEveryProvider = Check<Equal<keyof Component, "connection" | "repositories" | "issueTrackers">>;
 export type ConnectorChecksProviderFunctions = Check<Equal<Component["repositories"], ResourceTypeApi<Repository, "resource">>>;
 /** The connection functions this abstract adds or extends on the provider contract, each exactly as codegen writes it. */
-type AddedConnectionFunctions = "request" | "schema" | "options" | "forOrganization" | "configurePasskeySigner" | "completeSetupStep";
+type AddedConnectionFunctions =
+  "connect" | "importSealed" | "request" | "schema" | "options" | "forOrganization" | "configurePasskeySigner" | "completeSetupStep";
 export type TemplateMatchesConnectorConnectionApi = Check<
   Equal<
     { [Name in AddedConnectionFunctions]: Equal<TemplateComponentApi<"resource">["connection"][Name], ConnectorConnectionApi<"resource">[Name]> },

@@ -164,17 +164,7 @@ export interface SingleOptionDeviceSignInOptions {
     readonly inputs: Readonly<Record<string, string>>;
     readonly requested: ReadonlyArray<ResourceTypeRef>;
   }) => Promise<DeviceSignInStart>;
-  /** Exchanges the device code through the component's existing guarded connection action, passing `requested` on. */
-  readonly approve: (
-    ctx: SystemCtx,
-    input: {
-      readonly owner: string;
-      readonly organization: string;
-      readonly uses: Array<Infer<typeof connectionUse>>;
-      readonly deviceCode: string;
-      readonly requested: Array<ResourceTypeRef>;
-    },
-  ) => Promise<DeviceSignInAttempt>;
+  readonly approve: DeviceSignInMethodHandler["approve"];
 }
 
 /** One connection option's device sign-in flow inside a multi-option `defineDeviceSignIn`. */
@@ -186,12 +176,14 @@ export interface DeviceSignInMethodHandler {
     readonly inputs: Readonly<Record<string, string>>;
     readonly requested: ReadonlyArray<ResourceTypeRef>;
   }) => Promise<DeviceSignInStart>;
+  /** Pass the claimed method and requested resources to the connector's connect or connectShared action. */
   readonly approve: (
     ctx: SystemCtx,
     input: {
       readonly owner: string;
       readonly organization: string;
       readonly uses: Array<Infer<typeof connectionUse>>;
+      readonly method: string;
       readonly deviceCode: string;
       readonly requested: Array<ResourceTypeRef>;
     },
@@ -263,21 +255,8 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
   const busy = { status: "refused", reason: `A ${input.name} sign-in is already in progress for this account.` } as const;
   const binding = (owner: string, requestId: string) => `${input.system}-device:${owner}:${requestId}`;
 
-  const handlerOf = (maybeMethod: Option.Option<string>): Option.Option<DeviceSignInMethodHandler> => {
-    if (!isMultiOption(input)) {
-      return Option.some({
-        verification: input.verification,
-        begin: ({ inputs, requested }) => input.begin({ inputs, requested }),
-        approve: input.approve,
-      });
-    }
-    if (Option.isSome(maybeMethod)) return Record.get(input.methods, maybeMethod.value);
-    if (methodIds.length === 1) return Record.get(input.methods, Option.getOrThrow(Arr.head(methodIds)));
-    return Option.none();
-  };
-
-  /** Resolves an optional `method` argument for `start`, returning the handler and optional method ID to persist on the row. */
-  const resolveStartMethod = (
+  /** Resolve the same option for a new request and for a pending sign-in when it resumes. */
+  const resolveMethod = (
     maybeMethod: Option.Option<string>,
   ): { readonly status: "ok"; readonly maybeMethod: Option.Option<string>; readonly handler: DeviceSignInMethodHandler } | Infer<typeof refused> => {
     if (!isMultiOption(input)) {
@@ -312,9 +291,9 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
   };
 
   function instructions(row: DeviceRow, state: Infer<typeof waiting>, now: number): Option.Option<Infer<typeof started>> {
-    const maybeHandler = handlerOf(Option.fromUndefinedOr(row.method));
-    if (Option.isNone(maybeHandler)) return Option.none();
-    const maybeUrl = Option.orElse(Option.fromUndefinedOr(state.verificationUrl), () => defaultUrlOf(maybeHandler.value.verification));
+    const resolved = resolveMethod(Option.fromUndefinedOr(row.method));
+    if (resolved.status === "refused") return Option.none();
+    const maybeUrl = Option.orElse(Option.fromUndefinedOr(state.verificationUrl), () => defaultUrlOf(resolved.handler.verification));
     if (Option.isNone(maybeUrl)) throw new Error(`device sign-in for ${input.system} has no verificationUrl`);
     return Option.some({
       status: "started",
@@ -339,7 +318,7 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
     handler: async (ctx, args): Promise<Infer<typeof started> | Infer<typeof refused>> => {
       const { owner, organization, requested } = args;
       if (requested.length === 0) return { status: "refused", reason: "a sign-in requests at least one resource type" };
-      const resolved = resolveStartMethod(Option.fromUndefinedOr(args.method));
+      const resolved = resolveMethod(Option.fromUndefinedOr(args.method));
       if (resolved.status === "refused") return resolved;
       const { handler, maybeMethod } = resolved;
       const requestId = crypto.randomUUID();
@@ -447,18 +426,19 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
         ...Struct.pick(args, ["organization"]),
       });
       if (claimed.status !== "claimed") return claimed;
-      const maybeHandler = handlerOf(Option.fromUndefinedOr(claimed.method));
-      if (Option.isNone(maybeHandler)) {
+      const resolved = resolveMethod(Option.fromUndefinedOr(claimed.method));
+      if (resolved.status === "refused") {
         return await ctx.runMutation(refs.finishPoll, { owner, requestId, claimId, result: unavailable });
       }
       const code = await openCredential(input.maybeSealingKey(), claimed, binding(owner, requestId));
       const result =
         typeof code === "string"
           ? { status: "refused" as const, reason: `Jive couldn't open the ${input.name} authorization request. Try again.` }
-          : await maybeHandler.value.approve(ctx, {
+          : await resolved.handler.approve(ctx, {
               owner,
               uses,
               organization: claimed.organization,
+              method: Option.getOrElse(resolved.maybeMethod, () => DEFAULT_CONNECTION_OPTION_ID),
               deviceCode: code.plaintext,
               requested: claimed.requested,
             });

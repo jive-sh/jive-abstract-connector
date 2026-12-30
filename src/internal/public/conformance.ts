@@ -1,6 +1,8 @@
 import { makeFunctionReference } from "convex/server";
+import type { Infer } from "convex/values";
 import { Array as Arr, Data, Effect, Option, Schema } from "effect";
 import type { ResourceTypeRef } from "jive-abstract-resource-provider";
+import type { connectionRequestArgs } from "./provider-schema";
 
 /**
  * Shared end-to-end connector conformance harness and loopback network guard.
@@ -80,7 +82,7 @@ export interface ConformanceExpiryFlow {
   readonly reconnect: () => Promise<string>;
 }
 
-export interface ConformanceAccountKind {
+export interface ConformanceAccountKind extends Readonly<Pick<Infer<typeof connectionRequestArgs>, "method">> {
   /** Distinct label such as `"organization"`, `"personal"`, or `"team"`. */
   readonly kind: string;
   readonly organization: string;
@@ -137,6 +139,7 @@ const SchemaProvider = Schema.Struct({
 });
 const AccountSummary = Schema.Struct({
   connection: Schema.String,
+  method: Schema.OptionFromOptionalKey(Schema.String),
   status: Schema.Struct({ _tag: Schema.String }),
 });
 const RefusedAnswer = Schema.Struct({ status: Schema.Literal("refused") });
@@ -205,9 +208,11 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
 
     for (const accountKind of spec.accountKinds) {
       const prefix = `accountKind:${accountKind.kind}`;
+      const maybeMethod = Option.fromUndefinedOr(accountKind.method);
       const preview = yield* runBackend(`${prefix}:request`, () =>
         backend.query(queryRef("connection:request"), {
           requested: [...accountKind.requested],
+          ...Option.match(maybeMethod, { onNone: () => ({}), onSome: (method) => ({ method }) }),
         }),
       );
       if (
@@ -253,8 +258,13 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
           if (Option.isNone(maybeAccounts)) return yield* fail(stepName, "connection:forOrganization returned an invalid account list");
           const maybeEntry = Arr.findFirst(maybeAccounts.value, (entry) => entry.connection === connection);
           if (Option.isNone(maybeEntry)) return yield* fail(stepName, `connection ${connection} was not listed by connection:forOrganization`);
+          if (Option.isSome(maybeMethod) && !Option.contains(maybeEntry.value.method, maybeMethod.value)) {
+            return yield* fail(stepName, `connection ${connection} did not report method ${maybeMethod.value}`);
+          }
           return maybeEntry.value;
         });
+
+      if (Option.isSome(maybeMethod)) yield* accountEntryOf(`${prefix}:method`);
 
       if (Option.isSome(accountKind.maybeSetupStep)) {
         const setup = accountKind.maybeSetupStep.value;

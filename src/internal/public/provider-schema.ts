@@ -5,6 +5,7 @@ import {
   connection,
   credentialRequest,
   getSegmentedIdMetadata,
+  importedConnection,
   isWatchableOperation,
   operationExecutionOf,
   refused,
@@ -117,6 +118,16 @@ export const serializedConnectionOption = v.object({
 
 export type SerializedConnectionOption = Infer<typeof serializedConnectionOption>;
 
+export const connectionConnectArgs = v.object({
+  organization: v.string(),
+  reach: v.array(v.string()),
+  blob: v.string(),
+  requested: v.array(resourceTypeRef),
+  method: v.optional(v.string()),
+});
+
+export const connectionImportArgs = v.object({ ...importedConnection.fields, method: v.optional(v.string()) });
+
 /** Arguments for `connection.request`, including the optional connection option `method` ID. */
 export const connectionRequestArgs = v.object({
   requested: v.array(resourceTypeRef),
@@ -146,7 +157,12 @@ export function serializeConnectionOptions(options: ReadonlyArray<ConnectorConne
  * passkey signer with. Each uses `Infer` of its validator so the function reference matches what `convex codegen` emits
  * in `_generated/component.ts`.
  */
-export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> = Omit<ConnectionApi<Name>, "forOrganization" | "offers" | "request"> & {
+export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> = Omit<
+  ConnectionApi<Name>,
+  "connect" | "importSealed" | "forOrganization" | "offers" | "request"
+> & {
+  connect: FunctionReference<"action", "internal", Infer<typeof connectionConnectArgs>, ConnectionApi<Name>["connect"]["_returnType"], Name>;
+  importSealed: FunctionReference<"action", "internal", Infer<typeof connectionImportArgs>, ConnectionApi<Name>["importSealed"]["_returnType"], Name>;
   request: FunctionReference<"query", "internal", Infer<typeof connectionRequestArgs>, Infer<typeof credentialRequest> | Infer<typeof refused>, Name>;
   schema: FunctionReference<"query", "internal", ConnectionApi<Name>["types"]["_args"], Array<Infer<typeof providerSchema>>, Name>;
   options: FunctionReference<"query", "internal", ConnectionApi<Name>["types"]["_args"], Array<SerializedConnectionOption>, Name>;
