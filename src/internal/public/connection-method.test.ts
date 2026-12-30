@@ -3,7 +3,7 @@ import { defineSchema } from "convex/server";
 import { convexTest } from "convex-test";
 import { Option, Schema } from "effect";
 import { CONNECTION_KEY, action, callsOn, connectedIn, importable, query, startBackend, withSampleSystem } from "../../testing/backend";
-import { REPOSITORIES, sampleHost, sampleSystem } from "../../testing/sample/system";
+import { REPOSITORIES, exchanges, sampleHost, sampleSystem } from "../../testing/sample/system";
 import { defineConnector } from "./connector";
 import { DEFAULT_CONNECTION_OPTION_ID, type ConnectorConnectionOption } from "./declaration";
 import { defineDeviceSignIn, deviceSignInTable, DeviceVerification, type DeviceSignInMethodHandler } from "./device-sign-in";
@@ -26,6 +26,32 @@ const requested = [REPOSITORIES];
 const accounts = query("connection:forOrganization");
 
 describe("connection method", () => {
+  test("exchange receives the sign-in owner and method with the original blob and requested types", async () => {
+    type ExchangeInput = Parameters<typeof sampleSystem.exchange>[0];
+    const seen: Array<ExchangeInput> = [];
+    const connector = defineConnector({
+      ...multi,
+      system: {
+        ...sampleSystem,
+        exchange: (input: ExchangeInput) => {
+          seen.push(input);
+          return sampleSystem.exchange(input);
+        },
+      },
+    });
+    const t = startBackend({ "/convex/connection.ts": async () => connector.connection });
+    const { connect } = callsOn(t);
+    await connect("lasting", { method: "personal-account" });
+    await connect("second");
+    const blob = JSON.stringify({ code: "shared" });
+    connectedIn(await t.action(action("connection:connectShared"), { owner, uses, requested, blob, method: "jive-app" }));
+    expect(seen).toEqual([
+      { organization, maybeMethod: Option.some("personal-account"), requested, blob: JSON.stringify({ code: "lasting" }) },
+      { organization, maybeMethod: Option.none(), requested, blob: JSON.stringify({ code: "second" }) },
+      { organization: `account:${owner}`, maybeMethod: Option.some("jive-app"), requested, blob },
+    ]);
+  });
+
   test("connect stores the selected option, superseding the legacy inference and any previous method", async () => {
     const inferred: Array<{ readonly id: string; readonly name: string }> = [];
     const connector = defineConnector({
@@ -68,7 +94,7 @@ describe("connection method", () => {
     }
   });
 
-  test("importSealed records the target connector's method", async () => {
+  test("importSealed keeps the organization and target method without exchanging the credential again", async () => {
     const source = startBackend({});
     const connection = await callsOn(source).connect("lasting");
     const exported = await source.query(query("connection:exportSealed"), { connection, organization });
@@ -81,7 +107,8 @@ describe("connection method", () => {
         method: "personal-account",
       }),
     );
-    expect(await callsOn(target).stored()).toMatchObject({ method: "personal-account" });
+    expect(exchanges).toEqual(["lasting"]);
+    expect(await callsOn(target).stored()).toMatchObject({ organization, method: "personal-account" });
     expect(await target.query(accounts, { organization })).toMatchObject([{ connection: imported.connection, method: "personal-account" }]);
   });
 

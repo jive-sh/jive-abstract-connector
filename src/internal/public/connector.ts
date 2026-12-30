@@ -59,6 +59,7 @@ import {
   serializeProviderSchemas,
 } from "./provider-schema";
 import { openCredential, sealCredential, type SealingFailure } from "./sealing";
+import { ScopedIssuance } from "./system";
 import type {
   ConnectorDataModel,
   ConnectorSystem,
@@ -75,7 +76,7 @@ import type {
  * A connector's Convex functions. The component keeps every connection sealed under `CONNECTION_KEY` and every grant.
  * The gate checks the caller's organization, the connection's reach, the caller's grant and the enabled resource type
  * before opening the credential and running the system's code. Ids are parsed or refused, and the system gets the
- * parsed ones (ids.ts). Nothing here returns, logs or throws a credential (answers.ts).
+ * parsed ones (ids.ts). Only issue can return a scoped credential (answers.ts).
  *
  * The connector's files, each function exported under its own name because the functions call one another by it:
  * ```ts
@@ -273,13 +274,21 @@ const areIdentified = (listed: unknown): listed is ReadonlyArray<{ readonly id: 
  */
 const NOT_AN_ANSWER = "not an answer";
 
-/** A credential made for a job, as the component answers with it. */
+const decodeScopedIssuance = Schema.decodeUnknownSync(ScopedIssuance);
+
+/** Keep the connector's permission to issue a scoped secret separate from the wire answer. */
 const issuedOnWire = (answer: SystemJobCredential) => {
-  if (answer.status !== "issued") return answer;
-  const { maybeExpiresAt, ...credential } = answer;
-  return Option.isOption(maybeExpiresAt) && !Predicate.hasProperty(credential, "expiresAt")
-    ? { ...credential, ...encodeExpiry({ expiresAt: maybeExpiresAt }) }
-    : NOT_AN_ANSWER;
+  const validator = v.union(issued, unavailable);
+  if (answer.status !== "issued") return { answer, validator };
+  const { maybeExpiresAt, ...credential } = Struct.omit(answer, ["allowScopedSecrets"]);
+  if (!Option.isOption(maybeExpiresAt) || Predicate.hasProperty(credential, "expiresAt")) {
+    return { answer: NOT_AN_ANSWER, validator };
+  }
+  return {
+    answer: { ...credential, ...encodeExpiry({ expiresAt: maybeExpiresAt }) },
+    validator,
+    ...decodeScopedIssuance(answer),
+  };
 };
 
 /** What a create or an update answered, as the component answers with it: a passkey none is known for is left out. */
@@ -532,10 +541,11 @@ function buildConnector<
   const maybeConnectionKey = () => Option.fromUndefinedOr(process.env["CONNECTION_KEY"]);
   const sealedFor = (organization: string, blob: string) => sealCredential(maybeConnectionKey(), blob, bindingOf(organization));
 
-  /** An opened credential: the token the system's calls use, and what no answer may hold. */
+  /** The whole blob is protected even when the connector reports only individual secrets inside it. */
   interface Opened {
     readonly blob: string;
     readonly token: Token;
+    readonly tokenSecrets: ReadonlyArray<string>;
     readonly secrets: ReadonlyArray<string>;
   }
 
@@ -544,7 +554,8 @@ function buildConnector<
     if (isLocalSystem(system)) return refusedBecause(`${system.system} is an org-local connector with no external credential`);
     try {
       const token = system.tokenOf(blob);
-      return { blob, token, secrets: [blob, ...system.secretsOf(token)] };
+      const tokenSecrets = [...system.secretsOf(token)];
+      return { blob, token, tokenSecrets, secrets: [blob, ...tokenSecrets] };
     } catch {
       return refusedBecause("the credential can't be read");
     }
@@ -781,7 +792,7 @@ function buildConnector<
     asked: GrantRequest,
     doing: string,
     run: (call: SystemCall<Token> | SystemLocalCall) => Effect.Effect<Answer, SystemError>,
-    finish: (answer: Answer, reach: ReadonlyArray<string>) => { readonly answer: unknown; readonly validator: Shape },
+    finish: (answer: Answer, reach: ReadonlyArray<string>) => { readonly answer: unknown; readonly validator: Shape } & typeof ScopedIssuance.Type,
   ): Promise<Infer<Shape> | Refused> {
     if (isLocalSystem(system)) {
       const allowed = await authorizedForCall(ctx, asked);
@@ -823,7 +834,10 @@ function buildConnector<
       // A refusal the system answers with is built anew, so nothing else it put there goes with it.
       if (isRefused(ran.value)) return answered(doing, refused, secrets, refusedBecause(ran.value.reason));
       const finished = finish(ran.value, allowed.reach);
-      return answered(doing, finished.validator, secrets, finished.answer);
+      return answered(doing, finished.validator, secrets, finished.answer, {
+        names: Option.getOrElse(Option.fromUndefinedOr(finished.allowScopedSecrets), () => []),
+        tokenSecrets: current.opened.tokenSecrets,
+      });
     } catch {
       return refusedBecause(`${doing} gave an answer that can't be returned`);
     }
@@ -1034,7 +1048,9 @@ function buildConnector<
     // The key is tried first: a credential issued and then not sealed would stay valid with nothing holding it.
     const tried = await sealedFor(args.organization, "");
     if (typeof tried === "string") return refusedBecause(SEALING_REASONS[tried]);
-    const ran = await runSystem("connecting", inDeclaredWords("connecting", refusals), () => system.exchange({ blob: args.blob, requested }));
+    const ran = await runSystem("connecting", inDeclaredWords("connecting", refusals), () =>
+      system.exchange({ blob: args.blob, requested, organization: args.organization, maybeMethod: Option.fromUndefinedOr(args.method) }),
+    );
     if (!ran.ok) return ran.refusal;
     const exchanged = ran.value;
     if (!Predicate.isObject(exchanged)) return refusedBecause("connecting gave no credential");
@@ -1440,7 +1456,7 @@ function buildConnector<
         for (const one of canonical) await ctx.db.insert("grants", { connection: id, holder: args.holder, ...one, ...owner });
       },
     }),
-    /** A job's credential for one grant; the connection's own token is never in an answer. */
+    /** A job's credential for one grant. */
     issue: action({
       args: { connection, caller, grant, job },
       returns: v.union(issued, unavailable, refused),
@@ -1470,7 +1486,7 @@ function buildConnector<
             if (!Predicate.hasProperty(call, "token")) return Effect.fail({ _tag: "SystemFailure", message: "missing token", maybeCode: Option.none() });
             return system.issue({ ...call, grant: { resourceType, permission, instance: parsed.id }, job: args.job });
           },
-          (answer) => ({ answer: issuedOnWire(answer), validator: v.union(issued, unavailable) }),
+          issuedOnWire,
         );
       },
     }),

@@ -1,6 +1,6 @@
 import type { DataModelFromSchemaDefinition, GenericActionCtx, GenericDataModel, GenericMutationCtx, GenericQueryCtx, SchemaDefinition } from "convex/server";
 import type { Infer } from "convex/values";
-import type { Effect, Option } from "effect";
+import { Schema, type Effect, type Option } from "effect";
 import type {
   caller,
   connection,
@@ -144,12 +144,19 @@ type OperationHandlerCall<Operation extends OperationDefinition, ActionCall, Dat
     ? SystemQueryCall<DataModel>
     : ActionCall;
 
+/** Only name variables whose entire value is a secret already scoped to the single granted resource. */
+export const ScopedIssuance = Schema.Struct({ allowScopedSecrets: Schema.optionalKey(Schema.Array(Schema.String)) });
+
 /**
  * A credential made for one job. `unavailable`: the job may hold it, but the system can't make it yet. An end is none only
  * for a credential the system itself says has none.
  */
 export type SystemJobCredential =
-  | { readonly status: "issued"; readonly variables: Readonly<Record<string, string>>; readonly maybeExpiresAt: Option.Option<number> }
+  | ({
+      readonly status: "issued";
+      readonly variables: Readonly<Record<string, string>>;
+      readonly maybeExpiresAt: Option.Option<number>;
+    } & typeof ScopedIssuance.Type)
   | { readonly status: "unavailable"; readonly reason: string }
   | Refused;
 
@@ -273,7 +280,12 @@ export interface ConnectorSystem<Providers extends ReadonlyArray<ProviderDefinit
    * component seals, and whose account it is. A one-time code is exchanged here, so a token first exists inside the
    * component.
    */
-  exchange(input: { readonly blob: string; readonly requested: ReadonlyArray<ResourceTypeRef> }): Effect.Effect<
+  exchange(input: {
+    readonly blob: string;
+    readonly requested: ReadonlyArray<ResourceTypeRef>;
+    readonly organization: string;
+    readonly maybeMethod: Option.Option<string>;
+  }): Effect.Effect<
     {
       readonly credential: SystemCredential;
       readonly account: { readonly id: string; readonly name: string };
@@ -316,11 +328,11 @@ export interface ConnectorSystem<Providers extends ReadonlyArray<ProviderDefinit
   tokenOf(blob: string): Token;
   /** The reasons connecting and refreshing may be refused for, by code, in words that hold nothing of anyone's. */
   readonly refusals: Readonly<Record<string, string>>;
-  /** Each secret text in the token: an answer that holds one is refused, whatever put it there. */
+  /** Each secret text in the token, including those that may be issued for one resource. */
   secretsOf(token: Token): ReadonlyArray<string>;
   /**
-   * The narrowest credential the system can make for one job and grant, as short-lived as it allows. The connection's own
-   * token is never returned.
+   * The narrowest credential the system can make for one job and grant, as short-lived as it allows. Only when the
+   * stored credential is already scoped to that resource may `allowScopedSecrets` name variables that return it verbatim.
    */
   readonly issue: (
     input: SystemCall<Token> & { readonly grant: Infer<typeof grant>; readonly job: Infer<typeof job> },

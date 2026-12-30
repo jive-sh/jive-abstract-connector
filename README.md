@@ -336,20 +336,21 @@ for and explains what the resulting credential can do. Call `connection.request(
 When the user is replacing a sign-in for the same account, pass `replacing: { connection, organization }` with the
 existing connection ID. The warning also names every enabled resource type the new selection omits.
 
-Pass `requested` through the device or redirect sign-in to `connection.connect` or `connection.connectShared`. The
-exchange reports the resource types the outside system actually granted. The component checks that the credential
+Pass `requested` through the device or redirect sign-in to `connection.connect` or `connection.connectShared`.
+`system.exchange` receives `{ blob, requested, organization, maybeMethod }`. For a shared sign-in, `organization`
+is `account:<owner>`. If the caller omits `method`, `maybeMethod` is `Option.none()`.
+The exchange reports the resource types the outside system actually granted. The component checks that the credential
 covers the selection and stores the selection as the connection's `resources`. `connection.forOrganization` returns
 those enabled resource types with the account metadata.
 
 Connections saved by 0.9.0 have no `resources` field. They are read as having every resource type covered by
 that system's old fixed sign-in, as declared by `system.legacyResources`. When migrating between components on the
 same server, the installing app passes the sealed credential and the types it already covers to
-`connection.importSealed`. The destination re-seals the credential for its own system inside the component.
+`connection.importSealed`. The destination re-seals the credential for its own system without exchanging it again.
 
 ### The gate
 
-A connection is kept sealed (AES-256-GCM under the component's `CONNECTION_KEY`), and no function answers with what it
-seals. Every function checks, before any of the system's code runs:
+A connection is kept sealed (AES-256-GCM under the component's `CONNECTION_KEY`). Every function checks, before any of the system's code runs:
 
 1. the id parses: the type's format reads it into parts or refuses it, and the grant, the reach and the system's call all
    use those parts (`create` gets the parsed spec, `update` needs the same for the id it results in);
@@ -366,9 +367,14 @@ needs the grant on `*`. `issue` refuses `*`: it makes a credential for one resou
 account); the server writes them with `allow`. A grant may pin the system's own lasting id (`immutableId`), which the
 system's code compares, so a name that is reused isn't granted.
 
-What the system's code throws, fails with or answers is checked before it leaves: an answer must have its declared shape
-and hold none of the token's secrets (`secretsOf`), a call to the system has 30 seconds, and a refresh is followed by
-every check again.
+The component checks every response against its declared shape and refuses any response containing a secret from
+`secretsOf(token)` by default. A call to the system has 30 seconds. After a refresh the component repeats every check.
+
+Only when a stored credential already grants access to the single requested resource may `system.issue` return
+that secret as a job variable. On a `status: "issued"` result, set `allowScopedSecrets` to the exact variable names
+that may hold a complete secret, for example `["CONVEX_DEPLOY_KEY"]`. The component removes the list before returning
+the credential. It still rejects secrets in variable names, longer strings, unlisted variables, resource responses,
+refusal reasons and error messages.
 
 An id's format must rebuild the same id, reach and parts. After a create or list writes parsed parts back into its
 arguments, reading those arguments must identify the same place. Operation `idArguments` name a string argument,

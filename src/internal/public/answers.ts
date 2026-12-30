@@ -163,12 +163,32 @@ export const inDeclaredWords =
       },
     );
 
-/** A system's answer as the component may return it: of its declared shape, and holding no part of the credential. */
+interface ScopedSecrets {
+  readonly names: ReadonlyArray<string>;
+  readonly tokenSecrets: ReadonlyArray<string>;
+}
+
+/** Even a listed variable's name and any other secret embedded in its value are checked. */
+function carriesSecret(answer: unknown, secrets: ReadonlyArray<string>, scope: ScopedSecrets): boolean {
+  if (scope.names.length === 0 || !isPlain(answer) || answer["status"] !== "issued" || !isPlain(answer["variables"])) return carries(answer, secrets);
+  const { variables, ...rest } = answer;
+  if (carries({ ...rest, variables: Object.keys(variables) }, secrets)) return true;
+  return Object.entries(variables).some(([name, value]) => {
+    if (typeof value !== "string" || !scope.names.includes(name) || !scope.tokenSecrets.includes(value)) return carries(value, secrets);
+    return carries(
+      value,
+      secrets.filter((secret) => secret !== value),
+    );
+  });
+}
+
+/** A system's answer must have its declared shape and pass the credential check before Convex sees it. */
 export function answered<Shape extends GenericValidator>(
   doing: string,
   validator: Shape,
   secrets: ReadonlyArray<string>,
   answer: unknown,
+  scope: ScopedSecrets = { names: [], tokenSecrets: [] },
 ): Infer<Shape> | Refused {
-  return conforms(validator, answer) && !carries(answer, secrets) ? answer : refusedBecause(`${doing} gave an answer that can't be returned`);
+  return conforms(validator, answer) && !carriesSecret(answer, secrets, scope) ? answer : refusedBecause(`${doing} gave an answer that can't be returned`);
 }

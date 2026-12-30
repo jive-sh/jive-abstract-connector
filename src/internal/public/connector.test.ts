@@ -42,6 +42,7 @@ import {
 } from "../../testing/sample/system";
 import { answered, conforms } from "./answers";
 import { defineConnector } from "./connector";
+import type { SystemJobCredential } from "./system";
 
 /** A connector's functions on an in-memory Convex, with a system that records every call that reached it. */
 
@@ -431,6 +432,42 @@ describe("issue", () => {
     expect(await issue(id, grant)).toMatchObject({ status: "refused" });
     await allow(id, READER.holder, [grant]);
     expect(await issue(id, grant)).toEqual({ status: "issued", variables: { SAMPLE_LINK: "link-for-site" }, expiresAt: 1_000 });
+  });
+
+  const variables = { CONVEX_DEPLOY_KEY: sampleToken };
+  const scoped = {
+    status: "issued",
+    variables,
+    allowScopedSecrets: ["CONVEX_DEPLOY_KEY"],
+    maybeExpiresAt: Option.some(1_000),
+  } as const satisfies SystemJobCredential;
+
+  test("only an explicit opt-in returns the scoped variable, without exposing the opt-in or changing resource calls", async () => {
+    const id = await connect();
+    const grant = may("read", "acme/site");
+    await allow(id, READER.holder, [grant]);
+    behaviour.issue = () => Effect.succeed(lastingJobCredential(variables));
+    expect(await issue(id, grant)).toEqual({ status: "refused", reason: "making the credential gave an answer that can't be returned" });
+    behaviour.issue = () => Effect.succeed(scoped);
+    expect(await issue(id, grant)).toEqual({ status: "issued", variables, expiresAt: 1_000 });
+    behaviour.get = () => Effect.succeed({ status: "found", resource: { id: "acme/site", name: sampleToken } });
+    expect(await get(id)).toMatchObject({ status: "refused" });
+  });
+
+  test.each([
+    { name: "an unlisted variable", answer: { ...scoped, variables: { ...variables, OTHER: sampleToken } } },
+    { name: "a variable name", answer: { ...scoped, variables: { [sampleToken]: "safe" }, allowScopedSecrets: [sampleToken] } },
+    { name: "a longer value", answer: { ...scoped, variables: { CONVEX_DEPLOY_KEY: `prefix-${sampleToken}` } } },
+    { name: "the stored blob", answer: { ...scoped, variables: { CONVEX_DEPLOY_KEY: sampleBlob } } },
+    { name: "a string instead of a list", answer: { ...scoped, allowScopedSecrets: "CONVEX_DEPLOY_KEY" } },
+    { name: "a refusal", answer: { status: "refused", reason: `denied ${sampleToken}`, allowScopedSecrets: scoped.allowScopedSecrets } },
+    { name: "an unavailable reason", answer: { status: "unavailable", reason: sampleToken } },
+  ])("refuses a secret in $name", async ({ answer }) => {
+    const id = await connect();
+    const grant = may("read", "acme/site");
+    await allow(id, READER.holder, [grant]);
+    behaviour.issue = () => Effect.succeed(answer);
+    expect(await issue(id, grant)).toEqual({ status: "refused", reason: "making the credential gave an answer that can't be returned" });
   });
 
   test("is made for one resource in reach, whatever the holder has on every one", async () => {
