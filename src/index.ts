@@ -180,10 +180,20 @@ export {
   accountStatus,
   organizationPasskeyStepState,
   organizationSshKeyStepState,
+  pollSetupStepArgs,
   setupStepAnswer,
+  setupStepFlowAnswer,
+  setupStepFlowOutcome,
   setupStepState,
+  setupStepWaitingStep,
+  startSetupStepArgs,
   type AccountStatus,
+  type PollSetupStepArgs,
+  type SetupStepFlowAnswer,
+  type SetupStepFlowOutcome,
   type SetupStepState,
+  type SetupStepWaitingStep,
+  type StartSetupStepArgs,
 } from "./internal/public/account";
 export { defineConnector } from "./internal/public/connector";
 export {
@@ -206,6 +216,7 @@ export {
   type LocalSystemResource,
   type OnId,
   type OrganizationPasskeySetupStep,
+  type OrganizationSshKeyAutomation,
   type OrganizationSshKeySetupStep,
   type SetupStep,
   type SignInExpired,

@@ -22,7 +22,7 @@ import {
 import { defineConnector } from "./connector";
 import { buildOrganizationPasskeyAssertion, recordSetupStep, signWithOrganizationPasskey } from "./passkeys";
 import { organizationSshKeyStep } from "./ssh-key-step";
-import { signInExpired } from "./system";
+import { signInExpired, type OrganizationSshKeyAutomation } from "./system";
 
 /** What an organization is told about each account: its status, what changes it, and how a setup step is completed. */
 
@@ -263,6 +263,16 @@ describe("a setup step", () => {
     expect(await statusOf(id)).toEqual(INCOMPLETE);
   });
 
+  test("never advertises or runs SSH automation on a passkey step", async () => {
+    const connection = await connect();
+    expect("canAutomate" in (await setupOf(connection))).toBe(false);
+    const args = { connection, organization: "org", step: "passkey", sshPublicKey: "unused" };
+    const refused = { status: "refused", reason: 'the setup step "passkey" does not support automated setup' };
+    expect(await t.action(action("connection:startSetupStep"), args)).toEqual(refused);
+    expect(await t.action(action("connection:pollSetupStep"), { ...args, requestId: "request" })).toEqual(refused);
+    expect(await completedSteps()).toEqual([]);
+  });
+
   test("an expired sign-in outranks a missing step, and is found by the check itself", async () => {
     const id = await connect();
     behaviour.prove = expire;
@@ -342,6 +352,134 @@ describe("an organization SSH key setup step", () => {
 
   const completeSsh = (connection: string, args: Readonly<Record<string, unknown>> = {}) =>
     t.action(action("connection:completeSetupStep"), { connection, organization: "org", step: "sshKey", ...args });
+
+  const useAutomation = (automate: OrganizationSshKeyAutomation<string>) => {
+    const automated = connectorWith([{ ...sshStep, automate }]);
+    use(startBackend({ "/convex/connection.ts": async () => automated.connection }));
+  };
+  const argsFor = (connection: string) => ({ connection, organization: "org", step: "sshKey", sshPublicKey: SSH_KEY });
+  const start = action("connection:startSetupStep");
+  const poll = action("connection:pollSetupStep");
+  const waiting = {
+    status: "waiting",
+    requestId: "public-request",
+    step: {
+      kind: "device-code",
+      verificationUrl: "https://sample.example/activate",
+      verificationUrlComplete: "https://sample.example/activate?code=ABCD",
+      userCode: "ABCD",
+      expiresAt: 2_000_000_000_000,
+      pollAfterMs: 5000,
+    },
+  } as const;
+  const completed = { status: "completed" } as const;
+
+  test("refreshes before starting, keeps waiting through a poll, then records completion for this account", async () => {
+    const calls: Array<unknown> = [];
+    let approved = false;
+    useAutomation({
+      start: ({ ctx, ...input }) => {
+        calls.push({ ...input, canQuery: typeof ctx.runQuery === "function" });
+        return Effect.succeed(waiting);
+      },
+      poll: ({ ctx, ...input }) => {
+        calls.push({ ...input, canQuery: typeof ctx.runQuery === "function" });
+        return Effect.succeed(approved ? completed : waiting);
+      },
+    });
+    const id = await connect("expiring");
+    const args = argsFor(id);
+    const polling = { ...args, requestId: waiting.requestId };
+    expect(await setupOf(id)).toMatchObject({ canAutomate: true });
+    expect(await t.action(start, args)).toEqual(waiting);
+    expect(await t.action(poll, polling)).toEqual(waiting);
+    expect(await statusOf(id)).toEqual({ _tag: "SetupIncomplete", missing: ["sshKey"] });
+    expect(await completedSteps()).toEqual([]);
+    approved = true;
+    expect(await t.action(poll, polling)).toEqual(completed);
+    const input = {
+      connection: id,
+      organization: "org",
+      account: { id: "account-of-expiring", name: "Sample" },
+      token: `${sampleToken}-renewed`,
+      sshPublicKey: SSH_KEY,
+      canQuery: true,
+    };
+    const polled = { ...input, requestId: waiting.requestId };
+    expect(calls).toEqual([input, polled, polled]);
+    expect(seenKeys).toEqual([]);
+    expect(await statusOf(id)).toEqual(CONNECTED);
+    expect(await setupOf(id)).toMatchObject({ canAutomate: true, completedAt: expect.any(Number) });
+    expect(await completedSteps()).toMatchObject([{ connection: id, organization: "org", step: "sshKey" }]);
+  });
+
+  test("can complete on start and records the step once for only the requesting organization", async () => {
+    useAutomation({ start: () => Effect.succeed(completed), poll: expire });
+    const org = { organization: "org", reach: ["acme"] };
+    const other = { organization: "other-org", reach: ["other"] };
+    const { connection: id } = connectedIn(await on.share("lasting", [org, other], "owner"));
+    expect(await t.action(start, argsFor(id))).toEqual(completed);
+    expect(await t.action(start, argsFor(id))).toEqual(completed);
+    expect(await completedSteps()).toHaveLength(1);
+    expect(await statusOf(id)).toEqual(CONNECTED);
+    expect(await statusOf(id, "other-org")).toEqual({ _tag: "SetupIncomplete", missing: ["sshKey"] });
+  });
+
+  test("returns public PKCE instructions and only declared reasons when the provider refuses", async () => {
+    const oauth = {
+      ...waiting,
+      step: { kind: "oauth-pkce", authorizationUrl: "https://sample.example/authorize", expiresAt: waiting.step.expiresAt, pollAfterMs: 1000 },
+    } as const;
+    useAutomation({
+      start: () => Effect.succeed(oauth),
+      poll: () => Effect.fail(codedFailure("private temporary credential", "refused")),
+    });
+    const args = argsFor(await connect());
+    expect(await t.action(start, args)).toEqual(oauth);
+    expect(await t.action(poll, { ...args, requestId: oauth.requestId })).toEqual({
+      status: "refused",
+      reason: "automating the setup step failed: the account refused the credential",
+    });
+    expect(await completedSteps()).toEqual([]);
+  });
+
+  test("refuses unsupported steps, missing keys and another organization's connection before invoking automation", async () => {
+    const manual = argsFor(await connect());
+    expect("canAutomate" in (await setupOf(manual.connection))).toBe(false);
+    const unsupported = { status: "refused", reason: 'the setup step "sshKey" does not support automated setup' };
+    expect(await t.action(start, manual)).toEqual(unsupported);
+    expect(await t.action(poll, { ...manual, requestId: "request" })).toEqual(unsupported);
+    useAutomation({ start: expire, poll: expire });
+    const id = await connect();
+    const args = { connection: id, organization: "org", step: "sshKey" };
+    const missingKey = { status: "refused", reason: "this setup step requires the organization's SSH public key" };
+    expect(await t.action(start, args)).toEqual(missingKey);
+    expect(await t.action(poll, { ...args, requestId: "request" })).toEqual(missingKey);
+    expect(await t.action(poll, { ...args, requestId: "request", sshPublicKey: "  " })).toEqual(missingKey);
+    const polling = { ...argsFor(id), requestId: "request" };
+    expect(await t.action(poll, { ...polling, step: "unknown" })).toEqual({ status: "refused", reason: 'sample has no setup step "unknown"' });
+    expect(await t.action(poll, { ...polling, organization: "other-org" })).toEqual({ status: "missing" });
+    expect(await statusOf(id)).toEqual({ _tag: "SetupIncomplete", missing: ["sshKey"] });
+    expect(await t.action(poll, polling)).toMatchObject({ status: "refused", reason: expect.stringContaining("sign in again") });
+    expect(await statusOf(id)).toEqual(EXPIRED);
+    expect(await completedSteps()).toEqual([]);
+  });
+
+  test("rejects unexpected fields, credential echoes and untrusted failure text before recording completion", async () => {
+    const secret = "private temporary credential";
+    const unsafe = [
+      { ...waiting, step: { ...waiting.step, deviceCode: secret } },
+      { ...waiting, requestId: sampleToken },
+      { ...completed, token: secret },
+    ];
+    for (const outcome of unsafe) {
+      useAutomation({ start: () => Effect.succeed(outcome), poll: () => Effect.fail(failure(secret)) });
+      const args = argsFor(await connect());
+      expect(await t.action(start, args)).toEqual({ status: "refused", reason: "automating the setup step gave an answer that can't be returned" });
+      expect(await t.action(poll, { ...args, requestId: "request" })).toEqual({ status: "refused", reason: "automating the setup step failed" });
+      expect(await completedSteps()).toEqual([]);
+    }
+  });
 
   test("lists key title, instructions and url, refuses missing or blank sshPublicKey before calling prove, and completes once proven", async () => {
     const id = await connect();

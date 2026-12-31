@@ -23,6 +23,8 @@ export const {
   releaseRefresh,
   expireSignIn,
   completeSetupStep,
+  startSetupStep,
+  pollSetupStep,
   recordSetupStep,
   configurePasskeySigner,
   passkeySignerOf,

@@ -16,11 +16,31 @@ describe("organizationSshKeyStep", () => {
       prove: () => Effect.void,
     });
     expect(step).toMatchObject({ _tag: "OrganizationSshKey", step: "sshKey" });
+    expect("automate" in step).toBe(false);
     expect(step.guide({ organization: "acme", account: ACCOUNT })).toEqual({
       keyTitle: "Jive - acme",
       instructions: "Add acme's SSH key",
       maybeUrl: Option.some("https://github.com/settings/ssh/new"),
     });
+  });
+
+  test("keeps the optional automation alongside manual proof", () => {
+    const prove = () => Effect.void;
+    const automate = {
+      start: () => Effect.succeed({ status: "completed" as const }),
+      poll: () => Effect.succeed({ status: "completed" as const }),
+    };
+    const step = organizationSshKeyStep<string>({
+      step: "sshKey",
+      host: GITHUB,
+      keyTitle: () => "Jive - acme",
+      instructions: () => "Add key",
+      pagePathSegmentsOf: () => Option.none(),
+      prove,
+      automate,
+    });
+    expect(Option.fromUndefinedOr(step.automate)).toEqual(Option.some(automate));
+    expect(step.prove).toBe(prove);
   });
 
   test("omits url when path segments are absent or unsafe", () => {

@@ -20,6 +20,7 @@ import type {
   systemRequest,
   TypesOf,
 } from "jive-abstract-resource-provider";
+import type { SetupStepFlowOutcome } from "./account";
 import type { connectionTables } from "./tables";
 
 export type { TypesOf };
@@ -203,6 +204,14 @@ export type LocalSystemResource<Type extends AnyResourceType, DataModel extends 
 /** Any provider's resource type, whatever its validators. */
 type AnyResourceType = ProviderDefinition["resourceTypes"][string];
 
+interface SetupStepInput<Token> {
+  readonly token: Token;
+  readonly ctx: SystemCtx;
+  readonly connection: Infer<typeof connection>;
+  readonly organization: string;
+  readonly account: { readonly id: string; readonly name: string };
+}
+
 /**
  * A step a person takes after the sign-in before the account is ready: adding the organization's passkey to the account
  * at the system's site, `rpId`, which the connector's identity also lists in `passkeySites`. The component keeps when
@@ -222,21 +231,25 @@ export interface OrganizationPasskeySetupStep<Token> {
    * Succeeds only when the system itself shows the step is done, never on the person's word. A failure's message says
    * what is missing, and the step stays incomplete. It must change nothing at the system.
    */
-  prove(input: {
-    readonly token: Token;
-    readonly ctx: SystemCtx;
-    readonly connection: Infer<typeof connection>;
-    readonly organization: string;
-    readonly account: { readonly id: string; readonly name: string };
-  }): Effect.Effect<void, SystemError>;
+  prove(input: SetupStepInput<Token>): Effect.Effect<void, SystemError>;
+}
+
+interface SshKeySetupInput<Token> extends SetupStepInput<Token> {
+  readonly sshPublicKey: string;
 }
 
 /**
- * A step a person takes after the sign-in before the account is ready: adding the organization's SSH public key to the
- * account (for example, as both an Authentication Key and a Signing Key on GitHub). The organization's server supplies
- * `sshPublicKey` when calling `completeSetupStep`; the component keeps when each organization completed the step.
+ * The connector binds a public request id to this account, organization and key. It verifies the approving account,
+ * uses and discards temporary permission inside the connector, and answers completed only once the key is installed.
+ * Only public instructions may appear in a waiting reply. Failures use the connector's declared refusal codes.
  */
-export interface OrganizationSshKeySetupStep<Token> {
+export interface OrganizationSshKeyAutomation<Token> {
+  start(input: SshKeySetupInput<Token>): Effect.Effect<SetupStepFlowOutcome, SystemError>;
+  poll(input: SshKeySetupInput<Token> & { readonly requestId: string }): Effect.Effect<SetupStepFlowOutcome, SystemError>;
+}
+
+/** The organization supplies the public key for both manual proof and optional one-shot setup. */
+export interface OrganizationSshKeySetupStep<Token> extends OptionalKeys<{ readonly automate: OrganizationSshKeyAutomation<Token> }> {
   readonly _tag: "OrganizationSshKey";
   /** Its name in the account's status, unique in the connector: "sshKey". */
   readonly step: string;
@@ -250,14 +263,7 @@ export interface OrganizationSshKeySetupStep<Token> {
    * Succeeds only when the system itself shows `sshPublicKey` is registered as required, never on the person's word. A
    * failure's message says what is missing, and the step stays incomplete. It must change nothing at the system.
    */
-  prove(input: {
-    readonly token: Token;
-    readonly ctx: SystemCtx;
-    readonly connection: Infer<typeof connection>;
-    readonly organization: string;
-    readonly account: { readonly id: string; readonly name: string };
-    readonly sshPublicKey: string;
-  }): Effect.Effect<void, SystemError>;
+  prove(input: SshKeySetupInput<Token>): Effect.Effect<void, SystemError>;
 }
 
 /** A step a person takes after signing in before the account is ready. */

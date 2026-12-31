@@ -129,6 +129,8 @@ export const connector = defineConnector({ providers: [gitHost, staticSiteHost],
 // src/component/connection.ts
 export const { status, forOrganization, types, schema, forget, allow, issue, sealedOf, exportSealed, beginRefresh, reseal, releaseRefresh, expireSignIn, recordSetupStep, configurePasskeySigner, passkeySignerOf } = connector.connection;
 export const completeSetupStep: typeof connector.connection.completeSetupStep = connector.connection.completeSetupStep;
+export const startSetupStep: typeof connector.connection.startSetupStep = connector.connection.startSetupStep;
+export const pollSetupStep: typeof connector.connection.pollSetupStep = connector.connection.pollSetupStep;
 export const connect: typeof connector.connection.connect = connector.connection.connect;
 export const request: typeof connector.connection.request = connector.connection.request;
 export const importSealed: typeof connector.connection.importSealed = connector.connection.importSealed;
@@ -260,6 +262,16 @@ segment is empty, `.` or `..`, or holds a control character. So the link can't l
 if it succeeds. For `OrganizationSshKey` steps, the installing organization server passes its `sshPublicKey` (non-empty);
 calling `completeSetupStep` without it is refused before opening the credential. Connector code that proves a step in
 another way records it with `recordSetupStep`.
+
+To offer automatic SSH key setup, pass `automate: { start, poll }` to `organizationSshKeyStep`. The account then lists
+`canAutomate: true` for that step. The organization server calls `connection.startSetupStep` with the same arguments
+as `completeSetupStep`. If the answer is `waiting`, show the user code or OAuth link in `step`, wait `step.pollAfterMs`,
+then call `connection.pollSetupStep` with the original arguments and the returned `requestId`. Either action can return
+`completed`, which records the step for that organization and account. Manual verification remains available.
+
+Both handlers receive the same inputs as `prove`, and `poll` also receives `requestId`. The connector must bind that ID
+to the connection, organization, account and key, verify the approving account, and revoke and discard temporary credentials after use.
+Keep secrets out of all reply fields, including links and request IDs. Use a declared refusal code to explain a failure.
 
 ### Signing with the organization's passkey
 
@@ -464,6 +476,9 @@ as "connection.schema does not have the contract's kind, arguments or return typ
 2. Run `bun run codegen`, and commit what it changes in `src/component/_generated`.
 3. Run `bun run jive:cicd:build`, then `bun run jive:cicd:audit`. The audit needs the build, since the example app imports the
    connector by its package name.
+
+For 0.32.0, export `startSetupStep` and `pollSetupStep` from `src/component/connection.ts` as shown in
+[A connector](#a-connector) before step 2, even if the connector only offers manual setup.
 
 For 0.16.0, step 2 adds twelve lines to `component.ts` in a connector on 0.14.0, one line in one on 0.15.0, and nothing in one
 on 0.15.1. None of Jive's own connectors had to change any other code for it. 0.17.0 changes no generated code, so a connector on

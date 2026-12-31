@@ -22,7 +22,8 @@ export type AccountStatus = Infer<typeof accountStatus>;
  *   the page at `url` where there is one. `signerConfigured` says whether the organization's server gave this connector
  *   its signer yet.
  * - `OrganizationSshKey`: the person adds the organization's SSH public key (`sshPublicKey`, supplied by the organization
- *   server) to the account titled `keyTitle`, on the page at `url` where there is one.
+ *   server) to the account titled `keyTitle`, on the page at `url` where there is one. A connector that can install
+ *   the key with temporary permission also reports `canAutomate: true`.
  * `completedAt` is absent until the step is proven.
  */
 export const organizationPasskeyStepState = v.object({
@@ -42,6 +43,7 @@ export const organizationSshKeyStepState = v.object({
   instructions: v.string(),
   url: v.optional(v.string()),
   sshPublicKey: v.optional(v.string()),
+  canAutomate: v.optional(v.boolean()),
   completedAt: v.optional(v.number()),
 });
 
@@ -67,8 +69,33 @@ export const completeSetupStepArgs = v.object({
   sshPublicKey: v.optional(v.string()),
 });
 
-/** What `connection.completeSetupStep` answers: the step was proven, or why it wasn't. */
-export const setupStepAnswer = v.union(v.object({ status: v.literal("completed") }), missing, refused);
+const completed = v.object({ status: v.literal("completed") });
+export const setupStepAnswer = v.union(completed, missing, refused);
+
+/** The same public instructions as a waiting sign-in, without the provider's device code or PKCE verifier. */
+export const setupStepWaitingStep = v.union(
+  v.object({
+    kind: v.literal("device-code"),
+    verificationUrl: v.string(),
+    verificationUrlComplete: v.optional(v.string()),
+    userCode: v.string(),
+    expiresAt: v.number(),
+    pollAfterMs: v.number(),
+  }),
+  v.object({ kind: v.literal("oauth-pkce"), authorizationUrl: v.string(), expiresAt: v.number(), pollAfterMs: v.number() }),
+);
+export type SetupStepWaitingStep = Infer<typeof setupStepWaitingStep>;
+
+export const startSetupStepArgs = completeSetupStepArgs;
+export type StartSetupStepArgs = Infer<typeof startSetupStepArgs>;
+export const pollSetupStepArgs = v.object({ ...startSetupStepArgs.fields, requestId: v.string() });
+export type PollSetupStepArgs = Infer<typeof pollSetupStepArgs>;
+
+const waiting = v.object({ status: v.literal("waiting"), requestId: v.string(), step: setupStepWaitingStep });
+export const setupStepFlowOutcome = v.union(waiting, completed);
+export type SetupStepFlowOutcome = Readonly<Infer<typeof setupStepFlowOutcome>>;
+export const setupStepFlowAnswer = v.union(waiting, completed, missing, refused);
+export type SetupStepFlowAnswer = Infer<typeof setupStepFlowAnswer>;
 
 /** The organization server's signing function, as a function handle, and the connector's own key to it (passkeys.ts); null before it gave them. */
 export const passkeySigner = v.union(v.object({ signer: v.string(), key: v.string() }), v.null());

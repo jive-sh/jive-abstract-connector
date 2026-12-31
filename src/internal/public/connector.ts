@@ -49,7 +49,20 @@ import {
   type SetupDefinition,
   type TypesOf,
 } from "jive-abstract-resource-provider";
-import { accountStatusOf, completeSetupStepArgs, connectedAccount, passkeySigner, setupStepAnswer, type SetupStepState } from "./account";
+import {
+  accountStatusOf,
+  completeSetupStepArgs,
+  connectedAccount,
+  passkeySigner,
+  pollSetupStepArgs,
+  setupStepAnswer,
+  setupStepFlowAnswer,
+  setupStepFlowOutcome,
+  startSetupStepArgs,
+  type SetupStepFlowAnswer,
+  type SetupStepState,
+  type StartSetupStepArgs,
+} from "./account";
 import { answered, conforms, inDeclaredWords, inItsWords, isRefused, refusedBecause, runLocalSystem, runSystem, type NotRan, type Refused } from "./answers";
 import { DEFAULT_CONNECTION_OPTION_ID, validateConnectionOptions, type ConnectorConnectionOption } from "./declaration";
 import {
@@ -982,6 +995,7 @@ function buildConnector<
         step: declared.step,
         keyTitle,
         instructions,
+        ...(Option.isSome(Option.fromUndefinedOr(declared.automate)) ? { canAutomate: true } : {}),
         ...Option.match(maybeUrl, { onNone: () => ({}), onSome: (url) => ({ url }) }),
         ...done,
       };
@@ -1199,6 +1213,52 @@ function buildConnector<
     }
     return uses.length === 0 ? refusedBecause("the sign-in needs an owner and at least one organization") : uses;
   };
+
+  type AutomationRequest = "start" | { readonly requestId: string };
+
+  function runSetupStep(ctx: ActionCtx, args: StartSetupStepArgs, operation: "prove"): Promise<Infer<typeof setupStepAnswer>>;
+  function runSetupStep(ctx: ActionCtx, args: StartSetupStepArgs, operation: AutomationRequest): Promise<SetupStepFlowAnswer>;
+  async function runSetupStep(ctx: ActionCtx, args: StartSetupStepArgs, operation: "prove" | AutomationRequest): Promise<SetupStepFlowAnswer> {
+    const { connection: id, organization, step } = args;
+    const maybeStep = stepNamed(step);
+    if (Option.isNone(maybeStep)) return refusedBecause(`${system.system} has no setup step "${step}"`);
+    const declared = maybeStep.value;
+    const maybeAutomate = declared._tag === "OrganizationSshKey" ? Option.fromUndefinedOr(declared.automate) : Option.none();
+    if (operation !== "prove" && Option.isNone(maybeAutomate)) {
+      return refusedBecause(`the setup step "${step}" does not support automated setup`);
+    }
+    const maybeSshPublicKey = Option.filter(Option.fromUndefinedOr(args.sshPublicKey), (key) => key.trim() !== "");
+    if (declared._tag === "OrganizationSshKey" && Option.isNone(maybeSshPublicKey)) {
+      return refusedBecause("this setup step requires the organization's SSH public key");
+    }
+    const found = await ctx.runQuery(own.status, { connection: id, organization });
+    if (found.status !== "connected") return found;
+    const current = await openCurrent({ ctx, connection: id, read: () => storedOf(ctx, { connection: id, organization }) });
+    if (isRefused(current)) return current;
+    const { token, secrets } = current.opened;
+    const input = { token, ctx, connection: id, organization, account: found.account };
+    if (operation === "prove") {
+      const doing = "checking the setup step";
+      const ran = await runSystem(doing, inItsWords(doing, secrets), () =>
+        declared._tag === "OrganizationPasskey" ? declared.prove(input) : declared.prove({ ...input, sshPublicKey: Option.getOrThrow(maybeSshPublicKey) }),
+      );
+      if (!ran.ok) return await refusalOf(ctx, id, current.allowed.connection, ran);
+    } else {
+      const doing = "automating the setup step";
+      const automate = Option.getOrThrow(maybeAutomate);
+      const call = { ...input, sshPublicKey: Option.getOrThrow(maybeSshPublicKey) };
+      // A temporary credential is unknown to secretsOf. Never relay a provider's error text or an unchecked result.
+      const ran = await runSystem(doing, inDeclaredWords(doing, refusals), () =>
+        Effect.map(operation === "start" ? automate.start(call) : automate.poll({ ...call, requestId: operation.requestId }), (outcome) =>
+          answered(doing, setupStepFlowOutcome, secrets, outcome),
+        ),
+      );
+      if (!ran.ok) return await refusalOf(ctx, id, current.allowed.connection, ran);
+      if (ran.value.status !== "completed") return ran.value;
+    }
+    await ctx.runMutation(own.recordSetupStep, { connection: id, organization, step });
+    return { status: "completed" };
+  }
 
   /** The `connection.ts` module every connector has. */
   const connectionFunctions = {
@@ -1682,32 +1742,19 @@ function buildConnector<
     completeSetupStep: action({
       args: completeSetupStepArgs.fields,
       returns: setupStepAnswer,
-      handler: async (ctx, args) => {
-        const { connection: id, organization, step } = args;
-        const maybeStep = stepNamed(step);
-        if (Option.isNone(maybeStep)) return refusedBecause(`${system.system} has no setup step "${step}"`);
-        const declared = maybeStep.value;
-        const maybeSshPublicKey = Option.filter(Option.fromUndefinedOr(args.sshPublicKey), (key) => key.trim() !== "");
-        if (declared._tag === "OrganizationSshKey" && Option.isNone(maybeSshPublicKey)) {
-          return refusedBecause("this setup step requires the organization's SSH public key");
-        }
-        const found = await ctx.runQuery(own.status, { connection: id, organization });
-        if (found.status !== "connected") return found;
-        const current = await openCurrent({ ctx, connection: id, read: () => storedOf(ctx, { connection: id, organization }) });
-        if (isRefused(current)) return current;
-        const { token, secrets } = current.opened;
-        const doing = "checking the setup step";
-        const ran = await runSystem(doing, inItsWords(doing, secrets), () =>
-          declared._tag === "OrganizationPasskey"
-            ? declared.prove({ token, ctx, connection: id, organization, account: found.account })
-            : declared.prove({ token, ctx, connection: id, organization, account: found.account, sshPublicKey: Option.getOrThrow(maybeSshPublicKey) }),
-        );
-        if (!ran.ok) return await refusalOf(ctx, id, current.allowed.connection, ran);
-        await ctx.runMutation(own.recordSetupStep, { connection: id, organization, step });
-        return { status: "completed" as const };
-      },
+      handler: (ctx, args) => runSetupStep(ctx, args, "prove"),
     }),
-    /** Keeps when a step was proven, by `completeSetupStep` or by the connector's own use of the account (passkeys.ts). */
+    startSetupStep: action({
+      args: startSetupStepArgs.fields,
+      returns: setupStepFlowAnswer,
+      handler: (ctx, args) => runSetupStep(ctx, args, "start"),
+    }),
+    pollSetupStep: action({
+      args: pollSetupStepArgs.fields,
+      returns: setupStepFlowAnswer,
+      handler: (ctx, args) => runSetupStep(ctx, args, { requestId: args.requestId }),
+    }),
+    /** Keeps when a step was proven, automated or completed by the connector's own use of the account (passkeys.ts). */
     recordSetupStep: internalMutation({
       args: setupStepArgs.fields,
       returns: v.null(),

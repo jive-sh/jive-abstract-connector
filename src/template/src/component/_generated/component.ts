@@ -134,6 +134,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             | {
                 _tag: "OrganizationSshKey";
+                canAutomate?: boolean;
                 completedAt?: number;
                 instructions: string;
                 keyTitle: string;
@@ -236,6 +237,40 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         }>,
         Name
       >;
+      pollSetupStep: FunctionReference<
+        "action",
+        "internal",
+        {
+          connection: string;
+          organization: string;
+          requestId: string;
+          sshPublicKey?: string;
+          step: string;
+        },
+        | {
+            requestId: string;
+            status: "waiting";
+            step:
+              | {
+                  expiresAt: number;
+                  kind: "device-code";
+                  pollAfterMs: number;
+                  userCode: string;
+                  verificationUrl: string;
+                  verificationUrlComplete?: string;
+                }
+              | {
+                  authorizationUrl: string;
+                  expiresAt: number;
+                  kind: "oauth-pkce";
+                  pollAfterMs: number;
+                };
+          }
+        | { status: "completed" }
+        | { status: "missing" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
       request: FunctionReference<
         "query",
         "internal",
@@ -308,6 +343,39 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             spec: any;
           }>;
         }>,
+        Name
+      >;
+      startSetupStep: FunctionReference<
+        "action",
+        "internal",
+        {
+          connection: string;
+          organization: string;
+          sshPublicKey?: string;
+          step: string;
+        },
+        | {
+            requestId: string;
+            status: "waiting";
+            step:
+              | {
+                  expiresAt: number;
+                  kind: "device-code";
+                  pollAfterMs: number;
+                  userCode: string;
+                  verificationUrl: string;
+                  verificationUrlComplete?: string;
+                }
+              | {
+                  authorizationUrl: string;
+                  expiresAt: number;
+                  kind: "oauth-pkce";
+                  pollAfterMs: number;
+                };
+          }
+        | { status: "completed" }
+        | { status: "missing" }
+        | { reason: string; status: "refused" },
         Name
       >;
       status: FunctionReference<
