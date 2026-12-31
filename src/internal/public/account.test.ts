@@ -4,7 +4,7 @@ import { actionGeneric, createFunctionHandle } from "convex/server";
 import { v } from "convex/values";
 import { Array as Arr, Effect, Option, Schema, pipe } from "effect";
 import { Base64Url } from "effect/encoding";
-import { JOB, READER, action, callsOn, connectedIn, may, mutation, query, startBackend, withSampleSystem, type Backend } from "../../testing/backend";
+import { JOB, ORGANIZATION, action, callsOn, connectedIn, may, mutation, query, startBackend, withSampleSystem, type Backend } from "../../testing/backend";
 import {
   REPOSITORIES,
   SAMPLE_SITE,
@@ -80,11 +80,7 @@ const useSetupStep = () =>
     }),
   );
 
-const connect = async (code = "lasting"): Promise<string> => {
-  const id = await on.connect(code);
-  await on.allow(id, [may("read", "*")]);
-  return id;
-};
+const connect = async (code = "lasting"): Promise<string> => await on.connect(code);
 
 const Accounts = Schema.decodeUnknownSync(
   Schema.Array(Schema.Struct({ connection: Schema.String, status: Schema.Unknown, setup: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)) })),
@@ -117,7 +113,7 @@ describe("a sign-in the system no longer accepts", () => {
   test("found by a credential for a job, or by a cleanup, marks it too", async () => {
     const id = await connect();
     behaviour.issue = expire;
-    const asked = { connection: id, caller: READER, grant: may("read", "acme/site"), job: JOB };
+    const asked = { connection: id, organization: ORGANIZATION, grant: may("read", "acme/site"), job: JOB };
     expect(await t.action(action("connection:issue"), asked)).toMatchObject({ status: "refused" });
     expect(await statusOf(id)).toEqual(EXPIRED);
     await connect();

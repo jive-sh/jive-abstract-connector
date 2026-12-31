@@ -2,9 +2,7 @@ import type { DataModelFromSchemaDefinition, GenericActionCtx, GenericDataModel,
 import type { Infer } from "convex/values";
 import { Schema, type Effect, type Option } from "effect";
 import type {
-  caller,
   connection,
-  grant,
   job,
   missing,
   OperationArgs,
@@ -80,26 +78,28 @@ export type SystemQueryCtx<DataModel extends GenericDataModel = ConnectorDataMod
 /** What every call of an org-local (`auth: "none"`) action handler gets beside its own arguments (no external token). */
 export interface SystemLocalCall {
   readonly ctx: SystemCtx;
-  /** The exact connection authorized for this call. */
+  /** The exact connection serving this call. */
   readonly connection: Infer<typeof connection>;
-  readonly caller: Infer<typeof caller>;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
+  /** The organization that owns or uses `connection`. */
+  readonly organization: string;
+  /** The connection's permitted reach (lowercased owner names, or `["*"]` for all). */
+  readonly reach: ReadonlyArray<string>;
 }
 
 /** What every call of an `execution: "mutation"` operation gets beside its own arguments. */
 export interface SystemMutationCall<DataModel extends GenericDataModel = ConnectorDataModel> {
   readonly ctx: SystemMutationCtx<DataModel>;
   readonly connection: Infer<typeof connection>;
-  readonly caller: Infer<typeof caller>;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
+  readonly organization: string;
+  readonly reach: ReadonlyArray<string>;
 }
 
 /** What every call of an `execution: "query"` operation gets beside its own arguments. */
 export interface SystemQueryCall<DataModel extends GenericDataModel = ConnectorDataModel> {
   readonly ctx: SystemQueryCtx<DataModel>;
   readonly connection: Infer<typeof connection>;
-  readonly caller: Infer<typeof caller>;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
+  readonly organization: string;
+  readonly reach: ReadonlyArray<string>;
 }
 
 /** What every call of an external-auth action handler gets beside its own arguments. */
@@ -146,8 +146,15 @@ type OperationHandlerCall<Operation extends OperationDefinition, ActionCall, Dat
     ? SystemQueryCall<DataModel>
     : ActionCall;
 
-/** Only name variables whose entire value is a secret already scoped to the single granted resource. */
+/** Only name variables whose entire value is a secret already scoped to the single requested resource. */
 export const ScopedIssuance = Schema.Struct({ allowScopedSecrets: Schema.optionalKey(Schema.Array(Schema.String)) });
+
+/** The single resource and permission a scoped job credential is requested for. */
+export interface SystemIssueGrant {
+  readonly resourceType: string;
+  readonly instance: string;
+  readonly permission: string;
+}
 
 /**
  * A credential made for one job. `unavailable`: the job may hold it, but the system can't make it yet. An end is none only
@@ -162,6 +169,25 @@ export type SystemJobCredential =
   | { readonly status: "unavailable"; readonly reason: string }
   | Refused;
 
+/** What a resource type's optional `resolve` handler receives: the canonical human-readable name and its parsed parts. */
+export interface OnName {
+  readonly name: string;
+  readonly parts: Readonly<Record<string, string>>;
+}
+
+/** Result returned by a resource type's optional `resolve` handler. */
+export type SystemResolveResult = { readonly status: "resolved"; readonly immutableId: string } | { readonly status: "not_found" };
+
+interface ResolveHandler<ActionCall> {
+  /**
+   * Optional resolver from canonical human-readable resource name (e.g. `"owner/repo"`) to the outside system's lasting
+   * immutable ID (e.g. GitHub's numeric repository ID). When omitted, `resolve` returns `parsed.id` directly after
+   * connection/reach checks. When provided, `get`, `update`, `remove`, and resource-level operations also accept opaque
+   * immutable IDs that don't match the human-readable `id` format.
+   */
+  readonly resolve: (input: ActionCall & OnName) => Effect.Effect<SystemResolveResult, SystemError>;
+}
+
 type ResourceHandlers<Type extends AnyResourceType, ActionCall, DataModel extends GenericDataModel> = WithSystemSetup<
   Type,
   ActionCall,
@@ -173,7 +199,7 @@ type ResourceHandlers<Type extends AnyResourceType, ActionCall, DataModel extend
       input: ActionCall & OnId & { readonly changes: Infer<Type["changes"]> },
     ) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>> | Missing, SystemError>;
     readonly remove: (input: ActionCall & OnId) => Effect.Effect<{ readonly status: "removed" } | Missing | PersonNeeded | Refused, SystemError>;
-  } & {
+  } & OptionalKeys<ResolveHandler<ActionCall>> & {
     [Operation in keyof Type["operations"]]: (
       input: OperationHandlerCall<Type["operations"][Operation], ActionCall, DataModel> & OnId & OperationArgs<Type["operations"][Operation]>,
     ) => Effect.Effect<OperationAnswer<Infer<Type["operations"][Operation]["returns"]>>, SystemError>;
@@ -181,9 +207,10 @@ type ResourceHandlers<Type extends AnyResourceType, ActionCall, DataModel extend
 >;
 
 /**
- * One resource type on one external-auth system. Each call is already allowed by a grant and inside the connection's
- * reach: the component decides both before this code runs, so it has no check to forget and no way to hand the credential
- * back. Ids are the type's one spelling, with their parts as they were written, and a spec holds the parsed parts.
+ * One resource type on one external-auth system. The organization server authorizes callers before invoking the
+ * connector; the component verifies organization ownership, connection reach, enabled resource types, and safe ID
+ * parsing before this code runs, and ensures no credential leaves. Ids are the type's one spelling, with their parts as
+ * they were written, and a spec holds the parsed parts.
  *
  * Each is a property rather than a method, so a function that expects anything a call doesn't have, such as a field an
  * earlier version named otherwise, fails to compile.
@@ -413,7 +440,7 @@ export interface ConnectorSystem<
    * stored credential is already scoped to that resource may `allowScopedSecrets` name variables that return it verbatim.
    */
   readonly issue: (
-    input: SystemCall<Token> & { readonly grant: Infer<typeof grant>; readonly job: Infer<typeof job> },
+    input: SystemCall<Token> & { readonly grant: SystemIssueGrant; readonly job: Infer<typeof job> },
   ) => Effect.Effect<SystemJobCredential, SystemError>;
   readonly resources: {
     readonly [Type in keyof TypesOf<Providers>]: TypesOf<Providers>[Type] extends AnyResourceType
@@ -425,7 +452,7 @@ export interface ConnectorSystem<
 /**
  * An org-local connector system (`auth: "none"`): stores all state in its own Convex component tables and requires no
  * external account, OAuth/API credential, or `CONNECTION_KEY` sealing. Organization ownership, reach checks, enabled
- * resource types, holder grants, and return-value validation remain enforced on every call.
+ * resource types, and return-value validation remain enforced on every call.
  */
 export interface LocalConnectorSystem<
   Providers extends ReadonlyArray<ProviderDefinition>,

@@ -31,7 +31,7 @@ The app then calls its functions through `components.exampleConnector`. `example
   in an ephemeral directory outside `dist/`.
 - Use `defineConnectorConformanceTests` from `jive-abstract-connector` in your test suite to verify `connection.schema`,
   `connection.request` (every declared resource type individually, combined, empty, invalid, and `replacing` diff
-  warnings), `connection.forOrganization`, reach/grant isolation, `signInExpired` handling, and `secretsOf` leak
+  warnings), `connection.forOrganization`, organization/reach isolation, `signInExpired` handling, and `secretsOf` leak
   rejection.
 - The lint bans `null` and `undefined`: a value that may be absent is Effect's `Option`.
 - A push to `main` publishes the version in package.json to npm, so bump it with every change meant for `main`.

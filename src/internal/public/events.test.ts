@@ -9,7 +9,7 @@ import {
   validateResourceProvider,
   type ResourceEvent,
 } from "jive-abstract-resource-provider";
-import { action, CONNECTION_KEY, query, READER, startBackend } from "../../testing/backend";
+import { action, CONNECTION_KEY, ORGANIZATION, query, startBackend } from "../../testing/backend";
 import { failure, untyped } from "../../testing/sample/system";
 import { defineConnector } from "./connector";
 import { signInExpired, type SystemError, type SystemPollEventsResult, type SystemWebhookResult } from "./system";
@@ -416,14 +416,14 @@ describe("defineConnector events.poll", () => {
     expect(
       await t.action(action("events:poll"), {
         connection: connected.connection,
-        caller: { ...READER, organization: "other-org" },
+        organization: "other-org",
       }),
     ).toEqual({ status: "refused", reason: "the connection doesn't exist" });
     expect(seenCalls).toEqual([]);
 
     const firstPage = await t.action(action("events:poll"), {
       connection: connected.connection,
-      caller: READER,
+      organization: ORGANIZATION,
     });
     expect(firstPage).toEqual({
       status: "polled",
@@ -444,7 +444,7 @@ describe("defineConnector events.poll", () => {
 
     const secondPage = await t.action(action("events:poll"), {
       connection: connected.connection,
-      caller: READER,
+      organization: ORGANIZATION,
       cursor: "cursor-2",
     });
     expect(secondPage).toMatchObject({
@@ -542,7 +542,7 @@ describe("defineConnector events.poll", () => {
       }),
     );
 
-    const poll = () => t.action(action("events:poll"), { connection: connected.connection, caller: READER });
+    const poll = () => t.action(action("events:poll"), { connection: connected.connection, organization: ORGANIZATION });
 
     mode = "undeclared";
     expect(await poll()).toEqual({ status: "refused", reason: 'undeclared event "unknown.event" on "git-host.repository"' });
@@ -582,7 +582,7 @@ describe("defineConnector events.poll", () => {
         requested: [REPO_REF],
       }),
     );
-    expect(await t1.action(action("events:poll"), { connection: c1.connection, caller: READER })).toEqual({
+    expect(await t1.action(action("events:poll"), { connection: c1.connection, organization: ORGANIZATION })).toEqual({
       status: "refused",
       reason: "github does not support event polling",
     });
@@ -602,7 +602,7 @@ describe("defineConnector events.poll", () => {
         requested: [REPO_REF],
       }),
     );
-    expect(await t2.action(action("events:poll"), { connection: c2.connection, caller: READER })).toEqual({
+    expect(await t2.action(action("events:poll"), { connection: c2.connection, organization: ORGANIZATION })).toEqual({
       status: "refused",
       reason: "polling events gave an answer that can't be returned",
     });

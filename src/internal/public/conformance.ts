@@ -55,13 +55,6 @@ export interface ConformanceBackend {
   readonly maybeStoredRows: Option.Option<() => Promise<unknown>>;
 }
 
-export interface ConformanceGrant {
-  readonly resourceType: string;
-  readonly instance: string;
-  readonly permission: string;
-  readonly maybeImmutableId: Option.Option<string>;
-}
-
 export interface ConformanceSetupStep {
   readonly step: string;
   readonly prepareIncomplete: () => Promise<void>;
@@ -93,17 +86,14 @@ export interface ConformanceAccountKindBase extends Readonly<Pick<Infer<typeof c
   /** Distinct label such as `"organization"`, `"personal"`, or `"team"`. */
   readonly kind: string;
   readonly organization: string;
-  readonly holder: string;
   readonly otherOrganization: string;
   readonly requested: ReadonlyArray<ResourceTypeRef>;
   /** Connects this account kind (via `connection:connect` or `deviceSignIn:start`/`poll`) and returns its connection ID. */
   readonly connect: () => Promise<string>;
-  /** Grants required for `verifyAuthorizedCall`. */
-  readonly grants: ReadonlyArray<ConformanceGrant>;
-  /** Must return a refused answer (no external HTTP calls) when invoked without grants or from `otherOrganization`. */
-  readonly callProtectedResource: (input: { readonly connection: string; readonly organization: string; readonly holder: string }) => Promise<unknown>;
-  /** Verifies real resource read/list/write behavior after grants are installed, returning the raw reply checked for secret leaks. */
-  readonly verifyAuthorizedCall: (input: { readonly connection: string; readonly organization: string; readonly holder: string }) => Promise<unknown>;
+  /** Must return a refused answer (no external HTTP calls) when invoked from `otherOrganization`. */
+  readonly callProtectedResource: (input: { readonly connection: string; readonly organization: string }) => Promise<unknown>;
+  /** Verifies real resource read/list/write behavior, returning the raw reply checked for secret leaks. */
+  readonly verifyAuthorizedCall: (input: { readonly connection: string; readonly organization: string }) => Promise<unknown>;
   /** Optional setup-step verification (e.g. npm org passkey or GitHub org SSH key). */
   readonly maybeSetupStep: Option.Option<ConformanceSetupStep>;
   /** Optional sign-in expiry vs transient-error contract verification. */
@@ -112,7 +102,7 @@ export interface ConformanceAccountKindBase extends Readonly<Pick<Infer<typeof c
   readonly maybeVerifyDisconnected: Option.Option<() => Promise<void>>;
 }
 
-type OutOfReachCall = (input: { readonly connection: string; readonly organization: string; readonly holder: string }) => Promise<unknown>;
+type OutOfReachCall = (input: { readonly connection: string; readonly organization: string }) => Promise<unknown>;
 
 /**
  * Account kind verified by `runConnectorConformance`. Additional reach-enforcement (`maybeOutOfReachCall`) and runtime
@@ -211,7 +201,6 @@ const AccountSummary = Schema.Struct({
 const RefusedAnswer = Schema.Struct({ status: Schema.Literal("refused") });
 
 const actionRef = (name: string) => makeFunctionReference<"action", Args, unknown>(name);
-const mutationRef = (name: string) => makeFunctionReference<"mutation", Args, unknown>(name);
 const queryRef = (name: string) => makeFunctionReference<"query", Args, unknown>(name);
 
 const fail = (step: string, reason: string) => Effect.fail(new ConformanceFailure({ step, reason }));
@@ -582,47 +571,12 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
         }
       }
 
-      // Gate isolation: ungranted caller MUST be refused with ZERO HTTP requests reaching the provider.
-      const beforeUngranted = spec.httpCallCount();
-      const ungranted = yield* runBackend(`${prefix}:gate:ungranted`, () =>
-        accountKind.callProtectedResource({
-          connection,
-          organization: accountKind.organization,
-          holder: accountKind.holder,
-        }),
-      );
-      if (!Schema.is(RefusedAnswer)(ungranted)) {
-        return yield* fail(`${prefix}:gate:ungranted`, `expected ungranted caller to be refused, got ${JSON.stringify(ungranted)}`);
-      }
-      if (spec.httpCallCount() !== beforeUngranted) {
-        return yield* fail(`${prefix}:gate:ungranted`, "ungranted caller reached the external provider HTTP boundary");
-      }
-
-      // Install grants, then verify wrong-organization caller is still refused with ZERO HTTP requests.
-      const wireGrants = accountKind.grants.map((grant) => ({
-        resourceType: grant.resourceType,
-        instance: grant.instance,
-        permission: grant.permission,
-        ...Option.match(grant.maybeImmutableId, {
-          onNone: () => ({}),
-          onSome: (immutableId) => ({ immutableId }),
-        }),
-      }));
-      yield* runBackend(`${prefix}:allow`, () =>
-        backend.mutation(mutationRef("connection:allow"), {
-          connection,
-          organization: accountKind.organization,
-          holder: accountKind.holder,
-          grants: wireGrants,
-        }),
-      );
-
+      // Gate isolation: wrong-organization caller MUST be refused with ZERO HTTP requests reaching the provider.
       const beforeCrossOrg = spec.httpCallCount();
       const crossOrg = yield* runBackend(`${prefix}:gate:crossOrg`, () =>
         accountKind.callProtectedResource({
           connection,
           organization: accountKind.otherOrganization,
-          holder: accountKind.holder,
         }),
       );
       if (!Schema.is(RefusedAnswer)(crossOrg)) {
@@ -640,7 +594,6 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
           callOutOfReach({
             connection,
             organization: accountKind.organization,
-            holder: accountKind.holder,
           }),
         );
         if (!Schema.is(RefusedAnswer)(outOfReach)) {
@@ -656,7 +609,6 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
         accountKind.verifyAuthorizedCall({
           connection,
           organization: accountKind.organization,
-          holder: accountKind.holder,
         }),
       );
       yield* checkNoSecrets(`${prefix}:authorizedCall`, spec.secrets(), authorizedReply);
@@ -670,7 +622,6 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
             accountKind.callProtectedResource({
               connection,
               organization: accountKind.organization,
-              holder: accountKind.holder,
             }),
           ),
           Effect.ignore(runBackend(`${prefix}:secretLeak:restore`, () => leakCheck.restore())),
@@ -693,7 +644,6 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
               accountKind.callProtectedResource({
                 connection,
                 organization: accountKind.organization,
-                holder: accountKind.holder,
               }),
             ),
             Effect.ignore(runBackend(`${prefix}:nonExpiry:${nonExpiry.name}:restore`, () => nonExpiry.restore())),
@@ -711,7 +661,6 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
             accountKind.callProtectedResource({
               connection,
               organization: accountKind.organization,
-              holder: accountKind.holder,
             }),
           ),
           Effect.ignore(runBackend(`${prefix}:expiry:restore`, () => expiry.restoreAfterExpiry())),
@@ -766,8 +715,8 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
 /**
  * Registers reusable connector conformance tests in a connector's test suite (`{ describe, test }` from `"bun:test"`).
  * Automatically inspects `connection:schema` and tests every declared `{ provider, resourceType }` (individually,
- * combined, empty, invalid, and `replacing` diff warnings) alongside full account lifecycle, reach/grant isolation,
- * `signInExpired` handling, and `secretsOf` leak rejection.
+ * combined, empty, invalid, and `replacing` diff warnings) alongside full account lifecycle, organization/reach
+ * isolation, `signInExpired` handling, and `secretsOf` leak rejection.
  */
 export function defineConnectorConformanceTests(input: DefineConnectorConformanceTestsInput): void {
   const { maybeTeardown } = input;
@@ -796,7 +745,7 @@ export function defineConnectorConformanceTests(input: DefineConnectorConformanc
       });
     });
 
-    input.runner.test("enforces replacing warnings, account metadata, reach, grants, expiry, secret rejection, and disconnect", async () => {
+    input.runner.test("enforces replacing warnings, account metadata, reach, organization isolation, expiry, secret rejection, and disconnect", async () => {
       await withSpec(async (spec) => {
         await Effect.runPromise(runConnectorConformance(spec));
       });

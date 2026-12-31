@@ -59,26 +59,25 @@ export const wire = Schema.decodeUnknownSync(Schema.fromJsonString(Fields));
 /** What `connection.importSealed` takes, but its `fromSystem`, out of a reply of `connection.exportSealed`. */
 export const importable = (reply: unknown) => Struct.omit(Schema.decodeUnknownSync(Fields)(reply), ["system"]);
 
-export const READER = { holder: "repository:reader", organization: "org" };
+export const ORGANIZATION = "org";
 export const JOB = wire('{"repository":{"id":"1","owner":"acme","name":"site"},"environment":"latest","step":"deploy","idToken":null}');
 
-/** What a holder may do on repositories, as `connection.allow` takes it. */
+/** One repository grant, as `connection.issue` takes it. */
 export const may = (permission: string, instance: string) => ({ resourceType: "repository", instance, permission });
 
 /** The calls most tests make, on one backend. */
 export function callsOn(t: Backend) {
   const signIn = (code: string, more: Args) =>
-    t.action(action("connection:connect"), { requested: [REPOSITORIES], organization: "org", reach: ["acme"], blob: JSON.stringify({ code }), ...more });
+    t.action(action("connection:connect"), { requested: [REPOSITORIES], organization: ORGANIZATION, reach: ["acme"], blob: JSON.stringify({ code }), ...more });
   return {
     signIn,
     connect: async (code: string, more: Args = {}) => connectedIn(await signIn(code, more)).connection,
     share: (code: string, uses: ReadonlyArray<{ readonly organization: string; readonly reach: ReadonlyArray<string> }>, owner: string) =>
       t.action(action("connection:connectShared"), { requested: [REPOSITORIES], owner, uses, blob: JSON.stringify({ code }) }),
-    allow: (id: string, grants: ReadonlyArray<Args>, organization = "org") =>
-      t.mutation(mutation("connection:allow"), { connection: id, organization, holder: READER.holder, grants }),
-    get: (id: string, repository = "acme/site", caller = READER) => t.action(action("repositories:get"), { connection: id, caller, id: repository }),
-    on: (name: string, id: string, args: Args) => t.action(action(name), { connection: id, caller: READER, ...args }),
-    disconnect: (id: string, organization = "org") => t.action(action("connection:disconnect"), { connection: id, organization }),
+    get: (id: string, repository = "acme/site", organization = ORGANIZATION) =>
+      t.action(action("repositories:get"), { connection: id, organization, id: repository }),
+    on: (name: string, id: string, args: Args, organization = ORGANIZATION) => t.action(action(name), { connection: id, organization, ...args }),
+    disconnect: (id: string, organization = ORGANIZATION) => t.action(action("connection:disconnect"), { connection: id, organization }),
     connections: () => t.run((ctx) => ctx.db.query("connections").withIndex("by_creation_time").take(256)),
     /** The earliest connection as it is stored; throws when there is none. */
     stored: async () => Option.getOrThrow(Option.fromNullOr(await t.run((ctx) => ctx.db.query("connections").withIndex("by_creation_time").first()))),

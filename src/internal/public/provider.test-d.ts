@@ -8,6 +8,7 @@ import type {
   ConnectorConnectionApi,
   LocalConnectorSystem,
   LocalSystemResource,
+  OnName,
   OPERATION_DEFAULTS,
   ResourceTypeApi,
   SETUP_DEFAULTS,
@@ -17,6 +18,7 @@ import type {
   SystemMutationCall,
   SystemPasskeyApproval,
   SystemQueryCall,
+  SystemResolveResult,
   SystemResource,
   connectionTables,
   defineConnector,
@@ -35,9 +37,9 @@ type Expected = FunctionReference<
   "action",
   "internal",
   {
-    caller: { holder: string; organization: string };
     connection: string;
     id: string;
+    organization: string;
     ref: string;
   },
   { status: "issued"; url: string } | { status: "refused"; reason: string },
@@ -48,9 +50,9 @@ type Check<T extends true> = T;
 export type ArchiveLinkMatchesCodegen = Check<Equal<ResourceTypeApi<WithArchive, "resource">["archiveLink"], Expected>>;
 /** What codegen writes for an argument a caller may leave out and for an answer of nothing, said with Convex's own types. */
 type ParentArgs = ObjectType<{
-  caller: VObject<{ holder: string; organization: string }, Record<string, VString>>;
   connection: VString;
   id: VString;
+  organization: VString;
   spec: VObject<{ name: string }, Record<string, VString>>;
   source: VString<string, "optional">;
 }>;
@@ -70,8 +72,10 @@ export type ConnectorChecksEveryProvider = Check<Equal<keyof Component, "connect
 export type ConnectorChecksProviderFunctions = Check<Equal<Component["repositories"], ResourceTypeApi<Repository, "resource">>>;
 /** The connection functions this abstract adds or extends on the provider contract, each exactly as codegen writes it. */
 type AddedConnectionFunctions =
+  | "clearGrants"
   | "connect"
   | "importSealed"
+  | "issue"
   | "request"
   | "schema"
   | "options"
@@ -95,6 +99,34 @@ export type TemplateSetupStepsMatchesConnectorConnectionApi = Check<
 export type ConnectorContractHasTheConnectorsConnectionApi = Check<Equal<Component["connection"], ConnectorConnectionApi<"resource">>>;
 export type ConnectorConnectionHasNoOffers = Check<Equal<"offers" extends keyof ConnectorConnectionApi<"resource"> ? true : false, false>>;
 export type TemplateConnectionHasNoOffers = Check<Equal<"offers" extends keyof TemplateComponentApi<"resource">["connection"] ? true : false, false>>;
+export type ConnectorConnectionHasNoAllow = Check<Equal<"allow" extends keyof ConnectorConnectionApi<"resource"> ? true : false, false>>;
+export type TemplateConnectionHasNoAllow = Check<Equal<"allow" extends keyof TemplateComponentApi<"resource">["connection"] ? true : false, false>>;
+type ClearGrantsArgs = ObjectType<{ limit: ReturnType<typeof v.optional<ReturnType<typeof v.number>>> }>;
+export type ClearGrantsMatchesCodegen = Check<
+  Equal<
+    ConnectorConnectionApi<"resource">["clearGrants"],
+    FunctionReference<"mutation", "internal", ClearGrantsArgs, { deleted: number; done: boolean }, "resource">
+  >
+>;
+export type ResolveMatchesCodegen = Check<
+  Equal<
+    ResourceTypeApi<Repository, "resource">["resolve"],
+    FunctionReference<
+      "action",
+      "internal",
+      { connection: string; name: string; organization: string },
+      { status: "resolved"; immutableId: string } | { status: "not_found" } | { status: "refused"; reason: string },
+      "resource"
+    >
+  >
+>;
+export type TemplateResolveMatchesConnectorResourceTypeApi = Check<
+  Equal<TemplateComponentApi<"resource">["items"]["resolve"], ResourceTypeApi<Repository, "resource">["resolve"]>
+>;
+export type SystemCallHasReach = Check<Equal<SystemCall<string>["reach"], ReadonlyArray<string>>>;
+export type SystemResourceHasOptionalResolve = Check<
+  Equal<Required<SystemResource<Repository, string>>["resolve"], (input: SystemCall<string> & OnName) => Effect.Effect<SystemResolveResult, SystemError>>
+>;
 
 /** A resource type declaring an optional `setup` contract with required and optional linked cross-resource arguments. */
 type PackageResource = VObject<{ id: string; name: string }, { id: VString; name: VString }>;
@@ -133,7 +165,7 @@ type SetupOwnArgs = ObjectType<{
 }>;
 type ExpectedSetupArgs = ObjectType<{
   connection: VString;
-  caller: VObject<{ holder: string; organization: string }, Record<string, VString>>;
+  organization: VString;
   id: VString;
   repository: ReturnType<typeof resourceRefOf<"git-host", "repository">>;
   site: ReturnType<typeof v.optional<ReturnType<typeof resourceRefOf<"static-site-host", "site">>>>;
@@ -195,7 +227,7 @@ export type SetupSystemHandlerRepositoryMatchesResourceRefWithImmutableId = Chec
 export type SetupComponentActionAcceptsImmutableId = Check<
   {
     connection: string;
-    caller: { holder: string; organization: string };
+    organization: string;
     id: string;
     repository: LinkedRepoWithImmutableId;
   } extends PackageSetupActionArgs
@@ -205,7 +237,7 @@ export type SetupComponentActionAcceptsImmutableId = Check<
 export type SetupComponentActionAllowsOmittingImmutableId = Check<
   {
     connection: string;
-    caller: { holder: string; organization: string };
+    organization: string;
     id: string;
     repository: LinkedRepoWithoutImmutableId;
   } extends PackageSetupActionArgs
@@ -260,37 +292,19 @@ type RefusedResult = { status: "refused"; reason: string };
 export type MutationOpMapsToMutationFunctionReference = Check<
   Equal<
     WorkpoolComponent["tasks"]["claim"],
-    FunctionReference<
-      "mutation",
-      "internal",
-      { caller: { holder: string; organization: string }; connection: string; id: string; worker: string },
-      string | RefusedResult,
-      "resource"
-    >
+    FunctionReference<"mutation", "internal", { connection: string; id: string; organization: string; worker: string }, string | RefusedResult, "resource">
   >
 >;
 export type WatchableQueryOpMapsToQueryFunctionReference = Check<
   Equal<
     WorkpoolComponent["tasks"]["watch"],
-    FunctionReference<
-      "query",
-      "internal",
-      { caller: { holder: string; organization: string }; connection: string; id: string; limit: string },
-      string | RefusedResult,
-      "resource"
-    >
+    FunctionReference<"query", "internal", { connection: string; id: string; limit: string; organization: string }, string | RefusedResult, "resource">
   >
 >;
 export type OmittedExecutionOpMapsToActionFunctionReference = Check<
   Equal<
     WorkpoolComponent["tasks"]["ping"],
-    FunctionReference<
-      "action",
-      "internal",
-      { caller: { holder: string; organization: string }; connection: string; id: string; note: string },
-      string | RefusedResult,
-      "resource"
-    >
+    FunctionReference<"action", "internal", { connection: string; id: string; note: string; organization: string }, string | RefusedResult, "resource">
   >
 >;
 
@@ -329,4 +343,10 @@ export type ResourceTypeCompilesQueryOpAsRegisteredQuery = Check<
 >;
 export type ResourceTypeCompilesActionOpAsRegisteredAction = Check<
   TaskOps["ping"] extends RegisteredAction<"public", infer _Args, infer _Returns> ? true : false
+>;
+export type LocalSystemResourceHasOptionalResolve = Check<
+  Equal<
+    Required<LocalSystemResource<TaskType, CustomDataModel>>["resolve"],
+    (input: SystemLocalCall & OnName) => Effect.Effect<SystemResolveResult, SystemError>
+  >
 >;

@@ -18,13 +18,13 @@ import {
   ResourceProviderManifestSchema,
   SerializedResourceTypeSchema,
 } from "../../index";
-import { action, CONNECTION_KEY, JOB, mutation, query, READER } from "../../testing/backend";
+import { action, CONNECTION_KEY, JOB, mutation, ORGANIZATION, query } from "../../testing/backend";
 import { failure, sampleHost, sampleSystem, untyped } from "../../testing/sample/system";
 
 /**
  * Tests for Convex-native `execution: "mutation"` and `execution: "query"` (`watchable: true`) resource operations
- * and org-local (`auth: "none"`) connectors, proving every authorization, reach, grant, idArgument, and answer
- * validation invariant holds across actions, mutations, and queries alike.
+ * and org-local (`auth: "none"`) connectors, proving every organization, reach, enabled-resource, idArgument, and
+ * answer validation invariant holds across actions, mutations, and queries alike.
  */
 
 const poolId = segmentedId({
@@ -146,7 +146,7 @@ const POOL_REF = { provider: "workpool", resourceType: "pool" } as const;
 const TASK_REF = { provider: "workpool", resourceType: "task" } as const;
 
 const makeLocalHarness = () => {
-  const reached: Array<{ readonly op: string; readonly id: string; readonly caller: string }> = [];
+  const reached: Array<{ readonly op: string; readonly id: string; readonly organization: string }> = [];
   let mutationReplyMode: "normal" | "badShape" | "bytes" | "throw" | "fail" = "normal";
   let queryReplyMode: "normal" | "badShape" | "bytes" | "throw" | "fail" = "normal";
 
@@ -162,44 +162,44 @@ const makeLocalHarness = () => {
         remove: () => Effect.succeed({ status: "removed" }),
       },
       task: {
-        create: ({ spec, caller }) => {
-          reached.push({ op: "create", id: `${spec.pool}/${spec.name}`, caller: caller.holder });
+        create: ({ spec, organization }) => {
+          reached.push({ op: "create", id: `${spec.pool}/${spec.name}`, organization });
           return Effect.succeed({ status: "ready", resource: { id: `${spec.pool}/${spec.name}`, status: "queued" } });
         },
-        get: ({ id, caller }) => {
-          reached.push({ op: "get", id, caller: caller.holder });
+        get: ({ id, organization }) => {
+          reached.push({ op: "get", id, organization });
           return Effect.succeed({ status: "found", resource: { id, status: "queued" } });
         },
-        list: ({ parent, caller }) => {
-          reached.push({ op: "list", id: parent.pool, caller: caller.holder });
+        list: ({ parent, organization }) => {
+          reached.push({ op: "list", id: parent.pool, organization });
           return Effect.succeed([{ id: `${parent.pool}/t1`, status: "queued" }]);
         },
-        update: ({ id, caller }) => {
-          reached.push({ op: "update", id, caller: caller.holder });
+        update: ({ id, organization }) => {
+          reached.push({ op: "update", id, organization });
           return Effect.succeed({ status: "ready", resource: { id, status: "updated" } });
         },
-        remove: ({ id, caller }) => {
-          reached.push({ op: "remove", id, caller: caller.holder });
+        remove: ({ id, organization }) => {
+          reached.push({ op: "remove", id, organization });
           return Effect.succeed({ status: "removed" });
         },
-        enqueue: ({ ctx, id, spec, caller }) =>
+        enqueue: ({ ctx, id, spec, organization }) =>
           Effect.tryPromise({
             try: async () => {
-              reached.push({ op: "enqueue", id, caller: caller.holder });
+              reached.push({ op: "enqueue", id, organization });
               const taskId = `${id}/${spec.name}`;
               await ctx.db.insert("workpoolTasks", { pool: id, taskId, state: "queued", worker: "" });
               return { taskId, state: "queued" };
             },
             catch: (error) => failure(String(error)),
           }),
-        claim: ({ ctx, id, worker, caller }) => {
+        claim: ({ ctx, id, worker, organization }) => {
           if (mutationReplyMode === "throw") throw new Error("raw-internal-error-must-not-leak");
           if (mutationReplyMode === "fail") return Effect.fail(failure("claim rejected by system"));
           if (mutationReplyMode === "badShape") return Effect.succeed(untyped({ wrong: true }));
           if (mutationReplyMode === "bytes") return Effect.succeed(untyped({ claimed: true, worker: new Uint8Array([1, 2]) }));
           return Effect.tryPromise({
             try: async () => {
-              reached.push({ op: "claim", id, caller: caller.holder });
+              reached.push({ op: "claim", id, organization });
               const pool = id.slice(0, id.indexOf("/"));
               const maybeExisting = Option.fromNullOr(
                 await ctx.db
@@ -217,14 +217,14 @@ const makeLocalHarness = () => {
             catch: (error) => failure(String(error)),
           });
         },
-        watch: ({ ctx, id, limit, caller }) => {
+        watch: ({ ctx, id, limit, organization }) => {
           if (queryReplyMode === "throw") throw new Error("raw-query-error-must-not-leak");
           if (queryReplyMode === "fail") return Effect.fail(failure("watch rejected by system"));
           if (queryReplyMode === "badShape") return Effect.succeed(untyped("not-an-array"));
           if (queryReplyMode === "bytes") return Effect.succeed(untyped([{ taskId: id, state: "claimed", worker: new Uint8Array([9]) }]));
           return Effect.tryPromise({
             try: async () => {
-              reached.push({ op: "watch", id, caller: caller.holder });
+              reached.push({ op: "watch", id, organization });
               const pool = id.slice(0, id.indexOf("/"));
               const rows = await ctx.db
                 .query("workpoolTasks")
@@ -235,10 +235,10 @@ const makeLocalHarness = () => {
             catch: (error) => failure(String(error)),
           });
         },
-        watchPool: ({ ctx, id, limit, caller }) =>
+        watchPool: ({ ctx, id, limit, organization }) =>
           Effect.tryPromise({
             try: async () => {
-              reached.push({ op: "watchPool", id, caller: caller.holder });
+              reached.push({ op: "watchPool", id, organization });
               const rows = await ctx.db
                 .query("workpoolTasks")
                 .withIndex("by_pool_state", (q) => q.eq("pool", id).eq("state", "queued"))
@@ -248,7 +248,7 @@ const makeLocalHarness = () => {
             catch: (error) => failure(String(error)),
           }),
         pingAction: (call) => {
-          reached.push({ op: "pingAction", id: call.id, caller: call.caller.holder });
+          reached.push({ op: "pingAction", id: call.id, organization: call.organization });
           return Effect.succeed({ ok: true, hasToken: Predicate.hasProperty(call, "token"), note: call.note });
         },
       },
@@ -321,7 +321,7 @@ describe("org-local connector (auth: none) with mutation and query operations", 
     }
   });
 
-  test("operates end-to-end without CONNECTION_KEY across connect, allow, mutation, query, action, and disconnect", async () => {
+  test("operates end-to-end without CONNECTION_KEY across connect, mutation, query, action, and disconnect", async () => {
     const maybePreviousKey = Option.fromUndefinedOr(process.env["CONNECTION_KEY"]);
     delete process.env["CONNECTION_KEY"];
     try {
@@ -371,25 +371,11 @@ describe("org-local connector (auth: none) with mutation and query operations", 
         }),
       ).toEqual({ status: "refused", reason: "workpool-convex is an org-local connector and cannot import sealed external credentials" });
 
-      // Grant permissions and exercise mutation -> query -> action end-to-end.
-      await t.mutation(mutation("connection:allow"), {
-        connection: connected.connection,
-        organization: "org",
-        holder: READER.holder,
-        grants: [
-          { resourceType: "pool", instance: "default", permission: "read" },
-          { resourceType: "task", instance: "default", permission: "admin" },
-          { resourceType: "task", instance: "default", permission: "read" },
-          { resourceType: "task", instance: "default/t1", permission: "execute" },
-          { resourceType: "task", instance: "default/t1", permission: "read" },
-        ],
-      });
-
       // Mutation (authorizeOn: "createdIn") inserts into component table atomically.
       expect(
         await t.mutation(mutation("tasks:enqueue"), {
           connection: connected.connection,
-          caller: READER,
+          organization: ORGANIZATION,
           id: "Default",
           spec: { name: "t1" },
           targetPool: "Default",
@@ -400,7 +386,7 @@ describe("org-local connector (auth: none) with mutation and query operations", 
       expect(
         await t.query(query("tasks:watchPool"), {
           connection: connected.connection,
-          caller: READER,
+          organization: ORGANIZATION,
           id: "default",
           limit: 10,
         }),
@@ -410,7 +396,7 @@ describe("org-local connector (auth: none) with mutation and query operations", 
       expect(
         await t.mutation(mutation("tasks:claim"), {
           connection: connected.connection,
-          caller: READER,
+          organization: ORGANIZATION,
           id: "Default/T1",
           worker: "worker-1",
           linkedPool: "default",
@@ -421,7 +407,7 @@ describe("org-local connector (auth: none) with mutation and query operations", 
       expect(
         await t.query(query("tasks:watch"), {
           connection: connected.connection,
-          caller: READER,
+          organization: ORGANIZATION,
           id: "default/t1",
           limit: 10,
         }),
@@ -431,23 +417,23 @@ describe("org-local connector (auth: none) with mutation and query operations", 
       expect(
         await t.action(action("tasks:pingAction"), {
           connection: connected.connection,
-          caller: READER,
+          organization: ORGANIZATION,
           id: "default/t1",
           note: "hello",
         }),
       ).toEqual({ ok: true, hasToken: false, note: "hello" });
 
-      // connection.issue enforces authorization then reports unavailable for org-local connectors.
+      // connection.issue enforces connection ownership/reach/enabled resources then reports unavailable for org-local connectors.
       expect(
         await t.action(action("connection:issue"), {
           connection: connected.connection,
-          caller: READER,
+          organization: ORGANIZATION,
           grant: { resourceType: "task", instance: "default/t1", permission: "read" },
           job: JOB,
         }),
       ).toEqual({ status: "unavailable", reason: "workpool-convex is an org-local connector and issues no external job credentials" });
 
-      // disconnect removes the local connection and its grants without CONNECTION_KEY.
+      // disconnect removes the local connection without CONNECTION_KEY.
       expect(await t.action(action("connection:disconnect"), { connection: connected.connection, organization: "other-org" })).toEqual({ status: "missing" });
       expect(await t.action(action("connection:disconnect"), { connection: connected.connection, organization: "org" })).toEqual({ status: "disconnected" });
       expect(await t.query(query("connection:ofOrganization"), { organization: "org" })).toEqual({ status: "missing" });
@@ -457,7 +443,7 @@ describe("org-local connector (auth: none) with mutation and query operations", 
       expect(
         await t.mutation(mutation("tasks:claim"), {
           connection: connected.connection,
-          caller: READER,
+          organization: ORGANIZATION,
           id: "default/t1",
           worker: "worker-2",
         }),
@@ -465,7 +451,7 @@ describe("org-local connector (auth: none) with mutation and query operations", 
       expect(
         await t.query(query("tasks:watch"), {
           connection: connected.connection,
-          caller: READER,
+          organization: ORGANIZATION,
           id: "default/t1",
           limit: 10,
         }),
@@ -477,7 +463,7 @@ describe("org-local connector (auth: none) with mutation and query operations", 
     }
   });
 
-  test("security invariant: refuses unauthorized callers identically across action, mutation, and query operations", async () => {
+  test("security invariant: enforces organization, reach, enabled resources, and safe IDs across action, mutation, and query", async () => {
     const { t, reached } = makeLocalHarness();
     const connected = Schema.decodeUnknownSync(Schema.Struct({ status: Schema.Literal("connected"), connection: Schema.String }))(
       await t.action(action("connection:connect"), {
@@ -489,150 +475,78 @@ describe("org-local connector (auth: none) with mutation and query operations", 
     );
     const conn = connected.connection;
 
-    // 1. No grants at all -> refused on mutation, query, action, and issue.
-    expect(await t.mutation(mutation("tasks:claim"), { connection: conn, caller: READER, id: "default/t1", worker: "w1" })).toEqual({
+    // 1. Another organization is refused with "the connection doesn't exist" across mutation, query, action, and issue.
+    expect(await t.mutation(mutation("tasks:claim"), { connection: conn, organization: "other-org", id: "default/t1", worker: "w1" })).toEqual({
       status: "refused",
-      reason: `${READER.holder} has no grant of "execute" on the task "default/t1"`,
+      reason: "the connection doesn't exist",
     });
-    expect(await t.query(query("tasks:watch"), { connection: conn, caller: READER, id: "default/t1", limit: 5 })).toEqual({
+    expect(await t.query(query("tasks:watch"), { connection: conn, organization: "other-org", id: "default/t1", limit: 5 })).toEqual({
       status: "refused",
-      reason: `${READER.holder} has no grant of "execute" on the task "default/t1"`,
+      reason: "the connection doesn't exist",
     });
-    expect(await t.action(action("tasks:pingAction"), { connection: conn, caller: READER, id: "default/t1", note: "x" })).toEqual({
+    expect(await t.action(action("tasks:pingAction"), { connection: conn, organization: "other-org", id: "default/t1", note: "x" })).toEqual({
       status: "refused",
-      reason: `${READER.holder} has no grant of "read" on the task "default/t1"`,
+      reason: "the connection doesn't exist",
     });
     expect(
       await t.action(action("connection:issue"), {
         connection: conn,
-        caller: READER,
+        organization: "other-org",
         grant: { resourceType: "task", instance: "default/t1", permission: "read" },
         job: JOB,
       }),
-    ).toMatchObject({ status: "refused" });
-    expect(reached).toEqual([]);
+    ).toEqual({ status: "refused", reason: "the connection doesn't exist" });
 
-    // 2. Wildcard grants allow resource-level mutation/query/action, but CANNOT authorize `authorizeOn: "createdIn"` operations!
-    await t.mutation(mutation("connection:allow"), {
-      connection: conn,
-      organization: "org",
-      holder: READER.holder,
-      grants: [
-        { resourceType: "task", instance: "*", permission: "execute" },
-        { resourceType: "task", instance: "*", permission: "read" },
-        { resourceType: "task", instance: "*", permission: "admin" },
-        { resourceType: "pool", instance: "default", permission: "read" },
-      ],
-    });
-    expect(await t.mutation(mutation("tasks:enqueue"), { connection: conn, caller: READER, id: "default", spec: { name: "t1" } })).toMatchObject({
-      status: "refused",
-    });
-    expect(await t.query(query("tasks:watchPool"), { connection: conn, caller: READER, id: "default", limit: 5 })).toMatchObject({
-      status: "refused",
-    });
-
-    // 3. Another organization is refused with "the connection doesn't exist" across mutation, query, and action.
-    const otherOrg = { holder: READER.holder, organization: "other-org" };
-    expect(await t.mutation(mutation("tasks:claim"), { connection: conn, caller: otherOrg, id: "default/t1", worker: "w1" })).toEqual({
-      status: "refused",
-      reason: "the connection doesn't exist",
-    });
-    expect(await t.query(query("tasks:watch"), { connection: conn, caller: otherOrg, id: "default/t1", limit: 5 })).toEqual({
-      status: "refused",
-      reason: "the connection doesn't exist",
-    });
-    expect(await t.action(action("tasks:pingAction"), { connection: conn, caller: otherOrg, id: "default/t1", note: "x" })).toEqual({
-      status: "refused",
-      reason: "the connection doesn't exist",
-    });
-
-    // 4. Out-of-reach resource is refused across mutation, query, and action.
-    expect(await t.mutation(mutation("tasks:claim"), { connection: conn, caller: READER, id: "other/t1", worker: "w1" })).toEqual({
+    // 2. Out-of-reach resource is refused across mutation, query, and action.
+    expect(await t.mutation(mutation("tasks:claim"), { connection: conn, organization: ORGANIZATION, id: "other/t1", worker: "w1" })).toEqual({
       status: "refused",
       reason: 'the connection doesn\'t reach "other"',
     });
-    expect(await t.query(query("tasks:watch"), { connection: conn, caller: READER, id: "other/t1", limit: 5 })).toEqual({
+    expect(await t.query(query("tasks:watch"), { connection: conn, organization: ORGANIZATION, id: "other/t1", limit: 5 })).toEqual({
       status: "refused",
       reason: 'the connection doesn\'t reach "other"',
     });
-    expect(await t.action(action("tasks:pingAction"), { connection: conn, caller: READER, id: "other/t1", note: "x" })).toEqual({
+    expect(await t.action(action("tasks:pingAction"), { connection: conn, organization: ORGANIZATION, id: "other/t1", note: "x" })).toEqual({
       status: "refused",
       reason: 'the connection doesn\'t reach "other"',
     });
 
-    // 5. Secondary idArgument pointing to a disabled resource type (`pool` wasn't requested) is refused on mutation!
-    expect(await t.mutation(mutation("tasks:claim"), { connection: conn, caller: READER, id: "default/t1", worker: "w1", linkedPool: "default" })).toEqual({
-      status: "refused",
-      reason: "Pools isn't enabled on this connection",
-    });
-
-    // 6. Unsafe/invalid IDs are refused on mutation and query before reaching handler.
-    expect(await t.mutation(mutation("tasks:claim"), { connection: conn, caller: READER, id: "default/../bad", worker: "w1" })).toEqual({
-      status: "refused",
-      reason: "that is no task id",
-    });
-    expect(await t.query(query("tasks:watch"), { connection: conn, caller: READER, id: "default/*", limit: 5 })).toEqual({
-      status: "refused",
-      reason: "that is no task id",
-    });
-    expect(reached).toEqual([]);
-
-    // 7. Pinned secondary idArgument is refused on mutation just like on actions.
-    const connectedBoth = Schema.decodeUnknownSync(Schema.Struct({ status: Schema.Literal("connected"), connection: Schema.String }))(
-      await t.action(action("connection:connect"), {
-        organization: "org",
-        reach: ["default"],
-        blob: "",
-        requested: [POOL_REF, TASK_REF],
-      }),
-    );
-    await t.mutation(mutation("connection:allow"), {
-      connection: connectedBoth.connection,
-      organization: "org",
-      holder: READER.holder,
-      grants: [
-        { resourceType: "task", instance: "default/t1", permission: "execute" },
-        { resourceType: "pool", instance: "default", permission: "read", immutableId: "pool-pin-1" },
-      ],
-    });
+    // 3. Secondary idArgument pointing to a disabled resource type (`pool` wasn't requested) is refused on mutation!
     expect(
       await t.mutation(mutation("tasks:claim"), {
-        connection: connectedBoth.connection,
-        caller: READER,
+        connection: conn,
+        organization: ORGANIZATION,
         id: "default/t1",
         worker: "w1",
         linkedPool: "default",
       }),
-    ).toEqual({
+    ).toEqual({ status: "refused", reason: "Pools isn't enabled on this connection" });
+
+    // 4. Unsafe/invalid IDs are refused on mutation and query before reaching handler.
+    expect(await t.mutation(mutation("tasks:claim"), { connection: conn, organization: ORGANIZATION, id: "default/../bad", worker: "w1" })).toEqual({
       status: "refused",
-      reason: `${READER.holder}'s grant on "default" pins one resource, which this call can't compare`,
+      reason: "that is no task id",
+    });
+    expect(await t.query(query("tasks:watch"), { connection: conn, organization: ORGANIZATION, id: "default/*", limit: 5 })).toEqual({
+      status: "refused",
+      reason: "that is no task id",
     });
     expect(reached).toEqual([]);
 
-    // 8. Revoking grants immediately refuses previously authorized mutation and query calls.
-    await t.mutation(mutation("connection:allow"), {
-      connection: connectedBoth.connection,
-      organization: "org",
-      holder: READER.holder,
-      grants: [{ resourceType: "task", instance: "default/t1", permission: "execute" }],
-    });
-    expect(await t.mutation(mutation("tasks:claim"), { connection: connectedBoth.connection, caller: READER, id: "default/t1", worker: "w1" })).toEqual({
+    // 5. Disconnect immediately refuses subsequent mutation and query calls.
+    expect(await t.mutation(mutation("tasks:claim"), { connection: conn, organization: ORGANIZATION, id: "default/t1", worker: "w1" })).toEqual({
       claimed: true,
       worker: "w1",
     });
-    expect(await t.query(query("tasks:watch"), { connection: connectedBoth.connection, caller: READER, id: "default/t1", limit: 5 })).toHaveLength(1);
-
-    await t.mutation(mutation("connection:allow"), {
-      connection: connectedBoth.connection,
-      organization: "org",
-      holder: READER.holder,
-      grants: [],
-    });
-    expect(await t.mutation(mutation("tasks:claim"), { connection: connectedBoth.connection, caller: READER, id: "default/t1", worker: "w2" })).toMatchObject({
+    expect(await t.query(query("tasks:watch"), { connection: conn, organization: ORGANIZATION, id: "default/t1", limit: 5 })).toHaveLength(1);
+    expect(await t.action(action("connection:disconnect"), { connection: conn, organization: ORGANIZATION })).toEqual({ status: "disconnected" });
+    expect(await t.mutation(mutation("tasks:claim"), { connection: conn, organization: ORGANIZATION, id: "default/t1", worker: "w2" })).toEqual({
       status: "refused",
+      reason: "the connection doesn't exist",
     });
-    expect(await t.query(query("tasks:watch"), { connection: connectedBoth.connection, caller: READER, id: "default/t1", limit: 5 })).toMatchObject({
+    expect(await t.query(query("tasks:watch"), { connection: conn, organization: ORGANIZATION, id: "default/t1", limit: 5 })).toEqual({
       status: "refused",
+      reason: "the connection doesn't exist",
     });
   });
 
@@ -641,55 +555,66 @@ describe("org-local connector (auth: none) with mutation and query operations", 
     const connected = Schema.decodeUnknownSync(Schema.Struct({ status: Schema.Literal("connected"), connection: Schema.String }))(
       await t.action(action("connection:connect"), { organization: "org", reach: ["default"], blob: "", requested: [TASK_REF] }),
     );
-    await t.mutation(mutation("connection:allow"), {
-      connection: connected.connection,
-      organization: "org",
-      holder: READER.holder,
-      grants: [{ resourceType: "task", instance: "default/t1", permission: "execute" }],
-    });
 
     setMutationReplyMode("badShape");
-    expect(await t.mutation(mutation("tasks:claim"), { connection: connected.connection, caller: READER, id: "default/t1", worker: "w1" })).toEqual({
-      status: "refused",
-      reason: "claim on the task gave an answer that can't be returned",
-    });
+    expect(
+      await t.mutation(mutation("tasks:claim"), {
+        connection: connected.connection,
+        organization: ORGANIZATION,
+        id: "default/t1",
+        worker: "w1",
+      }),
+    ).toEqual({ status: "refused", reason: "claim on the task gave an answer that can't be returned" });
 
     setMutationReplyMode("bytes");
-    expect(await t.mutation(mutation("tasks:claim"), { connection: connected.connection, caller: READER, id: "default/t1", worker: "w1" })).toEqual({
-      status: "refused",
-      reason: "claim on the task gave an answer that can't be returned",
-    });
+    expect(
+      await t.mutation(mutation("tasks:claim"), {
+        connection: connected.connection,
+        organization: ORGANIZATION,
+        id: "default/t1",
+        worker: "w1",
+      }),
+    ).toEqual({ status: "refused", reason: "claim on the task gave an answer that can't be returned" });
 
     setMutationReplyMode("throw");
-    const thrownMutation = await t.mutation(mutation("tasks:claim"), { connection: connected.connection, caller: READER, id: "default/t1", worker: "w1" });
+    const thrownMutation = await t.mutation(mutation("tasks:claim"), {
+      connection: connected.connection,
+      organization: ORGANIZATION,
+      id: "default/t1",
+      worker: "w1",
+    });
     expect(thrownMutation).toEqual({ status: "refused", reason: "claim on the task failed" });
     expect(JSON.stringify(thrownMutation)).not.toContain("raw-internal-error-must-not-leak");
 
     setMutationReplyMode("fail");
-    expect(await t.mutation(mutation("tasks:claim"), { connection: connected.connection, caller: READER, id: "default/t1", worker: "w1" })).toEqual({
-      status: "refused",
-      reason: "claim rejected by system",
-    });
+    expect(
+      await t.mutation(mutation("tasks:claim"), {
+        connection: connected.connection,
+        organization: ORGANIZATION,
+        id: "default/t1",
+        worker: "w1",
+      }),
+    ).toEqual({ status: "refused", reason: "claim rejected by system" });
 
     setQueryReplyMode("badShape");
-    expect(await t.query(query("tasks:watch"), { connection: connected.connection, caller: READER, id: "default/t1", limit: 5 })).toEqual({
+    expect(await t.query(query("tasks:watch"), { connection: connected.connection, organization: ORGANIZATION, id: "default/t1", limit: 5 })).toEqual({
       status: "refused",
       reason: "watch on the task gave an answer that can't be returned",
     });
 
     setQueryReplyMode("bytes");
-    expect(await t.query(query("tasks:watch"), { connection: connected.connection, caller: READER, id: "default/t1", limit: 5 })).toEqual({
+    expect(await t.query(query("tasks:watch"), { connection: connected.connection, organization: ORGANIZATION, id: "default/t1", limit: 5 })).toEqual({
       status: "refused",
       reason: "watch on the task gave an answer that can't be returned",
     });
 
     setQueryReplyMode("throw");
-    const thrownQuery = await t.query(query("tasks:watch"), { connection: connected.connection, caller: READER, id: "default/t1", limit: 5 });
+    const thrownQuery = await t.query(query("tasks:watch"), { connection: connected.connection, organization: ORGANIZATION, id: "default/t1", limit: 5 });
     expect(thrownQuery).toEqual({ status: "refused", reason: "watch on the task failed" });
     expect(JSON.stringify(thrownQuery)).not.toContain("raw-query-error-must-not-leak");
 
     setQueryReplyMode("fail");
-    expect(await t.query(query("tasks:watch"), { connection: connected.connection, caller: READER, id: "default/t1", limit: 5 })).toEqual({
+    expect(await t.query(query("tasks:watch"), { connection: connected.connection, organization: ORGANIZATION, id: "default/t1", limit: 5 })).toEqual({
       status: "refused",
       reason: "watch rejected by system",
     });
@@ -785,21 +710,19 @@ describe("org-local connector (auth: none) with mutation and query operations", 
       const connected = Schema.decodeUnknownSync(Schema.Struct({ status: Schema.Literal("connected"), connection: Schema.String }))(
         await t.action(action("connection:connect"), { organization: "org", reach: ["default"], blob: secret, requested: [itemRef] }),
       );
-      await t.mutation(mutation("connection:allow"), {
-        connection: connected.connection,
-        organization: "org",
-        holder: READER.holder,
-        grants: [
-          { resourceType: "item", instance: "default/one", permission: "write" },
-          { resourceType: "item", instance: "default/one", permission: "read" },
-        ],
-      });
 
-      expect(await t.mutation(mutation("items:recordLocal"), { connection: connected.connection, caller: READER, id: "default/one", worker: "w1" })).toBe(true);
-      expect(await t.query(query("items:readLocal"), { connection: connected.connection, caller: READER, id: "default/one" })).toBe(1);
+      expect(
+        await t.mutation(mutation("items:recordLocal"), {
+          connection: connected.connection,
+          organization: ORGANIZATION,
+          id: "default/one",
+          worker: "w1",
+        }),
+      ).toBe(true);
+      expect(await t.query(query("items:readLocal"), { connection: connected.connection, organization: ORGANIZATION, id: "default/one" })).toBe(1);
 
       // Secret containment on action operation remains intact.
-      const leaked = await t.action(action("items:leakSecret"), { connection: connected.connection, caller: READER, id: "default/one" });
+      const leaked = await t.action(action("items:leakSecret"), { connection: connected.connection, organization: ORGANIZATION, id: "default/one" });
       expect(leaked).toEqual({ status: "refused", reason: "leakSecret on the item gave an answer that can't be returned" });
       expect(JSON.stringify(leaked)).not.toContain(secret);
     } finally {

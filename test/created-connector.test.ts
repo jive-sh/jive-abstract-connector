@@ -198,7 +198,7 @@ describe("a new connector's audit", () => {
     {
       name: "a document used as Convex gives it",
       file: "src/component/broken.ts",
-      text: 'import { query } from "./_generated/server";\n\nexport const broken = query({ args: {}, handler: async (ctx) => [await ctx.db.query("grants").withIndex("by_creation_time").first()] });\n',
+      text: 'import { query } from "./_generated/server";\n\nexport const broken = query({ args: {}, handler: async (ctx) => [await ctx.db.query("connections").withIndex("by_creation_time").first()] });\n',
       says: ["This can be null: pass it to Option.fromNullOr right here.  no-inferred-nullish", "✗ type-aware rules failed"],
     },
     {

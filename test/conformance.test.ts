@@ -60,7 +60,6 @@ function makeSpec(t: ReturnType<typeof makeSampleBackend>["t"], backend: ReturnT
         method: "organization",
         organization: "org-acme",
         otherOrganization: "org-other",
-        holder: "repository:1",
         requested: [REPOSITORIES],
         connect: async () =>
           connectedIn(
@@ -72,30 +71,16 @@ function makeSpec(t: ReturnType<typeof makeSampleBackend>["t"], backend: ReturnT
               blob: JSON.stringify({ code: "lasting" }),
             }),
           ).connection,
-        grants: [
-          {
-            resourceType: "repository",
-            instance: "acme/site",
-            permission: "read",
-            maybeImmutableId: Option.none(),
-          },
-          {
-            resourceType: "repository",
-            instance: "other/site",
-            permission: "read",
-            maybeImmutableId: Option.none(),
-          },
-        ],
-        callProtectedResource: ({ connection, organization, holder }) =>
+        callProtectedResource: ({ connection, organization }) =>
           t.action(action("repositories:get"), {
             connection,
-            caller: { organization, holder },
+            organization,
             id: "acme/site",
           }),
-        maybeOutOfReachCall: Option.some(({ connection, organization, holder }) =>
+        maybeOutOfReachCall: Option.some(({ connection, organization }) =>
           t.action(action("repositories:get"), {
             connection,
-            caller: { organization, holder },
+            organization,
             id: "other/site",
           }),
         ),
@@ -115,10 +100,10 @@ function makeSpec(t: ReturnType<typeof makeSampleBackend>["t"], backend: ReturnT
               });
           },
         }),
-        verifyAuthorizedCall: async ({ connection, organization, holder }) => {
+        verifyAuthorizedCall: async ({ connection, organization }) => {
           const reply = await t.action(action("repositories:get"), {
             connection,
-            caller: { organization, holder },
+            organization,
             id: "acme/site",
           });
           expect(reply).toMatchObject({
@@ -193,7 +178,6 @@ function makeSpec(t: ReturnType<typeof makeSampleBackend>["t"], backend: ReturnT
         method: "personal",
         organization: "org-personal",
         otherOrganization: "org-other",
-        holder: "repository:2",
         requested: [REPOSITORIES],
         connect: async () =>
           connectedIn(
@@ -205,30 +189,16 @@ function makeSpec(t: ReturnType<typeof makeSampleBackend>["t"], backend: ReturnT
               blob: JSON.stringify({ code: "personal" }),
             }),
           ).connection,
-        grants: [
-          {
-            resourceType: "repository",
-            instance: "acme/site",
-            permission: "read",
-            maybeImmutableId: Option.none(),
-          },
-          {
-            resourceType: "repository",
-            instance: "other/site",
-            permission: "read",
-            maybeImmutableId: Option.none(),
-          },
-        ],
-        callProtectedResource: ({ connection, organization, holder }) =>
+        callProtectedResource: ({ connection, organization }) =>
           t.action(action("repositories:get"), {
             connection,
-            caller: { organization, holder },
+            organization,
             id: "acme/site",
           }),
-        maybeOutOfReachCall: Option.some(({ connection, organization, holder }) =>
+        maybeOutOfReachCall: Option.some(({ connection, organization }) =>
           t.action(action("repositories:get"), {
             connection,
-            caller: { organization, holder },
+            organization,
             id: "other/site",
           }),
         ),
@@ -248,10 +218,10 @@ function makeSpec(t: ReturnType<typeof makeSampleBackend>["t"], backend: ReturnT
               });
           },
         }),
-        verifyAuthorizedCall: async ({ connection, organization, holder }) => {
+        verifyAuthorizedCall: async ({ connection, organization }) => {
           const reply = await t.action(action("repositories:get"), {
             connection,
-            caller: { organization, holder },
+            organization,
             id: "acme/site",
           });
           expect(reply).toMatchObject({
@@ -340,7 +310,7 @@ describe("runConnectorConformance", () => {
     if (Result.isFailure(result)) expect(result.failure.reason).toContain("leaked a connector secret");
   });
 
-  test("fails when an ungranted call reaches the external provider boundary", async () => {
+  test("fails when a cross-org call reaches the external provider boundary", async () => {
     const { t, backend } = makeSampleBackend([]);
     let fakeHttpCalls = 0;
     const baseKind = Option.getOrThrow(Arr.get(makeSpec(t, backend).accountKinds, 1));
@@ -363,7 +333,7 @@ describe("runConnectorConformance", () => {
       ),
     );
     expect(Result.isFailure(result)).toBe(true);
-    if (Result.isFailure(result)) expect(result.failure.step).toBe("accountKind:personal:gate:ungranted");
+    if (Result.isFailure(result)) expect(result.failure.step).toBe("accountKind:personal:gate:crossOrg");
   });
 
   test("verifies every declared resource type individually and combined via runConnectorSchemaRequestChecks", async () => {

@@ -2,8 +2,9 @@
 
 What every Jive **connector** is written against. A connector links an organization to one outside system, such as
 GitHub, npm or Jira. Its Convex component keeps one sign-in sealed and uses it to serve the resources that account
-provides. This package supplies the provider contract, sign-in and permission checks, and the CLI that builds and
-publishes connectors. The organization server installs the component and checks who is asking.
+provides. This package supplies the provider contract, sign-in and connection-boundary checks, and the CLI that builds
+and publishes connectors. The organization server installs the component, authenticates callers, enforces authorization
+in org code, and invokes the connector with `connection` and `organization`.
 
 | Package | Is |
 | --- | --- |
@@ -29,8 +30,8 @@ A resource type defined with `jive-abstract-resource-provider` 0.3.1 or later ma
 with linked generic resources from other providers (for example, `package-registry.package` accepting a
 `git-host.repository` reference). When `setup` is declared:
 
-- `ConnectorSystem` requires a typed `setup` handler on that resource type, receiving `{ id, parts, token, ctx, connection, caller, maybeImmutableIds }` plus the typed linked `resourceArguments` (`ResourceRefOf<provider, resourceType>`, including optional `system`, `parts`, and lasting `immutableId`) and extra `args`;
-- `connector.resourceType(name)` exports the gated `setup` Convex action (checking organization ownership, reach, the `setup.requires` grant, and enabled resource types, and encoding `passkeyApproval`'s `maybePasskeyId` or `v.null()` replies on the wire);
+- `ConnectorSystem` requires a typed `setup` handler on that resource type, receiving `{ id, parts, token, ctx, connection, organization }` plus the typed linked `resourceArguments` (`ResourceRefOf<provider, resourceType>`, including optional `system`, `parts`, and lasting `immutableId`) and extra `args`;
+- `connector.resourceType(name)` exports the gated `setup` Convex action (checking organization ownership, reach, and enabled resource types, and encoding `passkeyApproval`'s `maybePasskeyId` or `v.null()` replies on the wire);
 - `ConnectorComponentApi` requires a matching `setup` action reference on the resource module;
 - `connection.schema` serializes the `setup` contract (`requires`, optional `authorizeAt: "createdIn"`, `resourceArguments`, `args`, `returns`) via `jive-abstract-resource-provider`'s `serializeSetup` so organization servers (`jive-abstract-organization`) can discover and dispatch deploy-time `setup` without provider-specific code.
 
@@ -39,20 +40,20 @@ When a resource type omits `setup`, no `setup` handler or action is required and
 ### Operation execution kinds (`mutation`, `query`, and `watchable`)
 
 By default, custom resource operations compile to Convex `action` functions that open the connection's sealed credential
-and pass `SystemCall<Token>` (`{ token, ctx, connection, caller, maybeImmutableIds }`) to the system handler. When a
+and pass `SystemCall<Token>` (`{ token, ctx, connection, organization }`) to the system handler. When a
 resource provider (`jive-abstract-resource-provider` 0.7.0+) declares `execution: "mutation"` or `execution: "query"` on
 an operation:
 
 - **`execution: "mutation"`**: `connector.resourceType(name)` exports a Convex `mutation` function. The handler receives
-  `SystemMutationCall<DataModel>` (`{ ctx: SystemMutationCtx<DataModel>, connection, caller, maybeImmutableIds }`, with
-  ACID read/write access to the component's own tables and no external `token` or `fetch`). The full authorization gate
-  (ID parsing, secondary `idArguments`, organization ownership, reach, exact/wildcard grants, enabled resource types,
+  `SystemMutationCall<DataModel>` (`{ ctx: SystemMutationCtx<DataModel>, connection, organization }`, with
+  ACID read/write access to the component's own tables and no external `token` or `fetch`). The connection gate
+  (ID parsing, secondary `idArguments`, organization ownership, reach, enabled resource types,
   and return-value validation) runs directly on `ctx.db` inside the same mutation transaction.
 - **`execution: "query"`** (and **`watchable: true`**): `connector.resourceType(name)` exports a Convex `query` function
   eligible for reactive WebSocket subscriptions when `watchable: true`. The handler receives `SystemQueryCall<DataModel>`
-  (`{ ctx: SystemQueryCtx<DataModel>, connection, caller, maybeImmutableIds }`, deterministic read-only access with no
-  timers or external `fetch`). Because the gate reads `connections`, `connectionUses`, and `grants` directly through
-  `ctx.db`, revoking a holder's grant or disconnecting automatically invalidates active reactive subscriptions.
+  (`{ ctx: SystemQueryCtx<DataModel>, connection, organization }`, deterministic read-only access with no
+  timers or external `fetch`). Because the gate reads `connections` and `connectionUses` directly through
+  `ctx.db`, disconnecting automatically invalidates active reactive subscriptions.
 - **`connection.schema`**: emits `execution` only when `"mutation"` or `"query"` (omitted for `"action"`), and emits
   `watchable: true` only on watchable queries, keeping action-only connectors byte-for-byte wire-compatible.
 
@@ -71,7 +72,7 @@ const system: LocalConnectorSystem<readonly [typeof workpool], DataModel> = {
   auth: "none",
   system: "workpool-convex",
   resources: {
-    // CRUD handlers receive SystemLocalCall ({ ctx, connection, caller, maybeImmutableIds });
+    // CRUD handlers receive SystemLocalCall ({ ctx, connection, organization });
     // mutation/query operations receive SystemMutationCall<DataModel> / SystemQueryCall<DataModel>.
     ...
   },
@@ -86,10 +87,10 @@ export const connector = defineConnector({
 
 In `auth: "none"` mode:
 - `connection.connect` creates or updates the organization's local connection without `CONNECTION_KEY` or external token
-  exchange, and `connection.disconnect` deletes the connection and all its grants directly.
-- `connection.issue` still enforces full caller authorization before answering `{ status: "unavailable", ... }`, and
-  `connection.importSealed` refuses importing external sealed credentials.
-- Every caller authorization check — organization ownership, reach, exact/wildcard holder grants, `authorizeOn: "createdIn"`,
+  exchange, and `connection.disconnect` deletes the connection directly.
+- `connection.issue` still enforces connection ownership, reach, and enabled resource types before answering
+  `{ status: "unavailable", ... }`, and `connection.importSealed` refuses importing external sealed credentials.
+- Every connector-boundary check — organization ownership, reach, `authorizeOn: "createdIn"`,
   secondary `idArguments`, enabled resource types, and return-value shape/bytes validation — remains enforced identically
   across `action`, `mutation`, and `query` operations.
 
@@ -113,9 +114,8 @@ operations: {
 
 Only custom operations with `authorizeOn: "createdIn"` can declare a `spec` argument. The caller passes
 `id: "acme"` and `spec: { name: "site" }` on the selected connection. The component parses `id` with `createdIn.id`, checks the
-parent's reach and requires a grant of `read` on the repository type naming exactly `acme`. A grant on `*`, another
-organization or an individual repository cannot authorize the operation. The handler receives the canonical parent
-`id` and its parsed `parts`. If supplied, `source` still needs its own repository permission and reach checks.
+parent's reach, and verifies the resource type is enabled on the connection. The handler receives the canonical parent
+`id` and its parsed `parts`. If supplied, `source` still undergoes its own ID parsing, reach, and enabled-resource checks.
 
 ## A connector
 
@@ -127,7 +127,7 @@ connection is available and the caller must choose a connection ID.
 // src/component/connector.ts
 export const connector = defineConnector({ providers: [gitHost, staticSiteHost], system, requireAccountActivation: () => false });
 // src/component/connection.ts
-export const { status, forOrganization, types, schema, options, setupSteps, forget, allow, issue, sealedOf, exportSealed, beginRefresh, reseal, releaseRefresh, expireSignIn, recordSetupStep, configurePasskeySigner, passkeySignerOf } = connector.connection;
+export const { status, forOrganization, types, schema, options, setupSteps, forget, clearGrants, issue, exportSealed, beginRefresh, reseal, releaseRefresh, expireSignIn, recordSetupStep, configurePasskeySigner, passkeySignerOf } = connector.connection;
 export const completeSetupStep: typeof connector.connection.completeSetupStep = connector.connection.completeSetupStep;
 export const startSetupStep: typeof connector.connection.startSetupStep = connector.connection.startSetupStep;
 export const pollSetupStep: typeof connector.connection.pollSetupStep = connector.connection.pollSetupStep;
@@ -137,9 +137,9 @@ export const importSealed: typeof connector.connection.importSealed = connector.
 export const store: typeof connector.connection.store = connector.connection.store;
 export const ofOrganization: typeof connector.connection.ofOrganization = connector.connection.ofOrganization;
 export const disconnect: typeof connector.connection.disconnect = connector.connection.disconnect;
-export const authorized: typeof connector.connection.authorized = connector.connection.authorized;
+export const sealedOf: typeof connector.connection.sealedOf = connector.connection.sealedOf;
 // src/component/repositories.ts
-export const { create, get, list, update, remove, archiveLink } = connector.resourceType("repository");
+export const { create, get, list, update, remove, resolve, archiveLink } = connector.resourceType("repository");
 // src/component/schema.ts
 export default defineSchema({ ...connectionTables });
 ```
@@ -155,22 +155,21 @@ calls `connection.activateAdditionalAccounts`. A connector that never holds one 
 ### One sign-in for several organizations
 
 `connection.connectShared({ owner, uses, blob, requested })` signs in once for an account and serves each organization in
-`uses` with a reach of its own. Each organization's grants and completed setup steps are its own. Signing the same account
-in again with another `uses` changes which organizations it serves: every organization left out loses its use, its grants
-and its completed setup steps in the same Convex transaction that stores the new credential, however many organizations
+`uses` with a reach of its own. Each organization's completed setup steps are its own. Signing the same account
+in again with another `uses` changes which organizations it serves: every organization left out loses its use and
+its completed setup steps in the same Convex transaction that stores the new credential, however many organizations
 the sign-in served. `connection.disconnect` with one `organization` takes only that organization off.
 
 A sign-in serves at most 8,000 organizations, so the ones it serves can always be read whole. A longer `uses` is refused
-before anything is exchanged. Taking organizations off is never done in part. Each one taken off reads at least two of the
-4,096 index ranges [one Convex transaction may read](https://docs.convex.dev/production/state/limits), so one sign-in takes
-off at most about 2,000 organizations, and fewer when they hold many grants. Past that, Convex refuses the whole call: the
+before anything is exchanged. Taking organizations off is never done in part. Each one taken off reads an index range of
+`completedSetupSteps` out of the 4,096 index ranges [one Convex transaction may read](https://docs.convex.dev/production/state/limits). Past that, Convex refuses the whole call: the
 sign-in answers `the connection couldn't be stored`, ends the credential the system just issued, and changes nothing, so
 every organization keeps exactly the access it had. Take them off in smaller steps instead: sign in again leaving out fewer
 at a time, or disconnect them one organization each.
 
 Every read that decides who keeps or loses access reads every row, up to 8,000, or refuses the call: the organizations a
-sign-in serves, the connections an organization may use (which decide whether another account may attach, and what
-`connection.forOrganization` lists), and a holder's grants. `connection.exportSealed` lists every organization a shared
+sign-in serves and the connections an organization may use (which decide whether another account may attach, and what
+`connection.forOrganization` lists). `connection.exportSealed` lists every organization a shared
 sign-in serves, so its import serves all of them.
 
 ### What the identity declares
@@ -313,7 +312,6 @@ each into the `null` or the left-out field that its Convex functions store and a
 
 | Where | Field | None means |
 | --- | --- | --- |
-| `SystemCall` | `maybeImmutableIds` | a grant names the resource without pinning a lasting id, so any resource of that name is the one |
 | `SystemCredential`, and `Credential` from connect code | `maybeExpiresAt` | the credential doesn't end |
 | `SystemJobCredential`, which `issue` answers | `maybeExpiresAt` | the system itself says the job's credential doesn't end |
 | `SystemPasskeyApproval`, which `create` and `update` may answer | `maybePasskeyId` | the organization still has to register a passkey |
@@ -330,8 +328,7 @@ describe, such as a resource with a `v.optional` field, is passed on in Convex's
 An id format answers an `Option` too: `type.id.parseId(text)` is none for text that is no id.
 
 Every provider a connector implements must be built with `jive-abstract-resource-provider` 0.2.0 or later. `defineConnector`
-refuses one whose operations don't say what their `id` names in `authorizeOn`: read as an operation on a resource, one on a
-creation parent would take a grant on every resource.
+refuses one whose operations don't say what their `id` names in `authorizeOn` (`"resource"` or `"createdIn"`).
 
 **Never compare an `Option` with `null` or `undefined`.** The comparison compiles and is always false, so a check that
 refuses a call would let every call through. The lint that `jive-connector cicd audit` runs refuses both words.
@@ -386,8 +383,7 @@ the main entry without test-runner or Node-only imports):
     selection, unknown/duplicate selections, and `replacing` diff warnings (verifying omitted resource type labels,
     no false loss warning on identical selections, and cross-org refusal);
   - `connection.forOrganization` account metadata, enabled `resources`, `method`, `status`, and cross-org isolation;
-  - missing-grant refusal, cross-org refusal, and optional reach enforcement (`maybeOutOfReachCall`), all with zero
-    external HTTP calls;
+  - cross-org refusal and optional reach enforcement (`maybeOutOfReachCall`), all with zero external HTTP calls;
   - optional `signInExpired` vs transient non-expiry error handling (`maybeExpiryFlow`), setup steps (`maybeSetupStep`),
     runtime `secretsOf` leak refusal (`maybeSecretLeakCheck`), and `connection.disconnect`.
 - `guardLoopbackOnlyFetch` blocks off-machine `fetch` calls during unit tests (`test/this-machine-only.ts`).
@@ -415,22 +411,28 @@ same server, the installing app passes the sealed credential and the types it al
 
 ### The gate
 
-A connection is kept sealed (AES-256-GCM under the component's `CONNECTION_KEY`). Every function checks, before any of the system's code runs:
+The installing organization server authenticates callers, enforces authorization policy in organization code, and
+invokes the connector with `connection` and `organization`. A connection is kept sealed (AES-256-GCM under the
+component's `CONNECTION_KEY`). Every function checks, before any of the system's code runs:
 
-1. the id parses: the type's format reads it into parts or refuses it, and the grant, the reach and the system's call all
-   use those parts (`create` gets the parsed spec, `update` needs the same for the id it results in);
-2. the connection exists and belongs to the caller's organization, in `allow`, `status` and `disconnect` too;
-3. the resource is in the connection's reach (`reach`, the names the server set when the organization connected);
-4. the caller's holder has the required permission on the target or on every instance (`*`), with an exact grant
-   required for [operations on a creation parent](#operations-on-a-creation-parent);
-5. the connection enables the function's resource type.
+1. the id parses: the type's format reads it into parts or refuses it, and the reach check and the system's call all
+   use those parts (`create` gets the parsed spec, `update` checks the id it results in). For resource types that
+   implement optional `system.resolve`, `get`, `update`, `remove`, and resource-level operations also accept safe opaque
+   immutable IDs (up to 256 characters, no whitespace, control characters, `?`, `#`, `\`, or `..`), passing `{ id, parts: {}, reach }`
+   to the handler and checking returned resource reach on `get` and `update`;
+2. the connection exists and belongs to (or serves) `organization`, in `status`, `disconnect`, `issue`, `resolve`, and `events.poll` too;
+3. the resource is in the connection's reach (`reach`, the names the server set when the organization connected; also passed to handlers on `SystemCall.reach` and checkable with `reachIncludes(reach, owner)`);
+4. the connection enables the function's resource type.
+
+Every resource module also exports `resolve({ connection, organization, name })`: it parses `name` against the type's
+human-readable `id` format, checks organization ownership, reach, and enabled resource types, and either calls the
+optional `system.resolve` handler or returns `{ status: "resolved", immutableId: parsed.id }` directly without opening
+the credential.
 
 A sign-in that replaces another ends the one before it (`previousNotEnded` says when that failed), and `list` drops what
-is outside the reach. Only then is the credential opened, refreshed if it is about to end, and given to the system's code as `token`. `list`
-needs the grant on `*`. `issue` refuses `*`: it makes a credential for one resource. A grant is
-`{ resourceType, instance, permission }` and belongs to a holder (a code repository's deploy job, a workflow, an
-account); the server writes them with `allow`. A grant may pin the system's own lasting id (`immutableId`), which the
-system's code compares, so a name that is reused isn't granted.
+is outside the reach. Only then is the credential opened, refreshed if it is about to end, and given to the system's code as `token`.
+`issue` refuses `*`: it makes a credential for one resource grant (`{ resourceType, instance, permission }`) whose type and
+permission the connector declares.
 
 The component checks every response against its declared shape and refuses any response containing a secret from
 `secretsOf(token)` by default. A call to the system has 30 seconds. After a refresh the component repeats every check.
@@ -443,9 +445,8 @@ refusal reasons and error messages.
 
 An id's format must rebuild the same id, reach and parts. After a create or list writes parsed parts back into its
 arguments, reading those arguments must identify the same place. Operation `idArguments` name a string argument,
-its resource type and its permission. A grant records whether it names a resource, a creation place or every resource;
-an ambiguous spelling is refused. A call's `maybeImmutableIds` holds every pin on its primary id, or none if any matching
-grant is unpinned. A pinned secondary id is refused because the system cannot compare it through this interface.
+its resource type and its permission; each supplied argument is parsed, canonicalized, reach-checked, and checked
+against enabled resource types.
 
 Exchange and refresh failures use fixed words, optionally selected by a code in the system's static `refusals` map.
 Their raw messages and refusal-shaped success values are never forwarded. Credential expiry must be finite or none;
@@ -465,7 +466,7 @@ created for that connection. It receives the component's `SystemCtx`, the connec
 Make cleanup safe to repeat if disconnect retries. Replacing a credential or detaching an organization from a shared
 sign-in skips the hook.
 
-### Cleanup after a grant ends
+### Connector-owned cleanup
 
 For cleanup that the connector owns, call `connector.maintainStoredResource(ctx, { connection, organization, resourceType, id }, run)`
 from trusted provider code. Use the recorded connection, organization, resource type and full canonical resource ID.
@@ -474,7 +475,7 @@ or register it as a component function.
 
 Before opening the credential and after each refresh, the method checks that the organization still has access
 to that connection, the resource type is enabled and the resource ID is in reach.
-It neither requires nor creates a holder grant. The callback receives `{ token }` and returns
+The callback receives `{ token }` and returns
 `Effect.Effect<void, SystemError>`. The method resolves to `{ status: "maintained" }` or a sanitized refusal.
 
 ## Connect code
@@ -494,6 +495,14 @@ as "connection.schema does not have the contract's kind, arguments or return typ
 2. Run `bun run codegen`, and commit what it changes in `src/component/_generated`.
 3. Run `bun run jive:cicd:build`, then `bun run jive:cicd:audit`. The audit needs the build, since the example app imports the
    connector by its package name.
+
+For 0.35.0, authorization moves to the installing organization server: drop `allow` and `authorized` from
+`src/component/connection.ts`, export `clearGrants` and `sealedOf` as shown in [A connector](#a-connector), export
+`resolve` from each resource module (`connector.resourceType(...)`), update any system handlers that read `caller` or
+`maybeImmutableIds` to read `organization` (and `reach` / optional `resolve` where vendor immutable IDs apply), and
+re-run `bun run codegen`. The deprecated `grants` table remains in `connectionTables` during Step 1 so live deployments
+can drain legacy rows in bounded batches via `connection.clearGrants({ limit? })` until `{ done: true }` before a
+follow-up release removes the table.
 
 For 0.34.0, re-running `bun run codegen` updates `connection.schema` and `connection.options` in `src/component/_generated/component.ts`
 with optional `permissionCapabilities`, `canonicalType`, `signInHost`, `deviceCodeHasUserCode`, and `setupSteps` fields.
@@ -519,9 +528,9 @@ on 0.15.1. None of Jive's own connectors had to change any other code for it. 0.
 - `test/created-connector.test.ts` audits a new connector as `jive create connector` and `jive-connector create` make it, and
   with one mistake at a time.
 - `src/internal/public/complete-reads.test.ts` runs on an in-memory Convex held to Convex's own transaction limits: with 300
-  organizations on one sign-in, or 300 accounts in one organization, organizations taken off lose every grant and those kept
-  keep exactly theirs, the gate, the export and the account list see every row, and what can't be done whole is refused and
-  changes nothing.
+  organizations on one sign-in, or 300 accounts in one organization, organizations taken off lose access and those kept
+  keep their updated reach, the gate, the export and the account list see every row, and what can't be done whole is
+  refused and changes nothing.
 - `tsconfig.json` is this package's own. `tsconfig.package.json` is the one it publishes for connectors to extend.
 - Run `jive create connector` to start from the sample connector. Connector packages define the six plan-driven Jive CI/CD
   scripts (`jive:cicd:build:plan`, `jive:cicd:build`, `jive:cicd:audit`, `jive:cicd:deploy:plan`,

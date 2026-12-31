@@ -17,19 +17,16 @@ import {
   type QueryBuilder,
 } from "convex/server";
 import { v, type GenericId, type GenericValidator, type Infer } from "convex/values";
-import { Array as Arr, Effect, Option, Predicate, Record, Schema, Struct, pipe } from "effect";
+import { Array as Arr, Effect, Option, Predicate, Record, Schema, Struct } from "effect";
 import {
-  caller,
   connected,
   connection,
   credentialRequest,
   disconnected,
   ensuredOf,
   exportedConnection,
-  grant,
   isSafeId,
   issued,
-  job,
   listedOf,
   missing,
   operationExecutionOf,
@@ -66,13 +63,18 @@ import {
 import { answered, conforms, inDeclaredWords, inItsWords, isRefused, refusedBecause, runLocalSystem, runSystem, type NotRan, type Refused } from "./answers";
 import { DEFAULT_CONNECTION_OPTION_ID, validateConnectionOptions, type ConnectorConnectionOption } from "./declaration";
 import {
+  clearGrantsArgs,
+  clearGrantsResult,
   connectionConnectArgs,
   connectionImportArgs,
+  connectionIssueArgs,
   connectionRequestArgs,
   isAtCreationParent,
   pollEventsArgs,
   pollEventsResult,
   providerSchema,
+  resolveArgs,
+  resolveResult,
   resourceSetupOf,
   serializeConnectionOptions,
   serializedConnectionOption,
@@ -97,10 +99,11 @@ import type {
 } from "./system";
 
 /**
- * A connector's Convex functions. The component keeps every connection sealed under `CONNECTION_KEY` and every grant.
- * The gate checks the caller's organization, the connection's reach, the caller's grant and the enabled resource type
- * before opening the credential and running the system's code. Ids are parsed or refused, and the system gets the
- * parsed ones (ids.ts). Only issue can return a scoped credential (answers.ts).
+ * A connector's Convex functions. The component keeps every connection sealed under `CONNECTION_KEY`.
+ * The installing organization server authorizes callers before invoking the connector; the gate here checks
+ * organization ownership, the connection's reach, and the enabled resource type before opening the credential and
+ * running the system's code. Ids are parsed or refused, and the system gets the parsed ones (ids.ts). Only issue can
+ * return a scoped credential (answers.ts).
  *
  * The connector's files, each function exported under its own name because the functions call one another by it:
  * ```ts
@@ -110,13 +113,11 @@ import type {
  * export const request: typeof connector.connection.request = connector.connection.request;
  * export const types = connector.connection.types;
  * // src/component/repositories.ts
- * export const { create, get, list, update, remove, archiveLink } = connector.resourceType("repository");
+ * export const { create, get, list, update, remove, resolve, archiveLink } = connector.resourceType("repository");
  * ```
  */
 
 type Connection = Infer<typeof connection>;
-type Grant = Infer<typeof grant>;
-type Caller = Infer<typeof caller>;
 type AnyType = ResourceTypeDefinition;
 type AnyIdFormat = AnyType["id"];
 
@@ -158,21 +159,10 @@ type ConnectionUse = Infer<typeof connectionUse>;
 type Sealed = Infer<typeof sealedConnection>;
 
 /** What the functions of `connection.ts` that call one another take and answer. */
-const authorizedArgs = v.object({
-  connection,
-  caller,
-  grant,
-  names: v.union(v.literal("resource"), v.literal("createdIn"), v.literal("every")),
-  reach: v.string(),
-  namedOnly: v.optional(v.boolean()),
-});
-const authorizedResult = v.union(
-  v.object({ status: v.literal("allowed"), connection: sealedConnection, reach: v.array(v.string()), immutableIds: v.union(v.array(v.string()), v.null()) }),
-  refused,
-);
-// Disconnect needs only ownership. Cleanup also needs current consent for the recorded resource.
-const sealedOfArgs = v.object({ connection, organization: v.string(), target: v.optional(storedTarget) });
-const sealedOfResult = v.union(sealedConnection, v.null());
+const accessCheck = v.object({ resourceType: v.string(), reach: v.optional(v.string()) });
+// Disconnect and setup steps need ownership. Cleanup checks `target`. Resource calls check `checks` (reach + enabled resource types).
+const sealedOfArgs = v.object({ connection, organization: v.string(), target: v.optional(storedTarget), checks: v.optional(v.array(accessCheck)) });
+const sealedOfResult = v.union(v.object({ status: v.literal("allowed"), connection: sealedConnection, reach: v.array(v.string()) }), refused);
 const storeArgs = v.object({
   organization: v.string(),
   system: v.string(),
@@ -212,7 +202,6 @@ const setupStepArgs = v.object({ connection, organization: v.string(), step: v.s
 
 /** References to functions of the connector's own `connection.ts`, by name. */
 const own = {
-  authorized: makeFunctionReference<"query", Infer<typeof authorizedArgs>, Infer<typeof authorizedResult>>("connection:authorized"),
   sealedOf: makeFunctionReference<"query", Infer<typeof sealedOfArgs>, Infer<typeof sealedOfResult>>("connection:sealedOf"),
   store: makeFunctionReference<"mutation", Infer<typeof storeArgs>, Infer<typeof storeResult>>("connection:store"),
   forget: makeFunctionReference<"mutation", Infer<typeof forgetArgs>, Infer<typeof forgetResult>>("connection:forget"),
@@ -229,7 +218,6 @@ const own = {
 const describedBy = <Shape extends GenericValidator>(validator: Shape) => Schema.declare((value): value is Infer<Shape> => conforms(validator, value));
 const encodeExpiry = Schema.encodeSync(Schema.Struct({ expiresAt: Schema.OptionFromNullOr(describedBy(v.number())) }));
 const encodeNextCursor = Schema.encodeSync(Schema.Struct({ nextCursor: Schema.OptionFromNullOr(describedBy(v.string())) }));
-const encodePins = Schema.encodeSync(Schema.Struct({ immutableIds: Schema.OptionFromNullOr(describedBy(v.array(v.string()))) }));
 const encodeReplaced = Schema.encodeSync(Schema.Struct({ replaced: Schema.OptionFromNullOr(describedBy(sealedConnection)) }));
 const encodeAnswer = Schema.encodeSync(Schema.OptionFromNullOr(Schema.Unknown));
 /** An operation that answers nothing answers null, which is what `v.null()` describes. */
@@ -237,7 +225,7 @@ const answeredOnWire = (answer: unknown): unknown => encodeAnswer(Option.fromUnd
 
 /** A part of a connection's reach: an organization's name, or "*" for all of it. */
 const REACH_EVERYTHING = "*";
-/** A grant on every resource of a type in the connection's reach. */
+/** Wildcard target refused by `issue`, since a job credential is made for one resource. */
 const EVERY_INSTANCE = "*";
 
 const NO_CONNECTION = "the connection doesn't exist";
@@ -251,10 +239,26 @@ const SEALING_REASONS: Readonly<Record<SealingFailure, string>> = {
 };
 
 /** The names every type's functions and calls already use, which an operation may not redefine. */
-const TYPE_FUNCTIONS = ["create", "get", "list", "update", "remove", SETUP_ACTION];
-const CALL_ARGUMENTS = ["id", "parts", "connection", "caller", "token", "ctx", "immutableIds", "maybeImmutableIds", "spec", "changes", "parent"];
+const TYPE_FUNCTIONS = ["create", "get", "list", "update", "remove", "resolve", SETUP_ACTION];
+const CALL_ARGUMENTS = ["id", "parts", "connection", "organization", "reach", "token", "ctx", "spec", "changes", "parent"];
 
-const reachIncludes = (reach: ReadonlyArray<string>, part: string): boolean => reach.includes(REACH_EVERYTHING) || reach.includes(part.toLowerCase());
+const MAX_OPAQUE_ID_LENGTH = 256;
+
+/** Whether `part` (case-insensitive) falls within a connection's `reach` (`"*"` reaches every name). */
+export const reachIncludes = (reach: ReadonlyArray<string>, part: string): boolean =>
+  reach.some((entry) => entry === REACH_EVERYTHING || entry.toLowerCase() === part.toLowerCase());
+
+/** Whether an opaque immutable ID is safe to pass through to a resource type implementing `resolve`. */
+const isSafeOpaqueId = (id: string): boolean => {
+  if (id.length === 0 || id.length > MAX_OPAQUE_ID_LENGTH) return false;
+  if (id !== id.trim() || id === "." || id === REACH_EVERYTHING) return false;
+  if (id.includes("..") || id.includes("?") || id.includes("#") || id.includes("\\")) return false;
+  for (let index = 0; index < id.length; index += 1) {
+    const code = id.charCodeAt(index);
+    if (code <= 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) return false;
+  }
+  return !/\s/.test(id);
+};
 
 /** The reach as stored, or none when it isn't one: "*" alone, or names. */
 const parsedReach = (reach: ReadonlyArray<string>): Option.Option<Array<string>> => {
@@ -325,7 +329,7 @@ const ensuredOnWire = (answer: unknown): unknown => {
   return Option.match(maybePasskeyId, { onNone: () => rest, onSome: (passkeyId) => ({ ...rest, passkeyId }) });
 };
 
-/** Whether one sign-in serves several organizations, each with a reach and grants of its own. */
+/** Whether one sign-in serves several organizations, each with a reach of its own. */
 const isShared = (found: Pick<StoredConnection, "shared">): boolean => Option.contains(Option.fromUndefinedOr(found.shared), true);
 
 /** Whether the system said it no longer accepts the connection's sign-in. */
@@ -367,17 +371,8 @@ type WithOptionalSetup<Type, SetupAction, Base> = [SetupOf<Type>] extends [never
       : Base & { readonly setup: SetupAction }
     : Base;
 
-/** What one call needs allowed: the permission on an id (or on every one) in a part of the reach. */
-interface Asked {
-  readonly resourceType: string;
-  readonly instance: string;
-  /** Whether the instance is a resource's id or the id of the place one is created in. */
-  readonly names: "resource" | "createdIn" | "every";
-  /** Whether only a grant naming this very instance allows it, and none on every one. */
-  readonly namedOnly: boolean;
-  readonly permission: string;
-  readonly reach: string;
-}
+/** What one call checks on a connection: the resource type it uses and the part of the reach it acts in. */
+type AccessCheck = Infer<typeof accessCheck>;
 
 const isLocalSystem = <Providers extends ReadonlyArray<ProviderDefinition>, Token, CustomDataModel extends GenericDataModel>(
   system: ConnectorSystem<Providers, Token, CustomDataModel> | LocalConnectorSystem<Providers, CustomDataModel>,
@@ -594,9 +589,6 @@ function buildConnector<
     }
   };
 
-  /** A type whose two formats are one has one kind of id, so a grant on it covers creating it. */
-  const createdNames = (type: AnyType): "resource" | "createdIn" => (type.createdIn.id === type.id ? "resource" : "createdIn");
-
   const bindingOf = (organization: string): string => JSON.stringify([organization, system.system]);
   const maybeConnectionKey = () => Option.fromUndefinedOr(process.env["CONNECTION_KEY"]);
   const sealedFor = (organization: string, blob: string) => sealCredential(maybeConnectionKey(), blob, bindingOf(organization));
@@ -702,99 +694,29 @@ function buildConnector<
     return kept === "kept" ? "stored" : await abandon("the connection was replaced or ended while its credential was refreshed");
   }
 
-  type Allowed = Extract<Infer<typeof authorizedResult>, { status: "allowed" }>;
-  type GrantRequest = { readonly connection: Connection; readonly caller: Caller; readonly all: ReadonlyArray<Asked> };
+  type Allowed = Extract<Infer<typeof sealedOfResult>, { status: "allowed" }>;
+  type AccessRequest = { readonly connection: Connection; readonly organization: string; readonly checks: ReadonlyArray<AccessCheck> };
 
-  /** Shared grant & connection check over `ctx.db`: used by `connection.authorized` as well as Convex `mutation` and `query` operations. */
-  async function checkAuthorized(
-    ctx: ReadCtx,
-    { connection: connectionId, caller: { holder, organization }, grant: asked, names, reach, namedOnly = false }: Infer<typeof authorizedArgs>,
-  ): Promise<Infer<typeof authorizedResult>> {
-    const maybeConnection = await connectionOf(ctx, connectionId, organization);
+  /** Shared connection, reach, and enabled-resource check over `ctx.db`: used by `connection.sealedOf`, actions, mutations, and queries. */
+  async function checkConnectionAccess(ctx: ReadCtx, args: Infer<typeof sealedOfArgs>): Promise<Infer<typeof sealedOfResult>> {
+    const maybeConnection = await connectionOf(ctx, args.connection, args.organization);
     // The same words for another organization's connection as for none, so it says nothing about theirs.
     if (Option.isNone(maybeConnection)) return refusedBecause(NO_CONNECTION);
     const { found, reach: permittedReach } = maybeConnection.value;
-    if (!reachIncludes(permittedReach, reach)) return refusedBecause(`the connection doesn't reach "${reach}"`);
-    // A shared connection's grants of every organization it serves are in these ranges, so a cut range could leave out this
-    // organization's grant, or its one unpinned grant.
-    const [maybeExactMatches, maybeWildcardMatches] = await Promise.all([
-      everyRow(
-        ctx.db
-          .query("grants")
-          .withIndex("by_connection_holder_grant", (q) =>
-            q
-              .eq("connection", found._id)
-              .eq("holder", holder)
-              .eq("resourceType", asked.resourceType)
-              .eq("permission", asked.permission)
-              .eq("names", names)
-              .eq("instance", asked.instance),
-          ),
-      ),
-      !namedOnly && names !== "every"
-        ? everyRow(
-            ctx.db
-              .query("grants")
-              .withIndex("by_connection_holder_grant", (q) =>
-                q
-                  .eq("connection", found._id)
-                  .eq("holder", holder)
-                  .eq("resourceType", asked.resourceType)
-                  .eq("permission", asked.permission)
-                  .eq("names", "every"),
-              ),
-          )
-        : Promise.resolve(Option.some<Array<DataModel["grants"]["document"]>>([])),
-    ]);
-    if (Option.isNone(maybeExactMatches) || Option.isNone(maybeWildcardMatches)) {
-      return refusedBecause(tooManyToRead(`grants of ${holder} on the ${asked.resourceType} "${asked.instance}"`));
-    }
-    const maybeOrganization = grantsOrganization(found, organization);
-    const granted = [...maybeExactMatches.value, ...maybeWildcardMatches.value].filter((one) => isOfOrganization(one, maybeOrganization));
-    if (granted.length === 0) return refusedBecause(`${holder} has no grant of "${asked.permission}" on the ${asked.resourceType} "${asked.instance}"`);
-    if (!enables(found, asked.resourceType)) return refusedBecause(`${labelOf(asked.resourceType)} isn't enabled on this connection`);
-    // A grant that pins the system's own id holds for that resource only; one that doesn't holds for whatever has the
-    // name. So the ids are none as soon as one grant pins none.
-    const maybeImmutableIds = Option.all(granted.map((one) => Option.fromUndefinedOr(one.immutableId)));
-    return { status: "allowed" as const, connection: sealedFields(found), reach: permittedReach, ...encodePins({ immutableIds: maybeImmutableIds }) };
-  }
-
-  async function combineGrantChecks(
-    asked: GrantRequest,
-    checkOne: (args: Infer<typeof authorizedArgs>) => Promise<Infer<typeof authorizedResult>>,
-  ): Promise<Allowed | Refused> {
-    let maybeAllowed = Option.none<Allowed>();
-    for (const one of asked.all) {
-      const answer = await checkOne({
-        connection: asked.connection,
-        caller: asked.caller,
-        grant: { resourceType: one.resourceType, instance: one.instance, permission: one.permission },
-        names: one.names,
-        reach: one.reach,
-        namedOnly: one.namedOnly,
-      });
-      if (answer.status === "refused") return answer;
-      // The first is the call's own id; the rest are what else it touches.
-      if (Option.isNone(maybeAllowed)) {
-        maybeAllowed = Option.some(answer);
-        continue;
+    const maybeTarget = Option.fromUndefinedOr(args.target);
+    if (Option.exists(maybeTarget, (target) => !serves(found, permittedReach, target))) return refusedBecause(NO_CONNECTION);
+    const checks = Option.getOrElse(Option.fromUndefinedOr(args.checks), () => []);
+    for (const check of checks) {
+      const maybeReach = Option.fromUndefinedOr(check.reach);
+      if (Option.isSome(maybeReach) && !reachIncludes(permittedReach, maybeReach.value)) {
+        return refusedBecause(`the connection doesn't reach "${maybeReach.value}"`);
       }
-      // All must have been read off one credential.
-      if (maybeAllowed.value.connection.sealed !== answer.connection.sealed) return refusedBecause("the connection was replaced during the call");
-      // The system compares a pin with the resource the call is on, so a pin on anything else would be met by name alone.
-      if (Option.isSome(Option.fromNullOr(answer.immutableIds)))
-        return refusedBecause(`${asked.caller.holder}'s grant on "${one.instance}" pins one resource, which this call can't compare`);
+      if (!enables(found, check.resourceType)) return refusedBecause(`${labelOf(check.resourceType)} isn't enabled on this connection`);
     }
-    return Option.getOrElse(maybeAllowed, () => refusedBecause("nothing was asked for"));
+    return { status: "allowed" as const, connection: sealedFields(found), reach: permittedReach };
   }
 
-  const authorizedForCall = (ctx: ConnectionCtx, asked: GrantRequest): Promise<Allowed | Refused> =>
-    combineGrantChecks(asked, (args) => ctx.runQuery(own.authorized, args));
-
-  const checkAuthorizedForCall = (ctx: ReadCtx, asked: GrantRequest): Promise<Allowed | Refused> =>
-    combineGrantChecks(asked, (args) => checkAuthorized(ctx, args));
-
-  /** Repeat the same ownership or grant checks after every wait and refresh before opening the credential. */
+  /** Repeat the same ownership, reach, and enabled-resource checks after every wait and refresh before opening the credential. */
   async function openCurrent<A extends { readonly connection: Sealed }>({
     ctx,
     connection,
@@ -829,15 +751,11 @@ function buildConnector<
     }
   }
 
-  /** The credential of a connection the organization may use, for what no holder's grant decides. */
-  const storedOf = async (ctx: ConnectionCtx, asked: Infer<typeof sealedOfArgs>): Promise<{ readonly connection: Sealed } | Refused> =>
-    Option.match(Option.fromNullOr(await ctx.runQuery(own.sealedOf, asked)), {
-      onNone: () => refusedBecause(NO_CONNECTION),
-      onSome: (stored) => ({ connection: stored }),
-    });
+  /** The credential of a connection the organization may use. */
+  const storedOf = (ctx: ConnectionCtx, asked: Infer<typeof sealedOfArgs>): Promise<Allowed | Refused> => ctx.runQuery(own.sealedOf, asked);
 
   /**
-   * For connector-owned cleanup of a recorded resource after its grant ends. The provider must verify the stored
+   * For connector-owned cleanup of a recorded resource. The provider must verify the stored
    * resource identity and ownership before use. Never register this method as a component function.
    */
   async function maintainStoredResource(
@@ -858,24 +776,26 @@ function buildConnector<
     return Predicate.isUndefined(ran.value) ? { status: "maintained" } : refusedBecause(`${doing} gave an unexpected answer`);
   }
 
-  /** Checks every grant and reach of `asked`, then gives the opened token (or local call context for `auth: "none"`) to `run`; what it refuses never reached the system. */
+  /**
+   * Checks organization ownership, reach, and enabled resource types for `asked`, then gives the opened token (or local
+   * call context for `auth: "none"`) to `run`; what it refuses never reached the system.
+   */
   async function withToken<Answer, Shape extends GenericValidator>(
     ctx: ActionCtx,
-    asked: GrantRequest,
+    asked: AccessRequest,
     doing: string,
     run: (call: SystemCall<Token> | SystemLocalCall) => Effect.Effect<Answer, SystemError>,
-    finish: (answer: Answer, reach: ReadonlyArray<string>) => { readonly answer: unknown; readonly validator: Shape } & typeof ScopedIssuance.Type,
+    finish: (
+      answer: Answer,
+      reach: ReadonlyArray<string>,
+    ) => { readonly answer: unknown; readonly validator: Shape | typeof refused } & typeof ScopedIssuance.Type,
   ): Promise<Infer<Shape> | Refused> {
+    const accessArgs = { connection: asked.connection, organization: asked.organization, checks: [...asked.checks] };
     if (isLocalSystem(system)) {
-      const allowed = await authorizedForCall(ctx, asked);
+      const allowed = await storedOf(ctx, accessArgs);
       if (isRefused(allowed)) return allowed;
       const ran = await runSystem(doing, inItsWords(doing, []), () =>
-        run({
-          ctx,
-          connection: asked.connection,
-          caller: asked.caller,
-          maybeImmutableIds: Option.fromNullOr(allowed.immutableIds),
-        }),
+        run({ ctx, connection: asked.connection, organization: asked.organization, reach: allowed.reach }),
       );
       if (!ran.ok) return ran.refusal;
       try {
@@ -886,20 +806,14 @@ function buildConnector<
         return refusedBecause(`${doing} gave an answer that can't be returned`);
       }
     }
-    const current = await openCurrent({ ctx, connection: asked.connection, read: () => authorizedForCall(ctx, asked) });
+    const current = await openCurrent({ ctx, connection: asked.connection, read: () => storedOf(ctx, accessArgs) });
     if (isRefused(current)) return current;
     const {
       allowed,
       opened: { token, secrets },
     } = current;
     const ran = await runSystem(doing, inItsWords(doing, secrets), () =>
-      run({
-        token,
-        ctx,
-        connection: asked.connection,
-        caller: asked.caller,
-        maybeImmutableIds: Option.fromNullOr(allowed.immutableIds),
-      }),
+      run({ token, ctx, connection: asked.connection, organization: asked.organization, reach: allowed.reach }),
     );
     if (!ran.ok) return await refusalOf(ctx, asked.connection, allowed.connection, ran);
     try {
@@ -1021,14 +935,6 @@ function buildConnector<
     });
   }
 
-  /** The organization a grant on the connection records: only a shared connection's do, since every other serves one. */
-  const grantsOrganization = (found: StoredConnection, organization: string): Option.Option<string> =>
-    isShared(found) ? Option.some(organization) : Option.none();
-
-  const isSameOrganization = Option.makeEquivalence(isSameText);
-  const isOfOrganization = (held: DataModel["grants"]["document"], maybeOrganization: Option.Option<string>): boolean =>
-    isSameOrganization(Option.fromUndefinedOr(held.organization), maybeOrganization);
-
   const admissionOf = async (ctx: ReadCtx, organization: string) =>
     Option.fromNullOr(
       await ctx.db
@@ -1056,22 +962,9 @@ function buildConnector<
   }
 
   /**
-   * Removes every grant and completed setup step on the connection for `maybeOrganization`, or all of them when none is named.
+   * Removes every completed setup step on the connection for `maybeOrganization`, or all of them when none is named.
    */
   async function removeHeld(ctx: GenericMutationCtx<DataModel>, id: ConnectionId, maybeOrganization: Option.Option<string>) {
-    for (;;) {
-      const grants = Option.isSome(maybeOrganization)
-        ? await ctx.db
-            .query("grants")
-            .withIndex("by_connection_and_organization", (q) => q.eq("connection", id).eq("organization", maybeOrganization.value))
-            .take(DELETE_BATCH)
-        : await ctx.db
-            .query("grants")
-            .withIndex("by_connection_and_holder", (q) => q.eq("connection", id))
-            .take(DELETE_BATCH);
-      for (const grant of grants) await ctx.db.delete(grant._id);
-      if (grants.length < DELETE_BATCH) break;
-    }
     for (;;) {
       const steps = Option.isSome(maybeOrganization)
         ? await ctx.db
@@ -1361,7 +1254,7 @@ function buildConnector<
             .unique(),
         );
         if (Option.exists(maybeExisting, (existing) => isShared(existing) !== shared)) throw new Error("a different sign-in uses that name");
-        // Read whole before anything is written: an organization past a cut would keep its use and grants.
+        // Read whole before anything is written: an organization past a cut would keep its use and setup steps.
         const maybePrevious =
           Option.isSome(maybeUses) && Option.isSome(maybeExisting)
             ? await everyRow(ctx.db.query("connectionUses").withIndex("by_connection", (q) => q.eq("connection", maybeExisting.value._id)))
@@ -1385,7 +1278,7 @@ function buildConnector<
         if (Option.isSome(maybeUses)) {
           const uses = maybeUses.value;
           const previous = maybePrevious.value;
-          // Every organization taken off loses its use, grants and setup steps in this one transaction. Where that is more
+          // Every organization taken off loses its use and setup steps in this one transaction. Where that is more
           // than one Convex transaction may do, Convex refuses the whole call, and nothing changes.
           const served = new Set(uses.map((use) => use.organization));
           for (const old of previous) {
@@ -1444,7 +1337,7 @@ function buildConnector<
         });
       },
     }),
-    /** Accounts the organization may use, each with its status and setup steps, without opening the credential or collecting grants. */
+    /** Accounts the organization may use, each with its status and setup steps, without opening the credential. */
     forOrganization: query({
       args: { organization: v.string() },
       returns: v.array(connectedAccount),
@@ -1488,16 +1381,16 @@ function buildConnector<
       returns: v.array(setupStepDescriptor),
       handler: async () => serializedSetupStepDescriptors,
     }),
-    /** Ends the credential at the system, then forgets it and every grant on it. Failing to end it keeps the connection, to be tried again. */
+    /** Ends the credential at the system, then forgets it and its setup steps. Failing to end it keeps the connection, to be tried again. */
     disconnect: action({
       // `forgetUnreadable`: its owner's word to forget one whose credential can't be opened, told it may still be valid.
       args: { connection, organization: v.string(), forgetUnreadable: v.optional(v.boolean()) },
       returns: v.union(disconnected, missing, refused),
       handler: async (ctx, args) => {
         for (let tries = 0; tries < DISCONNECT_TRIES; tries += 1) {
-          const maybeRead = Option.fromNullOr(await ctx.runQuery(own.sealedOf, { connection: args.connection, organization: args.organization }));
-          if (Option.isNone(maybeRead)) return { status: "missing" as const };
-          const read = maybeRead.value;
+          const access = await ctx.runQuery(own.sealedOf, { connection: args.connection, organization: args.organization });
+          if (isRefused(access)) return { status: "missing" as const };
+          const read = access.connection;
           if (isShared(read)) {
             const detached = await ctx.runMutation(own.forget, { connection: args.connection, was: read.sealed, organization: args.organization });
             if (detached === "replaced") continue;
@@ -1560,78 +1453,37 @@ function buildConnector<
         return "forgotten" as const;
       },
     }),
-    /** Makes `grants` the holder's only grants on the connection. Their types, permissions and ids must be the connector's. */
-    allow: mutation({
-      args: { connection, organization: v.string(), holder: v.string(), grants: v.array(grant) },
-      returns: v.null(),
+    /** Drains legacy rows from the deprecated `grants` table in bounded batches before a later release removes the table. */
+    clearGrants: mutation({
+      args: clearGrantsArgs.fields,
+      returns: clearGrantsResult,
       handler: async (ctx, args) => {
-        const maybeConnection = await connectionOf(ctx, args.connection, args.organization);
-        if (Option.isNone(maybeConnection)) throw new Error(NO_CONNECTION);
-        const { found } = maybeConnection.value;
-        const id = found._id;
-        const canonical = args.grants.map((asked): Grant & { readonly names: Asked["names"] } => {
-          const maybeType = Option.filter(typeNamed(asked.resourceType), (type) => type.permissions.includes(asked.permission));
-          if (Option.isNone(maybeType)) throw new Error(`${system.system} has no permission "${asked.permission}" on "${asked.resourceType}"`);
-          const type = maybeType.value;
-          const pinned = Option.isSome(Option.fromUndefinedOr(asked.immutableId));
-          if (asked.instance === EVERY_INSTANCE) {
-            if (pinned) throw new Error("a grant on every resource names no one of them");
-            return { ...asked, names: "every" };
-          }
-          const maybeResource = idOf(type.id, asked.instance);
-          const maybePlace = type.createdIn.id === type.id ? Option.none<ParsedId>() : idOf(type.createdIn.id, asked.instance);
-          if (Option.isSome(maybeResource) && Option.isSome(maybePlace))
-            throw new Error(`"${asked.instance}" could be a ${asked.resourceType} or the place one is created in`);
-          if (Option.isSome(maybeResource)) return { ...asked, instance: maybeResource.value.id, names: "resource" };
-          if (Option.isNone(maybePlace)) throw new Error(`a grant names something that is no ${asked.resourceType} id`);
-          if (pinned) throw new Error("a grant to create names no resource to pin");
-          return { ...asked, instance: maybePlace.value.id, names: "createdIn" };
-        });
-        const maybeOrganization = grantsOrganization(found, args.organization);
-        for (;;) {
-          const held = Option.isSome(maybeOrganization)
-            ? await ctx.db
-                .query("grants")
-                .withIndex("by_connection_holder_organization", (q) =>
-                  q.eq("connection", id).eq("holder", args.holder).eq("organization", maybeOrganization.value),
-                )
-                .take(DELETE_BATCH)
-            : await ctx.db
-                .query("grants")
-                .withIndex("by_connection_and_holder", (q) => q.eq("connection", id).eq("holder", args.holder))
-                .take(DELETE_BATCH);
-          let deleted = 0;
-          for (const one of held) {
-            if (isOfOrganization(one, maybeOrganization)) {
-              await ctx.db.delete(one._id);
-              deleted += 1;
-            }
-          }
-          if (held.length < DELETE_BATCH || deleted === 0) break;
-        }
-        const owner = Option.match(maybeOrganization, { onNone: () => ({}), onSome: (organization) => ({ organization }) });
-        for (const one of canonical) await ctx.db.insert("grants", { connection: id, holder: args.holder, ...one, ...owner });
+        const requested = Option.getOrElse(Option.fromUndefinedOr(args.limit), () => 256);
+        const batchSize = Number.isFinite(requested) ? Math.min(512, Math.max(1, Math.floor(requested))) : 256;
+        const rows = await ctx.db.query("grants").withIndex("by_creation_time").take(batchSize + 1);
+        const toDelete = rows.slice(0, batchSize);
+        for (const row of toDelete) await ctx.db.delete(row._id);
+        return { deleted: toDelete.length, done: rows.length <= batchSize };
       },
     }),
-    /** A job's credential for one grant. */
+    /** A job's credential for one resource grant. */
     issue: action({
-      args: { connection, caller, grant, job },
+      args: connectionIssueArgs.fields,
       returns: v.union(issued, unavailable, refused),
       handler: async (ctx, args) => {
-        const maybeType = typeNamed(args.grant.resourceType);
+        const { resourceType, instance, permission } = args.grant;
+        const maybeType = typeNamed(resourceType);
         if (Option.isNone(maybeType)) return refusedBecause(`${system.system} has no resource type of that name`);
-        if (args.grant.instance === EVERY_INSTANCE) return refusedBecause("a credential is made for one resource, never every one");
-        const maybeParsed = idOf(maybeType.value.id, args.grant.instance);
-        if (Option.isNone(maybeParsed)) return badId(args.grant.resourceType);
+        if (!maybeType.value.permissions.includes(permission)) {
+          return refusedBecause(`${system.system} has no permission "${permission}" on "${resourceType}"`);
+        }
+        if (instance === EVERY_INSTANCE) return refusedBecause("a credential is made for one resource, never every one");
+        const maybeParsed = idOf(maybeType.value.id, instance);
+        if (Option.isNone(maybeParsed)) return badId(resourceType);
         const parsed = maybeParsed.value;
-        const { resourceType, permission } = args.grant;
-        const asked: GrantRequest = {
-          connection: args.connection,
-          caller: args.caller,
-          all: [{ resourceType, instance: parsed.id, names: "resource", namedOnly: false, permission, reach: parsed.reach }],
-        };
+        const asked: AccessRequest = { connection: args.connection, organization: args.organization, checks: [{ resourceType, reach: parsed.reach }] };
         if (isLocalSystem(system)) {
-          const allowed = await authorizedForCall(ctx, asked);
+          const allowed = await storedOf(ctx, { connection: asked.connection, organization: asked.organization, checks: [...asked.checks] });
           if (isRefused(allowed)) return allowed;
           return { status: "unavailable" as const, reason: `${system.system} is an org-local connector and issues no external job credentials` };
         }
@@ -1648,22 +1500,10 @@ function buildConnector<
       },
     }),
     /** What the functions here call on one another. Internal: no installing app can reach them, or the sealed value. */
-    authorized: internalQuery({
-      args: authorizedArgs.fields,
-      returns: authorizedResult,
-      handler: (ctx, args) => checkAuthorized(ctx, args),
-    }),
     sealedOf: internalQuery({
       args: sealedOfArgs.fields,
       returns: sealedOfResult,
-      handler: async (ctx, args) => {
-        const maybeConnection = await connectionOf(ctx, args.connection, args.organization);
-        if (Option.isNone(maybeConnection)) return;
-        const { found, reach } = maybeConnection.value;
-        const maybeTarget = Option.fromUndefinedOr(args.target);
-        if (Option.exists(maybeTarget, (target) => !serves(found, reach, target))) return;
-        return sealedFields(found);
-      },
+      handler: (ctx, args) => checkConnectionAccess(ctx, args),
     }),
     /**
      * A connection as it is sealed, for the installing app to import into another connector component of the same
@@ -1838,68 +1678,96 @@ function buildConnector<
   type SystemFunctions = Readonly<Record<string, (input: Readonly<Record<string, unknown>>) => Effect.Effect<unknown, SystemError>>>;
   const isSystemFunctions = (value: unknown): value is SystemFunctions => Predicate.isObject(value) && Object.values(value).every(Predicate.isFunction);
 
-  /** The five functions every resource type has, and the type's own operations by name. */
+  const hasResolveFor = (resourceTypeName: string): boolean => {
+    const resources: Readonly<Record<string, unknown>> = system.resources;
+    return Option.exists(
+      Record.get(resources, resourceTypeName),
+      (entry) => Predicate.isObject(entry) && Predicate.hasProperty(entry, "resolve") && Predicate.isFunction(entry.resolve),
+    );
+  };
+
+  /** The standard functions every resource type has, and the type's own operations by name. */
   function functionsOf(name: keyof TypesOf<Providers> & string) {
     const type = Option.getOrThrowWith(typeNamed(name), () => new Error(`no provider has the resource type "${name}"`));
     const implementation: unknown = { ...system.resources[name] };
     if (!isSystemFunctions(implementation)) throw new Error(`${system.system} has something other than functions for "${name}"`);
     const systemFunction = (functionName: string) =>
       Option.getOrThrowWith(Record.get(implementation, functionName), () => new Error(`${system.system} can't ${functionName} a ${name}`));
-    const common = { connection, caller };
+    const maybeResolveHandler = Record.get(implementation, "resolve");
+    const hasResolve = Option.isSome(maybeResolveHandler);
+    const common = { connection, organization: v.string() };
     const foundResult = v.object({ status: v.literal("found"), resource: type.resource });
     const ensured = ensuredOf(type.resource);
 
-    const onResource = (resourceType: string, permission: string, parsed: ParsedId): Asked => ({
-      resourceType,
-      permission,
-      instance: parsed.id,
-      names: "resource",
-      namedOnly: false,
-      reach: parsed.reach,
-    });
-    /** Who a call names: its connection, and the caller whose grants are checked. */
-    type Named = { readonly connection: Connection; readonly caller: Caller };
+    const onResource = (resourceType: string, parsed: ParsedId): AccessCheck => ({ resourceType, reach: parsed.reach });
+    /** The connection and organization a call acts under. */
+    type Named = { readonly connection: Connection; readonly organization: string };
+    type ResolvedTarget = { readonly kind: "parsed"; readonly parsed: ParsedId } | { readonly kind: "opaque"; readonly id: string };
+    const parseTargetId = (atParent: boolean, rawId: string): Option.Option<ResolvedTarget> => {
+      const maybeParsed = idOf(atParent ? type.createdIn.id : type.id, rawId);
+      if (Option.isSome(maybeParsed)) return Option.some({ kind: "parsed", parsed: maybeParsed.value });
+      if (!atParent && hasResolve && isSafeOpaqueId(rawId)) return Option.some({ kind: "opaque", id: rawId });
+      return Option.none();
+    };
+    const accessCheckOf = (resourceType: string, target: ResolvedTarget): AccessCheck =>
+      target.kind === "parsed" ? onResource(resourceType, target.parsed) : { resourceType };
+    const idFieldsOf = (target: ResolvedTarget): { readonly id: string; readonly parts: Readonly<Record<string, string>> } =>
+      target.kind === "parsed" ? { id: target.parsed.id, parts: target.parsed.parts } : { id: target.id, parts: {} };
+    const outOfReachResource = (functionName: string, answer: unknown, reached: ReadonlyArray<string>): Option.Option<Refused> => {
+      if (functionName !== "get" && functionName !== "update") return Option.none();
+      if (!Predicate.isObject(answer) || !Predicate.hasProperty(answer, "status")) return Option.none();
+      const expectedStatus = functionName === "get" ? "found" : "ready";
+      if (answer.status !== expectedStatus || !Predicate.hasProperty(answer, "resource")) return Option.none();
+      const { resource } = answer;
+      if (!Predicate.isObject(resource) || !Predicate.hasProperty(resource, "id") || typeof resource.id !== "string") return Option.none();
+      return Option.flatMap(idOf(type.id, resource.id), (parsed) =>
+        reachIncludes(reached, parsed.reach) ? Option.none() : Option.some(refusedBecause(`the connection doesn't reach "${parsed.reach}"`)),
+      );
+    };
     const wireAnswer = (functionName: string, answer: unknown): unknown => {
       if (functionName === "create" || functionName === "update") return ensuredOnWire(answer);
       if (functionName === SETUP_ACTION) return answeredOnWire(ensuredOnWire(answer));
       return answeredOnWire(answer);
     };
 
-    /** The system's function of that name on one id, behind every check of `all`. */
+    /** The system's function of that name on one id, behind every connection, reach, and enabled-resource check. */
     const call = <Shape extends GenericValidator>(
       ctx: ActionCtx,
       args: Named,
       functionName: string,
-      all: ReadonlyArray<Asked>,
+      checks: ReadonlyArray<AccessCheck>,
       given: Readonly<Record<string, unknown>>,
       validator: Shape,
     ) =>
-      withToken(
+      withToken<unknown, Shape>(
         ctx,
-        { connection: args.connection, caller: args.caller, all },
+        { connection: args.connection, organization: args.organization, checks },
         `${functionName} on the ${name}`,
         (systemCall) => systemFunction(functionName)({ ...given, ...systemCall }),
-        (answer) => ({ answer: wireAnswer(functionName, answer), validator }),
+        (answer, reached) => {
+          const maybeOutOfReach = outOfReachResource(functionName, answer, reached);
+          if (Option.isSome(maybeOutOfReach)) return { answer: maybeOutOfReach.value, validator: refused };
+          return { answer: wireAnswer(functionName, answer), validator };
+        },
       );
 
-    /** `alsoOn`: what else the call needs allowed, given its own id, or none where it names something that is no id. */
+    /** `alsoOn`: what else the call checks, given its own id, or none where it names something that is no id. */
     const onId = async <Shape extends GenericValidator>(
       ctx: ActionCtx,
       args: Named & { readonly id: string },
       functionName: string,
-      { requires, atParent }: { readonly requires: string; readonly atParent: boolean },
+      { atParent }: { readonly atParent: boolean },
       given: Readonly<Record<string, unknown>>,
       validator: Shape,
-      alsoOn: (parsed: ParsedId) => Option.Option<ReadonlyArray<Asked>>,
+      alsoOn: (parsed: ParsedId) => Option.Option<ReadonlyArray<AccessCheck>>,
     ) => {
-      const maybeParsed = idOf(atParent ? type.createdIn.id : type.id, args.id);
-      if (Option.isNone(maybeParsed)) return badId(name);
-      const parsed = maybeParsed.value;
-      const maybeAlso = alsoOn(parsed);
+      const maybeTarget = parseTargetId(atParent, args.id);
+      if (Option.isNone(maybeTarget)) return badId(name);
+      const target = maybeTarget.value;
+      const maybeAlso = target.kind === "parsed" ? alsoOn(target.parsed) : Option.some<ReadonlyArray<AccessCheck>>([]);
       if (Option.isNone(maybeAlso)) return badId(name);
-      const primary = onResource(name, requires, parsed);
-      const all = [atParent ? { ...primary, names: createdNames(type), namedOnly: true } : primary, ...maybeAlso.value];
-      return await call(ctx, args, functionName, all, { ...given, id: parsed.id, parts: parsed.parts }, validator);
+      const checks = [accessCheckOf(name, target), ...maybeAlso.value];
+      return await call(ctx, args, functionName, checks, { ...given, ...idFieldsOf(target) }, validator);
     };
     const nothingElse = () => Option.some([]);
 
@@ -1913,34 +1781,45 @@ function buildConnector<
       });
     };
 
-    /** Parses primary and secondary ids of a custom operation and builds every grant check it requires. */
+    type OperationCall = {
+      readonly id: string;
+      readonly parts: Readonly<Record<string, string>>;
+      readonly given: Record<string, unknown>;
+      readonly checks: ReadonlyArray<AccessCheck>;
+    };
+
+    /** Parses primary and secondary ids of a custom operation and builds every connection reach/resource check it requires. */
     const resolveOperationCall = (
       operation: OperationDefinition,
       args: Named & { readonly id: string } & Readonly<Record<string, unknown>>,
-    ): { readonly parsed: ParsedId; readonly given: Record<string, unknown>; readonly all: ReadonlyArray<Asked> } | Refused => {
-      const given: Record<string, unknown> = Struct.omit(args, ["connection", "caller", "id"]);
-      const otherIds: Array<Asked> = [];
-      for (const { argument, resourceType: argumentType, permission } of operation.idArguments) {
+    ): OperationCall | Refused => {
+      const given: Record<string, unknown> = Struct.omit(args, ["connection", "organization", "id"]);
+      const otherIds: Array<AccessCheck> = [];
+      for (const { argument, resourceType: argumentType } of operation.idArguments) {
         const maybeText = Option.fromUndefinedOr(given[argument]);
         if (Option.isNone(maybeText)) continue;
-        const maybeParsed = pipe(
-          Option.all({ type: typeNamed(argumentType), text: Option.filter(maybeText, Predicate.isString) }),
-          Option.flatMap((named) => idOf(named.type.id, named.text)),
-        );
-        if (Option.isNone(maybeParsed)) return badId(argumentType);
-        given[argument] = maybeParsed.value.id;
-        otherIds.push(onResource(argumentType, permission, maybeParsed.value));
+        const maybeNamed = Option.all({ type: typeNamed(argumentType), text: Option.filter(maybeText, Predicate.isString) });
+        if (Option.isNone(maybeNamed)) return badId(argumentType);
+        const maybeParsed = idOf(maybeNamed.value.type.id, maybeNamed.value.text);
+        if (Option.isSome(maybeParsed)) {
+          given[argument] = maybeParsed.value.id;
+          otherIds.push(onResource(argumentType, maybeParsed.value));
+        } else if (hasResolveFor(argumentType) && isSafeOpaqueId(maybeNamed.value.text)) {
+          given[argument] = maybeNamed.value.text;
+          otherIds.push({ resourceType: argumentType });
+        } else {
+          return badId(argumentType);
+        }
       }
       const atParent = isAtCreationParent(operation);
-      const maybeParsed = idOf(atParent ? type.createdIn.id : type.id, args.id);
-      if (Option.isNone(maybeParsed)) return badId(name);
-      const parsed = maybeParsed.value;
-      const primary = onResource(name, operation.requires, parsed);
-      const all = [atParent ? { ...primary, names: createdNames(type), namedOnly: true } : primary, ...otherIds];
-      return { parsed, given, all };
+      const maybeTarget = parseTargetId(atParent, args.id);
+      if (Option.isNone(maybeTarget)) return badId(name);
+      const target = maybeTarget.value;
+      const checks = [accessCheckOf(name, target), ...otherIds];
+      return { ...idFieldsOf(target), given, checks };
     };
 
-    /** Executes a Convex-native `mutation` or `query` operation after enforcing the full authorization gate directly on `ctx.db`. */
+    /** Executes a Convex-native `mutation` or `query` operation after enforcing organization, reach, and enabled-resource checks directly on `ctx.db`. */
     const runDirectOperation = async (
       ctx: ReadCtx,
       operation: OperationDefinition,
@@ -1949,18 +1828,18 @@ function buildConnector<
     ) => {
       const resolved = resolveOperationCall(operation, args);
       if (isRefused(resolved)) return resolved;
-      const allowed = await checkAuthorizedForCall(ctx, { connection: args.connection, caller: args.caller, all: resolved.all });
+      const allowed = await checkConnectionAccess(ctx, { connection: args.connection, organization: args.organization, checks: [...resolved.checks] });
       if (isRefused(allowed)) return allowed;
       const doing = `${operationName} on the ${name}`;
       const ran = await runLocalSystem(doing, inItsWords(doing, []), () =>
         systemFunction(operationName)({
           ...resolved.given,
-          id: resolved.parsed.id,
-          parts: resolved.parsed.parts,
+          id: resolved.id,
+          parts: resolved.parts,
           ctx,
           connection: args.connection,
-          caller: args.caller,
-          maybeImmutableIds: Option.fromNullOr(allowed.immutableIds),
+          organization: args.organization,
+          reach: allowed.reach,
         }),
       );
       if (!ran.ok) return ran.refusal;
@@ -1979,14 +1858,7 @@ function buildConnector<
         handler: async (ctx, args) => {
           const resolved = resolveOperationCall(operation, args);
           if (isRefused(resolved)) return resolved;
-          return await call(
-            ctx,
-            args,
-            operationName,
-            resolved.all,
-            { ...resolved.given, id: resolved.parsed.id, parts: resolved.parsed.parts },
-            operation.returns,
-          );
+          return await call(ctx, args, operationName, resolved.checks, { ...resolved.given, id: resolved.id, parts: resolved.parts }, operation.returns);
         },
       });
 
@@ -2025,30 +1897,25 @@ function buildConnector<
           const parsed = maybeParsed.value;
           const spec: unknown = type.createdIn.write(args.spec, parsed);
           if (!samePlace(parsed, type.createdIn.readId(spec))) return badId(name);
-          return await call(ctx, args, "create", [{ ...onResource(name, type.requires.create, parsed), names: createdNames(type) }], { spec }, ensured);
+          return await call(ctx, args, "create", [onResource(name, parsed)], { spec }, ensured);
         },
       }),
       get: action({
         args: { ...common, id: v.string() },
         returns: v.union(foundResult, missing, refused),
-        handler: (ctx, args) => onId(ctx, args, "get", { requires: type.requires.get, atParent: false }, {}, v.union(foundResult, missing), nothingElse),
+        handler: (ctx, args) => onId(ctx, args, "get", { atParent: false }, {}, v.union(foundResult, missing), nothingElse),
       }),
       list: action({
         args: { ...common, parent: type.parent },
         returns: v.union(listedOf(type.resource), refused),
-        // A listing shows resources no grant names one by one, so it needs the type's grant on every one of them. What the
-        // system lists outside the connection's reach is dropped: a sign-in sees more of its account than that.
+        // What the system lists outside the connection's reach is dropped: a sign-in sees more of its account than that.
         handler: async (ctx, args) => {
           const maybeListing = listingOf(args.parent);
           if (Option.isNone(maybeListing)) return badId(name);
           const { parent, reach } = maybeListing.value;
           return await withToken(
             ctx,
-            {
-              connection: args.connection,
-              caller: args.caller,
-              all: [{ resourceType: name, instance: EVERY_INSTANCE, names: "every", namedOnly: false, permission: type.requires.list, reach }],
-            },
+            { connection: args.connection, organization: args.organization, checks: [{ resourceType: name, reach }] },
             `list of ${type.module}`,
             (systemCall) => systemFunction("list")({ parent, ...systemCall }),
             (listed, reached) => ({
@@ -2064,27 +1931,41 @@ function buildConnector<
       update: action({
         args: { ...common, id: v.string(), changes: type.changes },
         returns: v.union(ensured, missing),
-        // A change that renames or moves the resource needs the permission and the reach for what it becomes, too.
+        // A change that renames or moves the resource needs the reach for what it becomes, too.
         handler: (ctx, args) =>
-          onId(ctx, args, "update", { requires: type.requires.update, atParent: false }, { changes: args.changes }, v.union(ensured, missing), (parsed) => {
+          onId(ctx, args, "update", { atParent: false }, { changes: args.changes }, v.union(ensured, missing), (parsed) => {
             const maybeAfter = type.idAfterChanges(parsed, args.changes);
             if (maybeAfter === "unchanged") return nothingElse();
-            return Option.map(safe(type.id, maybeAfter), (renamed) => [onResource(name, type.requires.update, renamed)]);
+            return Option.map(safe(type.id, maybeAfter), (renamed) => [onResource(name, renamed)]);
           }),
       }),
       remove: action({
         args: { ...common, id: v.string() },
         returns: v.union(v.object({ status: v.literal("removed") }), missing, personNeeded, refused),
         handler: (ctx, args) =>
-          onId(
+          onId(ctx, args, "remove", { atParent: false }, {}, v.union(v.object({ status: v.literal("removed") }), missing, personNeeded), nothingElse),
+      }),
+      resolve: action({
+        args: resolveArgs.fields,
+        returns: v.union(resolveResult, refused),
+        handler: async (ctx, args) => {
+          const maybeParsed = idOf(type.id, args.name);
+          if (Option.isNone(maybeParsed)) return badId(name);
+          const parsed = maybeParsed.value;
+          const checks: ReadonlyArray<AccessCheck> = [onResource(name, parsed)];
+          if (Option.isNone(maybeResolveHandler)) {
+            const allowed = await storedOf(ctx, { connection: args.connection, organization: args.organization, checks: [...checks] });
+            if (isRefused(allowed)) return allowed;
+            return { status: "resolved" as const, immutableId: parsed.id };
+          }
+          return await withToken(
             ctx,
-            args,
-            "remove",
-            { requires: type.requires.remove, atParent: false },
-            {},
-            v.union(v.object({ status: v.literal("removed") }), missing, personNeeded),
-            nothingElse,
-          ),
+            { connection: args.connection, organization: args.organization, checks },
+            `resolve on the ${name}`,
+            (systemCall) => maybeResolveHandler.value({ ...systemCall, name: parsed.id, parts: parsed.parts }),
+            (answer) => ({ answer, validator: resolveResult }),
+          );
+        },
       }),
     };
     const setupFunction = (setup: SetupDefinition) =>
@@ -2092,9 +1973,8 @@ function buildConnector<
         args: { ...common, id: v.string(), ...setupArgValidators(setup) },
         returns: v.union(setup.returns, refused),
         handler: async (ctx, args) => {
-          const given: Record<string, unknown> = Struct.omit(args, ["connection", "caller", "id"]);
-          const needs = { requires: setup.requires, atParent: isAtCreationParent(setup) };
-          return await onId(ctx, args, SETUP_ACTION, needs, given, setup.returns, nothingElse);
+          const given: Record<string, unknown> = Struct.omit(args, ["connection", "organization", "id"]);
+          return await onId(ctx, args, SETUP_ACTION, { atParent: isAtCreationParent(setup) }, given, setup.returns, nothingElse);
         },
       });
 
@@ -2282,16 +2162,10 @@ function buildConnector<
         if (isLocalSystem(system)) {
           const maybeLocalPoll = Predicate.hasProperty(system, "pollEvents") ? Option.fromUndefinedOr(system.pollEvents) : Option.none();
           if (Option.isNone(maybeLocalPoll)) return refusedBecause(`${system.system} does not support event polling`);
-          const stored = await storedOf(ctx, { connection: args.connection, organization: args.caller.organization });
+          const stored = await storedOf(ctx, { connection: args.connection, organization: args.organization });
           if (isRefused(stored)) return stored;
           const ran = await runSystem(doing, inItsWords(doing, []), () =>
-            maybeLocalPoll.value({
-              ctx,
-              connection: args.connection,
-              caller: args.caller,
-              maybeImmutableIds: Option.none(),
-              maybeCursor,
-            }),
+            maybeLocalPoll.value({ ctx, connection: args.connection, organization: args.organization, reach: stored.reach, maybeCursor }),
           );
           if (!ran.ok) return ran.refusal;
           return finishPoll(ran.value, []);
@@ -2302,7 +2176,7 @@ function buildConnector<
         const current = await openCurrent({
           ctx,
           connection: args.connection,
-          read: () => storedOf(ctx, { connection: args.connection, organization: args.caller.organization }),
+          read: () => storedOf(ctx, { connection: args.connection, organization: args.organization }),
         });
         if (isRefused(current)) return current;
         const {
@@ -2310,14 +2184,7 @@ function buildConnector<
           opened: { token, secrets },
         } = current;
         const ran = await runSystem(doing, inItsWords(doing, secrets), () =>
-          maybeExternalPoll.value({
-            token,
-            ctx,
-            connection: args.connection,
-            caller: args.caller,
-            maybeImmutableIds: Option.none(),
-            maybeCursor,
-          }),
+          maybeExternalPoll.value({ token, ctx, connection: args.connection, organization: args.organization, reach: allowed.reach, maybeCursor }),
         );
         if (!ran.ok) return await refusalOf(ctx, args.connection, allowed.connection, ran);
         return finishPoll(ran.value, secrets);

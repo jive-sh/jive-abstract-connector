@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import { Array as Arr, Effect, Option, Result, Schema, Struct, flow, pipe } from "effect";
 import * as resourceProvider from "jive-abstract-resource-provider";
 import * as connectorPackage from "../../index";
-import { type Backend, CONNECTION_KEY, READER, action, mutation, query, startBackend } from "../../testing/backend";
+import { type Backend, CONNECTION_KEY, ORGANIZATION, action, query, startBackend } from "../../testing/backend";
 import { failure, sampleHost, sampleSystem, untyped } from "../../testing/sample/system";
 
 const schemaOf = async (t: Backend) =>
@@ -27,14 +27,12 @@ describe("jive-abstract-resource-provider's compatibility and re-exports", () =>
       "segmentedId",
       "isSafeId",
       "getSegmentedIdMetadata",
-      "caller",
       "connected",
       "connection",
       "credentialRequest",
       "disconnected",
       "ensuredOf",
       "exportedConnection",
-      "grant",
       "importedConnection",
       "issued",
       "job",
@@ -86,6 +84,13 @@ describe("jive-abstract-resource-provider's compatibility and re-exports", () =>
       expect(connectorPackage[name]).toBe(resourceProvider[name]);
     }
     expect("offer" in connectorPackage).toBe(false);
+    expect("caller" in connectorPackage).toBe(false);
+    expect("grant" in connectorPackage).toBe(false);
+    expect(connectorPackage.resolveArgs.kind).toBe("object");
+    expect(connectorPackage.resolveResult.kind).toBe("union");
+    expect(connectorPackage.reachIncludes(["*"], "acme")).toBe(true);
+    expect(connectorPackage.reachIncludes(["Acme"], "acme")).toBe(true);
+    expect(connectorPackage.reachIncludes(["acme"], "other")).toBe(false);
   });
 
   test("defineConnector accepts a provider defined directly with jive-abstract-resource-provider", async () => {
@@ -623,29 +628,22 @@ describe("connection.schema", () => {
       const linkedRepo = { provider: "git-host", resourceType: "repository", id: "acme/site", system: "github" };
       const linkedRepoWithImmutableId = { ...linkedRepo, immutableId: "123456789" };
 
-      // Refused without a publish grant.
+      // Refused for another organization.
       expect(
         await t.action(action("packages:setup"), {
           connection: connected.connection,
-          caller: READER,
+          organization: "other-org",
           id: "acme/pkg",
           repository: linkedRepo,
         }),
-      ).toEqual({ status: "refused", reason: `${READER.holder} has no grant of "publish" on the package "acme/pkg"` });
+      ).toEqual({ status: "refused", reason: "the connection doesn't exist" });
       expect(setupCalls).toEqual([]);
-
-      await t.mutation(mutation("connection:allow"), {
-        connection: connected.connection,
-        organization: "org",
-        holder: READER.holder,
-        grants: [{ resourceType: "package", instance: "acme/pkg", permission: "publish" }],
-      });
 
       // Authorized call forwards linked resource + extra args when immutableId is omitted.
       expect(
         await t.action(action("packages:setup"), {
           connection: connected.connection,
-          caller: READER,
+          organization: ORGANIZATION,
           id: "Acme/Pkg",
           repository: linkedRepo,
           workflowFile: "release.yml",
@@ -664,7 +662,7 @@ describe("connection.schema", () => {
       expect(
         await t.action(action("packages:setup"), {
           connection: connected.connection,
-          caller: READER,
+          organization: ORGANIZATION,
           id: "Acme/Pkg",
           repository: linkedRepoWithImmutableId,
           workflowFile: "release.yml",
@@ -689,7 +687,7 @@ describe("connection.schema", () => {
       await expect(
         t.action(action("packages:setup"), {
           connection: connected.connection,
-          caller: READER,
+          organization: ORGANIZATION,
           id: "acme/pkg",
           repository: { ...linkedRepo, immutableId: 123456789 },
         }),
@@ -701,7 +699,7 @@ describe("connection.schema", () => {
       expect(
         await t.action(action("packages:setup"), {
           connection: connected.connection,
-          caller: READER,
+          organization: ORGANIZATION,
           id: "acme/pkg",
           repository: linkedRepo,
         }),
@@ -716,7 +714,7 @@ describe("connection.schema", () => {
       expect(
         await t.action(action("packages:setup"), {
           connection: connected.connection,
-          caller: READER,
+          organization: ORGANIZATION,
           id: "acme/pkg",
           repository: linkedRepo,
         }),
@@ -732,7 +730,7 @@ describe("connection.schema", () => {
       nextSetupMode = "leak";
       const leaked = await t.action(action("packages:setup"), {
         connection: connected.connection,
-        caller: READER,
+        organization: ORGANIZATION,
         id: "acme/pkg",
         repository: linkedRepo,
       });

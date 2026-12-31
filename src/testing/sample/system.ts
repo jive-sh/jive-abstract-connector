@@ -100,7 +100,7 @@ export type RepositoryOf<IdParts extends string, CreatedInParts extends string> 
   CreatedInParts,
   "organization"
 >;
-/** A repository decided on its organization's id rather than its own, so that creating one is allowed by a grant on "acme". */
+/** A repository decided on its organization's id rather than its own, so that creating one uses "acme" as its creation parent. */
 export const inOrganization: RepositoryOf<"organization" | "name", "organization"> = {
   ...sampleHost.resourceTypes.repository,
   createdIn: { id: issueTracker.id, readId: issueTracker.createdIn.readId, write: (spec, { parts }) => ({ ...spec, ...parts }) },
@@ -170,12 +170,7 @@ export interface Behaviour {
     readonly permission: string;
     readonly job: { readonly repository: { readonly name: string } };
   }) => Effect.Effect<unknown, SystemError>;
-  get: (input: {
-    readonly token: string;
-    readonly id: string;
-    readonly connection: string;
-    readonly immutableIds: unknown;
-  }) => Effect.Effect<unknown, SystemError>;
+  get: (input: { readonly token: string; readonly id: string; readonly connection: string }) => Effect.Effect<unknown, SystemError>;
   list: (input: { readonly token: string; readonly parent: { readonly organization: string } }) => Effect.Effect<unknown, SystemError>;
   /** Whether the system shows `samplePasskeyStep` is done. */
   prove: (input: { readonly token: string }) => Effect.Effect<void, SystemError>;
@@ -219,8 +214,7 @@ export const usual: Readonly<Behaviour> = {
         ? { ...lastingJobCredential({ SAMPLE_LINK: `link-for-${job.repository.name}` }), maybeExpiresAt: Option.some(1_000) }
         : { status: "unavailable", reason: "no credential narrower than the connection's own exists" },
     ),
-  get: ({ token, id, connection, immutableIds }) =>
-    Effect.as(record("get", token, { connection, id, immutableIds }), id === "acme/missing" ? { status: "missing" } : found(id)),
+  get: ({ token, id, connection }) => Effect.as(record("get", token, { connection, id }), id === "acme/missing" ? { status: "missing" } : found(id)),
   list: ({ token, parent }) =>
     Effect.as(record("list", token, parent), [
       { id: `${parent.organization}/one`, name: "one" },
@@ -277,9 +271,9 @@ export const sampleSystem: ConnectorSystem<readonly [typeof sampleHost], string>
     repository: {
       create: ({ token, spec }) =>
         Effect.as(record("create", token, spec), { status: "ready" as const, resource: { id: `${spec.organization}/${spec.name}`, name: spec.name } }),
-      get: ({ token, connection, id, maybeImmutableIds }) =>
+      get: ({ token, connection, id }) =>
         pipe(
-          Effect.suspend(() => behaviour.get({ token, id, connection, immutableIds: maybeImmutableIds })),
+          Effect.suspend(() => behaviour.get({ token, id, connection })),
           Effect.map((answer) => untyped(answer)),
         ),
       list: ({ token, parent }) =>
@@ -289,8 +283,8 @@ export const sampleSystem: ConnectorSystem<readonly [typeof sampleHost], string>
         ),
       update: ({ token, id }) => Effect.as(record("update", token, { id }), { status: "ready" as const, resource: { id, name: nameIn(id) } }),
       remove: ({ token, id }) => Effect.as(record("remove", token, { id }), { status: "removed" as const }),
-      previewImport: ({ token, connection, id, parts, maybeImmutableIds, spec, ...own }) =>
-        record("previewImport", token, { connection, id, parts, immutableIds: maybeImmutableIds, spec, ...Struct.pick(own, ["source"]) }),
+      previewImport: ({ token, connection, id, parts, spec, ...own }) =>
+        record("previewImport", token, { connection, id, parts, spec, ...Struct.pick(own, ["source"]) }),
       archiveLink: ({ token, id, ref, ...own }) =>
         Effect.as(record("archiveLink", token, { id, ref, ...Struct.pick(own, ["copiedFrom"]) }), {
           status: "issued" as const,

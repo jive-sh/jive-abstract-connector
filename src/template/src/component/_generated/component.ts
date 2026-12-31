@@ -24,21 +24,11 @@ import type { FunctionReference } from "convex/server";
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
     connection: {
-      allow: FunctionReference<
+      clearGrants: FunctionReference<
         "mutation",
         "internal",
-        {
-          connection: string;
-          grants: Array<{
-            immutableId?: string;
-            instance: string;
-            permission: string;
-            resourceType: string;
-          }>;
-          holder: string;
-          organization: string;
-        },
-        null,
+        { limit?: number },
+        { deleted: number; done: boolean },
         Name
       >;
       completeSetupStep: FunctionReference<
@@ -179,20 +169,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "action",
         "internal",
         {
-          caller: { holder: string; organization: string };
           connection: string;
-          grant: {
-            immutableId?: string;
-            instance: string;
-            permission: string;
-            resourceType: string;
-          };
+          grant: { instance: string; permission: string; resourceType: string };
           job: {
             environment: string | null;
             idToken: string | null;
             repository: { id: string; name: string; owner: string };
             step: "context" | "build" | "deploy";
           };
+          organization: string;
         },
         | {
             expiresAt: number | null;
@@ -441,11 +426,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       create: FunctionReference<
         "action",
         "internal",
-        {
-          caller: { holder: string; organization: string };
-          connection: string;
-          spec: { id: string };
-        },
+        { connection: string; organization: string; spec: { id: string } },
         | { resource: { id: string }; status: "ready" }
         | { retryAfterSeconds: number; status: "inProgress" }
         | { reason: string; status: "personNeeded"; url: string }
@@ -462,11 +443,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       get: FunctionReference<
         "action",
         "internal",
-        {
-          caller: { holder: string; organization: string };
-          connection: string;
-          id: string;
-        },
+        { connection: string; id: string; organization: string },
         | { resource: { id: string }; status: "found" }
         | { status: "missing" }
         | { reason: string; status: "refused" },
@@ -476,8 +453,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "action",
         "internal",
         {
-          caller: { holder: string; organization: string };
           connection: string;
+          organization: string;
           parent: { section: string };
         },
         | { resources: Array<{ id: string }>; status: "listed" }
@@ -487,26 +464,26 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       remove: FunctionReference<
         "action",
         "internal",
-        {
-          caller: { holder: string; organization: string };
-          connection: string;
-          id: string;
-        },
+        { connection: string; id: string; organization: string },
         | { status: "removed" }
         | { status: "missing" }
         | { reason: string; status: "personNeeded"; url: string }
         | { reason: string; status: "refused" },
         Name
       >;
+      resolve: FunctionReference<
+        "action",
+        "internal",
+        { connection: string; name: string; organization: string },
+        | { immutableId: string; status: "resolved" }
+        | { status: "not_found" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
       update: FunctionReference<
         "action",
         "internal",
-        {
-          caller: { holder: string; organization: string };
-          changes: {};
-          connection: string;
-          id: string;
-        },
+        { changes: {}; connection: string; id: string; organization: string },
         | { resource: { id: string }; status: "ready" }
         | { retryAfterSeconds: number; status: "inProgress" }
         | { reason: string; status: "personNeeded"; url: string }

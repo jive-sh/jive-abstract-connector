@@ -4,7 +4,7 @@ import { convexTest } from "convex-test";
 import { Effect, Formatter, Option, Predicate, Schema, Struct } from "effect";
 import { join } from "node:path";
 import { connectionTables, defineConnector, deviceSignInTable } from "../../src/index";
-import { READER, importable, withSampleSystem } from "../../src/testing/backend";
+import { ORGANIZATION, importable, withSampleSystem } from "../../src/testing/backend";
 import { behaviour, calls, sampleHost, samplePasskeyStep } from "../../src/testing/sample/system";
 import { wireDevice } from "./device";
 import { wireSystem } from "./system";
@@ -172,34 +172,9 @@ async function connections(): Promise<ReadonlyArray<Entry>> {
     await query("connection:sealedOf", { connection, organization: "org", target: { resourceType: "repository", id: "other/site" } });
   }
 
-  const allow = (connection: string, grants: ReadonlyArray<unknown>) =>
-    mutation("connection:allow", { connection, organization: "org", holder: READER.holder, grants });
-  await allow(lasting, [
-    repository("ACME/Site", "read"),
-    { ...repository("acme/pinned", "read"), immutableId: "42" },
-    { ...repository("acme/pinned", "read"), immutableId: "43" },
-  ]);
-  await allow(expiring, [
-    ...["read", "provision", "administer"].map((permission) => repository("*", permission)),
-    { resourceType: "issueTracker", instance: "*", permission: "read" },
-  ]);
-  for (const grants of [[repository("acme/a/b", "read")], [repository("acme/site", "own")], [{ ...repository("*", "read"), immutableId: "42" }]]) {
-    await allow(lasting, grants);
-  }
-  await allow("no-id", []);
-  await stored("after granting");
-  const authorized = (connection: string, grant: unknown, more: Record<string, unknown> = {}) =>
-    query("connection:authorized", { connection, caller: READER, grant, names: "resource", reach: "acme", ...more });
-  await authorized(lasting, repository("acme/site", "read"));
-  await authorized(lasting, repository("acme/pinned", "read"));
-  await authorized(lasting, repository("acme/other", "read"));
-  await authorized(lasting, repository("acme/site", "read"), { reach: "other" });
-  await authorized(lasting, { resourceType: "issueTracker", instance: "acme", permission: "read" });
-  await authorized(expiring, repository("acme/site", "read"));
-  await authorized(expiring, repository("acme/site", "read"), { namedOnly: true });
-  await authorized("no-id", repository("acme/site", "read"));
+  await mutation("connection:clearGrants", {});
 
-  const issue = (connection: string, grant: unknown, job: unknown = JOB) => action("connection:issue", { connection, caller: READER, grant, job });
+  const issue = (connection: string, grant: unknown, job: unknown = JOB) => action("connection:issue", { connection, organization: ORGANIZATION, grant, job });
   await issue(lasting, repository("acme/site", "read"));
   await reached("to issue");
   await issue(expiring, repository("acme/site", "read"), { ...JOB, environment: JSON.parse("null"), idToken: JSON.parse("null") });
@@ -208,6 +183,7 @@ async function connections(): Promise<ReadonlyArray<Entry>> {
   await issue(expiring, repository("acme/site", "provision"));
   await issue(expiring, repository("*", "read"));
   await issue(expiring, { resourceType: "team", instance: "acme", permission: "read" });
+  await issue(expiring, repository("acme/site", "own"));
   await reached("to refresh and issue");
   return entries;
 }
@@ -215,13 +191,7 @@ async function connections(): Promise<ReadonlyArray<Entry>> {
 async function resources(): Promise<ReadonlyArray<Entry>> {
   const { entries, action, mutation, query, stored, reached } = recorded({ active: false, setupSteps: [] });
   const connection = connectionId(await action("connection:connect", connect("lasting", [REPOSITORIES, ISSUE_TRACKERS])));
-  const grants = [
-    ...["read", "provision", "administer"].map((permission) => repository("*", permission)),
-    repository("acme/site", "read"),
-    { resourceType: "issueTracker", instance: "*", permission: "read" },
-  ];
-  await mutation("connection:allow", { connection, organization: "org", holder: READER.holder, grants });
-  const on = (name: string, args: Record<string, unknown>) => action(name, { connection, caller: READER, ...args });
+  const on = (name: string, args: Record<string, unknown>) => action(name, { connection, organization: ORGANIZATION, ...args });
   for (const name of ["new", "slow", "person", "unregistered", "registered", "denied", "failing", "../x"])
     await on("repositories:create", { spec: { organization: "Acme", name } });
   await on("repositories:create", { spec: { organization: "other", name: "new" } });
@@ -241,7 +211,7 @@ async function resources(): Promise<ReadonlyArray<Entry>> {
   await on("issueTrackers:list", { parent: {} });
   await on("issueTrackers:get", { id: "Acme" });
   await on("issueTrackers:create", { spec: { organization: "Acme" } });
-  await action("repositories:get", { connection, caller: { holder: "nobody", organization: "org" }, id: "acme/site" });
+  await action("repositories:get", { connection, organization: "other-org", id: "acme/site" });
   await reached("on resources");
 
   // Moving, replacing, refreshing by hand and ending the connection.
@@ -286,8 +256,7 @@ async function shared(): Promise<ReadonlyArray<Entry>> {
   const connection = connectionId(await share("lasting", both));
   await stored("after a shared sign-in");
   await share("second", both);
-  await mutation("connection:allow", { connection, organization: "org", holder: READER.holder, grants: [repository("acme/site", "read")] });
-  await action("repositories:get", { connection, caller: READER, id: "acme/site" });
+  await action("repositories:get", { connection, organization: ORGANIZATION, id: "acme/site" });
   await query("connection:exportSealed", { connection, organization: "org" });
   await query("connection:sealedOf", { connection, organization: "org" });
   await query("connection:additionalAccountsActive", { organization: "org" });
@@ -334,7 +303,7 @@ async function statuses(): Promise<ReadonlyArray<Entry>> {
 
 /** Documents as versions before 0.12.0 stored them: a connection with no resources, and device sign-ins with fields missing. */
 async function older(): Promise<ReadonlyArray<Entry>> {
-  const { entries, backend, action, mutation, query, stored } = recorded({ active: false, setupSteps: [] });
+  const { entries, backend, action, query, stored } = recorded({ active: false, setupSteps: [] });
   const made = connectionId(await action("connection:connect", connect("lasting")));
   await backend.run(async ({ db }) => {
     for (const row of await db.query("connections").withIndex("by_creation_time").take(256)) {
@@ -366,8 +335,7 @@ async function older(): Promise<ReadonlyArray<Entry>> {
   await stored("as an older version left it");
   await query("connection:forOrganization", { organization: "org" });
   await query("connection:exportSealed", { connection: made, organization: "org" });
-  await mutation("connection:allow", { connection: made, organization: "org", holder: READER.holder, grants: [repository("acme/site", "read")] });
-  await action("repositories:get", { connection: made, caller: READER, id: "acme/site" });
+  await action("repositories:get", { connection: made, organization: ORGANIZATION, id: "acme/site" });
   await action("connection:connect", connect("lasting"));
   await query("deviceSignIn:present", { owner: "older", organization: "org", requestId: "older-request" });
   await action("deviceSignIn:poll", { owner: "older", requestId: "older-request", uses: [{ organization: "org", reach: ["*"] }] });

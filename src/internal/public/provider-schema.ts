@@ -1,14 +1,19 @@
-import type { FunctionReference } from "convex/server";
+import type { DefaultFunctionArgs, FunctionReference } from "convex/server";
 import { v, type Infer } from "convex/values";
 import { Option, Predicate, Record, Result, Schema } from "effect";
 import {
-  caller,
   connection,
   credentialRequest,
+  ensuredOf,
   getSegmentedIdMetadata,
   importedConnection,
+  issued,
   isWatchableOperation,
+  job,
+  listedOf,
+  missing,
   operationExecutionOf,
+  personNeeded,
   refused,
   resourceEventValidator,
   resourceTypeRef,
@@ -17,13 +22,17 @@ import {
   serializePropertyValidators,
   serializeSetup,
   serializeValidator,
+  unavailable,
   type ConnectionApi,
-  type ConnectorComponentApi as ProvidersComponentApi,
+  type OperationArgs,
   type OperationDefinition,
+  type OperationExecution,
   type ProviderDefinition,
   type ResourceTypeDefinition,
   type SerializedResourceTypeSchema,
+  type SetupArgs,
   type SetupDefinition,
+  type TypesOf,
 } from "jive-abstract-resource-provider";
 import type { completeSetupStepArgs, connectedAccount, PollSetupStepArgs, setupStepAnswer, SetupStepFlowAnswer, StartSetupStepArgs } from "./account";
 import type { ConnectorConnectionOption } from "./declaration";
@@ -147,6 +156,45 @@ export const connectionConnectArgs = v.object({
 
 export const connectionImportArgs = v.object({ ...importedConnection.fields, method: v.optional(v.string()) });
 
+/** Arguments for `connection.clearGrants` (drains legacy rows from the deprecated `grants` table in bounded batches). */
+export const clearGrantsArgs = v.object({
+  limit: v.optional(v.number()),
+});
+
+/** Result returned by `connection.clearGrants`. */
+export const clearGrantsResult = v.object({
+  deleted: v.number(),
+  done: v.boolean(),
+});
+
+/** The single resource and permission a scoped job credential is requested for. */
+export const issueGrant = v.object({
+  resourceType: v.string(),
+  instance: v.string(),
+  permission: v.string(),
+});
+
+/** Arguments for `connection.issue` (mints a narrow job credential for one resource on an organization's connection). */
+export const connectionIssueArgs = v.object({
+  connection,
+  organization: v.string(),
+  grant: issueGrant,
+  job,
+});
+
+/** Arguments for a resource type's standard `resolve` action (maps a human-readable resource name to its lasting immutable ID). */
+export const resolveArgs = v.object({
+  connection,
+  organization: v.string(),
+  name: v.string(),
+});
+
+/** Result returned by a resource type's standard `resolve` action (before connector-boundary `refused`). */
+export const resolveResult = v.union(
+  v.object({ status: v.literal("resolved"), immutableId: v.string() }),
+  v.object({ status: v.literal("not_found") }),
+);
+
 /** Arguments for `connection.request`, including the optional connection option `method` ID. */
 export const connectionRequestArgs = v.object({
   requested: v.array(resourceTypeRef),
@@ -170,10 +218,10 @@ export const webhookReceiveResult = v.union(
   refused,
 );
 
-/** Arguments for `events.poll` (pull-based event polling using an authorized organization connection). */
+/** Arguments for `events.poll` (pull-based event polling using an organization's connection). */
 export const pollEventsArgs = v.object({
   connection,
-  caller,
+  organization: v.string(),
   cursor: v.optional(v.string()),
 });
 
@@ -275,19 +323,29 @@ type OptionalSetupStepsApi<Name extends ComponentPath> = Schema.Struct<{
 }>["Type"];
 
 /**
- * `ConnectionApi` (from `jive-abstract-resource-provider`) as this abstract's connectors implement it: `schema`, the
- * read-only query for dynamic CLI and app discovery, which takes no arguments, as `types` does; `options`, the read-only
- * query returning declared connection options; optional `setupSteps`, returning declared setup step descriptors; `request`,
- * accepting an optional `method` option ID; `forOrganization` with each account's status and setup steps; and the functions
- * the organization's server completes a step and gives its passkey signer with. Each uses `Infer` of its validator so the
- * function reference matches what `convex codegen` emits in `_generated/component.ts`.
+ * `ConnectionApi` (from `jive-abstract-resource-provider`) as this abstract's connectors implement it: `clearGrants`,
+ * to drain legacy rows from the deprecated `grants` table in bounded batches; `schema`, the read-only query for dynamic
+ * CLI and app discovery, which takes no arguments, as `types` does; `options`, the read-only query returning declared
+ * connection options; optional `setupSteps`, returning declared setup step descriptors; `request`, accepting an optional
+ * `method` option ID; `issue`, scoped by `{ connection, organization, grant, job }` without connector-side grants;
+ * `forOrganization` with each account's status and setup steps; and the functions the organization's server completes a
+ * step and gives its passkey signer with. Each uses `Infer` of its validator so the function reference matches what
+ * `convex codegen` emits in `_generated/component.ts`.
  */
 export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> = Omit<
   ConnectionApi<Name>,
-  "connect" | "importSealed" | "forOrganization" | "offers" | "request"
+  "allow" | "issue" | "connect" | "importSealed" | "forOrganization" | "offers" | "request"
 > & {
+  clearGrants: FunctionReference<"mutation", "internal", Infer<typeof clearGrantsArgs>, Infer<typeof clearGrantsResult>, Name>;
   connect: FunctionReference<"action", "internal", Infer<typeof connectionConnectArgs>, ConnectionApi<Name>["connect"]["_returnType"], Name>;
   importSealed: FunctionReference<"action", "internal", Infer<typeof connectionImportArgs>, ConnectionApi<Name>["importSealed"]["_returnType"], Name>;
+  issue: FunctionReference<
+    "action",
+    "internal",
+    Infer<typeof connectionIssueArgs>,
+    Infer<typeof issued> | Infer<typeof unavailable> | Infer<typeof refused>,
+    Name
+  >;
   request: FunctionReference<"query", "internal", Infer<typeof connectionRequestArgs>, Infer<typeof credentialRequest> | Infer<typeof refused>, Name>;
   schema: FunctionReference<"query", "internal", ConnectionApi<Name>["types"]["_args"], Array<Infer<typeof providerSchema>>, Name>;
   options: FunctionReference<"query", "internal", ConnectionApi<Name>["types"]["_args"], Array<SerializedConnectionOption>, Name>;
@@ -304,6 +362,82 @@ type NothingAnswered = Infer<ReturnType<typeof v.null>>;
 /** The component a function reference is in, as Convex types it. */
 type ComponentPath = FunctionReference<"query">["_componentPath"];
 
+type ActionRef<Name extends ComponentPath, TArgs extends DefaultFunctionArgs, Returns> = FunctionReference<"action", "internal", TArgs, Returns, Name>;
+type MutationRef<Name extends ComponentPath, TArgs extends DefaultFunctionArgs, Returns> = FunctionReference<"mutation", "internal", TArgs, Returns, Name>;
+type QueryRef<Name extends ComponentPath, TArgs extends DefaultFunctionArgs, Returns> = FunctionReference<"query", "internal", TArgs, Returns, Name>;
+type ConnectionId = Infer<typeof connection>;
+type WireArgs<T> = { -readonly [Field in keyof T]: T[Field] };
+type SetupOf<Type extends ResourceTypeDefinition> = Type["setup"] extends Option.Option<infer Setup extends SetupDefinition> ? Setup : never;
+type OperationExecutionOf<Operation> = Operation extends { readonly execution: infer Execution extends OperationExecution } ? Execution : "action";
+type OperationFunctionRef<
+  Name extends ComponentPath,
+  Execution extends OperationExecution,
+  TArgs extends DefaultFunctionArgs,
+  Returns,
+> = Execution extends "mutation"
+  ? MutationRef<Name, TArgs, Returns>
+  : Execution extends "query"
+    ? QueryRef<Name, TArgs, Returns>
+    : ActionRef<Name, TArgs, Returns>;
+
+type ResourceCrudApi<Type extends ResourceTypeDefinition, Name extends ComponentPath> = {
+  create: ActionRef<Name, { connection: ConnectionId; organization: string; spec: Infer<Type["spec"]> }, Infer<ReturnType<typeof ensuredOf<Type["resource"]>>>>;
+  get: ActionRef<
+    Name,
+    { connection: ConnectionId; organization: string; id: string },
+    { status: "found"; resource: Infer<Type["resource"]> } | Infer<typeof missing> | Infer<typeof refused>
+  >;
+  list: ActionRef<
+    Name,
+    { connection: ConnectionId; organization: string; parent: Infer<Type["parent"]> },
+    Infer<ReturnType<typeof listedOf<Type["resource"]>>> | Infer<typeof refused>
+  >;
+  update: ActionRef<
+    Name,
+    { connection: ConnectionId; organization: string; id: string; changes: Infer<Type["changes"]> },
+    Infer<ReturnType<typeof ensuredOf<Type["resource"]>>> | Infer<typeof missing>
+  >;
+  remove: ActionRef<
+    Name,
+    { connection: ConnectionId; organization: string; id: string },
+    { status: "removed" } | Infer<typeof missing> | Infer<typeof personNeeded> | Infer<typeof refused>
+  >;
+  resolve: ActionRef<Name, Infer<typeof resolveArgs>, Infer<typeof resolveResult> | Infer<typeof refused>>;
+};
+
+type ResourceOperationsApi<Type extends ResourceTypeDefinition, Name extends ComponentPath> = {
+  [Operation in keyof Type["operations"]]: OperationFunctionRef<
+    Name,
+    OperationExecutionOf<Type["operations"][Operation]>,
+    WireArgs<{ connection: ConnectionId; organization: string; id: string } & OperationArgs<Type["operations"][Operation]>>,
+    Infer<Type["operations"][Operation]["returns"]> | Infer<typeof refused>
+  >;
+};
+
+/** What every function of a resource type takes and answers on a connector component (`connection` + `organization`, no `caller`). */
+export type ConnectorResourceTypeApi<Type extends ResourceTypeDefinition, Name extends ComponentPath = ComponentPath> = [SetupOf<Type>] extends [never]
+  ? ResourceCrudApi<Type, Name> & ResourceOperationsApi<Type, Name>
+  : SetupOf<Type> extends infer Setup extends SetupDefinition
+    ? SetupDefinition extends Setup
+      ? ResourceCrudApi<Type, Name> & ResourceOperationsApi<Type, Name>
+      : ResourceCrudApi<Type, Name> & {
+          setup: ActionRef<
+            Name,
+            WireArgs<{ connection: ConnectionId; organization: string; id: string } & SetupArgs<Setup>>,
+            Infer<Setup["returns"]> | Infer<typeof refused>
+          >;
+        } & ResourceOperationsApi<Type, Name>
+    : ResourceCrudApi<Type, Name> & ResourceOperationsApi<Type, Name>;
+
+/** Alias of {@link ConnectorResourceTypeApi} matching the connector component boundary. */
+export type ResourceTypeApi<Type extends ResourceTypeDefinition, Name extends ComponentPath = ComponentPath> = ConnectorResourceTypeApi<Type, Name>;
+
+type ConnectorResourceModules<Types, Name extends ComponentPath> = {
+  [Type in keyof Types as Types[Type] extends ResourceTypeDefinition ? Types[Type]["module"] : never]: Types[Type] extends ResourceTypeDefinition
+    ? ConnectorResourceTypeApi<Types[Type], Name>
+    : never;
+};
+
 /** Optional `events` module exported by connectors that receive webhooks or poll inbound events (`connector.events`). */
 export type ConnectorEventsApi<Name extends ComponentPath = ComponentPath> = {
   receive: FunctionReference<"action", "internal", Infer<typeof webhookReceiveArgs>, Infer<typeof webhookReceiveResult>, Name>;
@@ -314,10 +448,9 @@ export type ConnectorEventsApi<Name extends ComponentPath = ComponentPath> = {
  * What the build checks a connector's generated `ComponentApi` against: the resource functions of each provider it
  * declares, and this abstract's own connection functions.
  */
-export type ConnectorComponentApi<Providers extends ReadonlyArray<ProviderDefinition>, Name extends ComponentPath = ComponentPath> = Omit<
-  ProvidersComponentApi<Providers, Name>,
-  "connection"
-> & { connection: ConnectorConnectionApi<Name> };
+export type ConnectorComponentApi<Providers extends ReadonlyArray<ProviderDefinition>, Name extends ComponentPath = ComponentPath> = {
+  connection: ConnectorConnectionApi<Name>;
+} & ConnectorResourceModules<TypesOf<Providers>, Name>;
 
 function unwrap<T>(result: Result.Result<T, string>): T {
   if (Result.isFailure(result)) throw new Error(result.failure);

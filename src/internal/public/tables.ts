@@ -3,8 +3,8 @@ import { v } from "convex/values";
 import { resourceTypeRef } from "jive-abstract-resource-provider";
 
 /**
- * A component's own tables for connections and grants, which a connector's schema spreads in. The installing app can't
- * read them. A credential is stored only as `sealed`.
+ * A component's own tables for connections (plus the deprecated `grants` table during 2-step removal), which a
+ * connector's schema spreads in. The installing app can't read them. A credential is stored only as `sealed`.
  */
 export const connectionTables = {
   accountAdmission: defineTable({
@@ -69,7 +69,10 @@ export const connectionTables = {
     .index("by_connection", ["connection"])
     .index("by_organization_system_and_connection", ["organization", "system", "connection"]),
 
-  /** What a holder may do with a connection: one permission on one resource of a type, or on every one (`instance: "*"`). */
+  /**
+   * Deprecated and unused in 0.35.0 (Step 1 of 2-step removal). Kept temporarily so deployed Convex components with
+   * existing rows can push the schema and drain this table via `connection.clearGrants` before a later release drops it.
+   */
   grants: defineTable({
     connection: v.id("connections"),
     holder: v.string(),

@@ -8,9 +8,8 @@ export const {
   options,
   setupSteps,
   forget,
-  allow,
+  clearGrants,
   issue,
-  sealedOf,
   exportSealed,
   beginRefresh,
   reseal,
@@ -29,4 +28,4 @@ export const importSealed: typeof connector.connection.importSealed = connector.
 export const store: typeof connector.connection.store = connector.connection.store;
 export const ofOrganization: typeof connector.connection.ofOrganization = connector.connection.ofOrganization;
 export const disconnect: typeof connector.connection.disconnect = connector.connection.disconnect;
-export const authorized: typeof connector.connection.authorized = connector.connection.authorized;
+export const sealedOf: typeof connector.connection.sealedOf = connector.connection.sealedOf;

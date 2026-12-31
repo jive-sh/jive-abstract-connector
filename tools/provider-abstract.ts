@@ -41,16 +41,15 @@ const CONNECTION_FUNCTIONS = [
   "schema",
   "disconnect",
   "forget",
-  "allow",
+  "clearGrants",
   "issue",
-  "authorized",
   "sealedOf",
   "beginRefresh",
   "reseal",
   "releaseRefresh",
 ];
-const TYPED_CONNECTION_FUNCTIONS = ["connect", "disconnect", "authorized"];
-const TYPE_FUNCTIONS = ["create", "get", "list", "update", "remove"];
+const TYPED_CONNECTION_FUNCTIONS = ["connect", "disconnect", "sealedOf"];
+const TYPE_FUNCTIONS = ["create", "get", "list", "update", "remove", "resolve"];
 
 /** A connector with every function of `provider`, over a system whose code is still to be written. */
 const connectorScaffold =

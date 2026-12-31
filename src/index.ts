@@ -70,7 +70,6 @@ export {
 } from "./internal/public/webhook-ingress";
 export {
   ArgumentNameSchema,
-  caller,
   connected,
   connection,
   credentialRequest,
@@ -87,7 +86,6 @@ export {
   getResourceType,
   getSegmentedIdExample,
   getSegmentedIdMetadata,
-  grant,
   IdentifierSchema,
   importedConnection,
   isConvexValidator,
@@ -159,7 +157,6 @@ export {
   type ResourceProviderManifest,
   type ResourceRef,
   type ResourceRefOf,
-  type ResourceTypeApi,
   type ResourceTypeDefinition,
   type ResourceTypeRef,
   type SegmentedIdInput,
@@ -179,10 +176,16 @@ export {
   type TypesOf,
 } from "jive-abstract-resource-provider";
 export {
+  clearGrantsArgs,
+  clearGrantsResult,
+  connectionIssueArgs,
   connectionRequestArgs,
+  issueGrant,
   pollEventsArgs,
   pollEventsResult,
   providerSchema,
+  resolveArgs,
+  resolveResult,
   serializeConnectionOptions,
   serializedConnectionOption,
   serializedConnectorInput,
@@ -194,6 +197,8 @@ export {
   type ConnectorConnectionApi,
   type ConnectorEventsApi,
   type ConnectorProviderSchema,
+  type ConnectorResourceTypeApi,
+  type ResourceTypeApi,
   type SerializedConnectionOption,
 } from "./internal/public/provider-schema";
 export {
@@ -215,7 +220,7 @@ export {
   type SetupStepWaitingStep,
   type StartSetupStepArgs,
 } from "./internal/public/account";
-export { defineConnector } from "./internal/public/connector";
+export { defineConnector, reachIncludes } from "./internal/public/connector";
 export {
   buildOrganizationPasskeyAssertion,
   organizationPasskeyStep,
@@ -235,6 +240,7 @@ export {
   type LocalConnectorSystem,
   type LocalSystemResource,
   type OnId,
+  type OnName,
   type OrganizationPasskeySetupStep,
   type OrganizationSshKeyAutomation,
   type OrganizationSshKeySetupStep,
@@ -246,6 +252,7 @@ export {
   type SystemEnsured,
   type SystemError,
   type SystemFailure,
+  type SystemIssueGrant,
   type SystemJobCredential,
   type SystemLocalCall,
   type SystemMutationCall,
@@ -255,6 +262,7 @@ export {
   type SystemQueryCall,
   type SystemQueryCtx,
   type SystemRequest,
+  type SystemResolveResult,
   type SystemResource,
   type SystemWebhookInput,
   type SystemWebhookResult,
@@ -288,7 +296,6 @@ export {
   type ConformanceAccountKind,
   type ConformanceBackend,
   type ConformanceExpiryFlow,
-  type ConformanceGrant,
   type ConformanceSecretLeakCheck,
   type ConformanceSetupStep,
   type ConformanceTestRunner,
