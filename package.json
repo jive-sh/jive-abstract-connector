@@ -3,7 +3,7 @@
   "license": "MIT",
   "name": "jive-abstract-connector",
   "description": "The Jive abstract every connector extends: what a connection is (connect code, credential, refresh, issuing a job's credential), how a provider declares its resource types and their CRUD interfaces, and the Convex component shape a connector implements.",
-  "version": "0.34.0",
+  "version": "0.34.1",
   "type": "module",
   "peerDependencies": {
     "convex": "^1.48.0",
@@ -21,7 +21,7 @@
   "scripts": {
     "jive:cicd:build:plan": "jive-abstraction cicd build-plan",
     "jive:cicd:build": "jive-abstraction cicd build",
-    "jive:cicd:audit": "jive-abstraction cicd audit && jive-backend-convex lint-scans",
+    "jive:cicd:audit": "jive-abstraction cicd audit && jive-backend-convex lint-scans && bun tools/check-template-codegen.ts",
     "jive:cicd:deploy:plan": "jive-abstraction cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-abstraction cicd upload-artifacts",
     "jive:cicd:deploy": "jive-abstraction cicd deploy",
