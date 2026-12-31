@@ -984,8 +984,8 @@ function buildConnector<
   const stepNamed = (step: string) => Arr.findFirst(setupSteps, (declared) => declared.step === step);
 
   /** Each step the system declares that applies to this account's connection method, as this organization has it. */
-  async function setupOf(ctx: ReadCtx, found: StoredConnection, organization: string): Promise<Array<SetupStepState>> {
-    const maybeMethod = methodOf(found);
+  async function setupOf(ctx: ReadCtx, found: StoredConnection, organization: string, maybeMethod: Option.Option<string>): Promise<Array<SetupStepState>> {
+    if (setupSteps.length === 0) return [];
     const applicableSteps = setupSteps.filter((declared) => setupStepAppliesToMethod(declared, maybeMethod));
     if (applicableSteps.length === 0) return [];
     const needsPasskeySigner = applicableSteps.some((declared) => declared._tag === "OrganizationPasskey");
@@ -1450,11 +1450,12 @@ function buildConnector<
       returns: v.array(connectedAccount),
       handler: async (ctx, { organization }) => {
         const listed = (await connectionsOf(ctx, organization)).map(async (found) => {
-          const setup = await setupOf(ctx, found, organization);
+          const maybeMethod = methodOf(found);
+          const setup = await setupOf(ctx, found, organization, maybeMethod);
           return {
             connection: found._id,
             ...Struct.pick(found, ["account", "expiresAt"]),
-            ...Option.match(methodOf(found), { onNone: () => ({}), onSome: (method) => ({ method }) }),
+            ...Option.match(maybeMethod, { onNone: () => ({}), onSome: (method) => ({ method }) }),
             resources: [...enabledOf(found)],
             status: accountStatusOf({ signInExpired: isExpired(found), setup }),
             setup,

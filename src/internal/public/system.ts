@@ -254,8 +254,9 @@ export interface OrganizationSshKeyAutomation<Token> {
 }
 
 /** The organization supplies the public key for both manual proof and optional one-shot setup. */
-export interface OrganizationSshKeySetupStep<Token>
-  extends OptionalKeys<{ readonly automate: OrganizationSshKeyAutomation<Token>; readonly host: string } & SetupStepMethods> {
+export interface OrganizationSshKeySetupStep<Token> extends OptionalKeys<
+  { readonly automate: OrganizationSshKeyAutomation<Token>; readonly host: string } & SetupStepMethods
+> {
   readonly _tag: "OrganizationSshKey";
   /** Its name in the account's status, unique in the connector: "sshKey". */
   readonly step: string;

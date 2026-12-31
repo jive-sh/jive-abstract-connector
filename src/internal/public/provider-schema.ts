@@ -233,14 +233,15 @@ export function serializeConnectionOptions(
   options: ReadonlyArray<ConnectorConnectionOption>,
   setupSteps: ReadonlyArray<SetupStepDescriptor> = [],
 ): Array<SerializedConnectionOption> {
-  return options.map(({ id, label, description, canonicalType, declaration }) => {
+  return options.map((option) => {
+    const { id, label, description, declaration } = option;
     const matchingSteps = setupSteps.filter((step) => setupStepAppliesToMethod(step, Option.some(id))).map(cloneSetupStepDescriptor);
     return {
       id,
       label,
       description,
       ...Record.getSomes({
-        canonicalType: Option.fromUndefinedOr(canonicalType),
+        canonicalType: Option.fromUndefinedOr(option.canonicalType),
         instructions: Option.fromUndefinedOr(declaration.instructions),
         signInHost: Option.fromUndefinedOr(declaration.signInHost),
       }),

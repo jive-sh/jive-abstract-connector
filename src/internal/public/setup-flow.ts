@@ -84,7 +84,7 @@ export function assertValidSetupStepMethods(step: string, methods: ReadonlyArray
   }
 }
 
-const OptionalMethodsField = Schema.Struct({ methods: Schema.optionalKey(Schema.Array(Schema.String)) });
+export const OptionalMethodsField = Schema.Struct({ methods: Schema.optionalKey(Schema.Array(Schema.String)) });
 
 /** Whether a setup step (or descriptor) applies to an account's connection method. Steps without `methods` apply to all methods. */
 export const setupStepAppliesToMethod = (step: typeof OptionalMethodsField.Type, maybeMethod: Option.Option<string>): boolean =>
@@ -100,21 +100,11 @@ export const setupStepAppliesToMethod = (step: typeof OptionalMethodsField.Type,
 export function buildFlatSetupSteps(input: BuildFlatSetupStepsInput): Array<FlatSetupStepDescriptor> {
   const { connectorName, option, hasPermissions, setupSteps } = input;
   const result: Array<FlatSetupStepDescriptor> = [
-    {
-      id: "connection-type",
-      kind: "connection-type",
-      title: "Choose connection type",
-      doneTitle: "Connection type",
-    },
+    { id: "connection-type", kind: "connection-type", title: "Choose connection type", doneTitle: "Connection type" },
   ];
 
   if (hasPermissions) {
-    result.push({
-      id: "permissions",
-      kind: "permissions",
-      title: "Choose permissions",
-      doneTitle: "Permissions",
-    });
+    result.push({ id: "permissions", kind: "permissions", title: "Choose permissions", doneTitle: "Permissions" });
   }
 
   const maybeFirstKind = Option.map(Arr.head(option.steps), ({ kind }) => kind);
@@ -130,26 +120,15 @@ export function buildFlatSetupSteps(input: BuildFlatSetupStepsInput): Array<Flat
 
   const maybeSite = Option.filter(Option.map(option.maybeSignInHost, (host) => host.trim()), (host) => host.length > 0);
   const deviceCodeHasUserCode = Option.getOrElse(option.maybeDeviceCodeHasUserCode, () => true);
-  const signedInDoneTitle = Option.match(maybeSite, {
-    onNone: () => `Signed in to ${connectorName}`,
-    onSome: (site) => `Signed in at ${site}`,
-  });
+  const signedInDoneTitle = Option.match(maybeSite, { onNone: () => `Signed in to ${connectorName}`, onSome: (site) => `Signed in at ${site}` });
 
   if (Option.contains(maybeFirstKind, "device-code") && deviceCodeHasUserCode) {
     result.push(
-      {
-        id: "sign-in-code",
-        kind: "sign-in-code",
-        title: "Copy sign-in code",
-        doneTitle: "Copied sign-in code",
-      },
+      { id: "sign-in-code", kind: "sign-in-code", title: "Copy sign-in code", doneTitle: "Copied sign-in code" },
       {
         id: "sign-in-approve",
         kind: "sign-in-approve",
-        title: Option.match(maybeSite, {
-          onNone: () => `Approve in ${connectorName}`,
-          onSome: (site) => `Approve at ${site}`,
-        }),
+        title: Option.match(maybeSite, { onNone: () => `Approve in ${connectorName}`, onSome: (site) => `Approve at ${site}` }),
         doneTitle: signedInDoneTitle,
       },
     );
@@ -157,19 +136,11 @@ export function buildFlatSetupSteps(input: BuildFlatSetupStepsInput): Array<Flat
     result.push({
       id: "sign-in-approve",
       kind: "sign-in-approve",
-      title: Option.match(maybeSite, {
-        onNone: () => `Sign in to ${connectorName}`,
-        onSome: (site) => `Sign in at ${site}`,
-      }),
+      title: Option.match(maybeSite, { onNone: () => `Sign in to ${connectorName}`, onSome: (site) => `Sign in at ${site}` }),
       doneTitle: signedInDoneTitle,
     });
   } else if (Option.contains(maybeFirstKind, "done") && option.inputs.length === 0) {
-    result.push({
-      id: "sign-in-direct",
-      kind: "sign-in-direct",
-      title: `Connect ${connectorName}`,
-      doneTitle: `Connected ${connectorName}`,
-    });
+    result.push({ id: "sign-in-direct", kind: "sign-in-direct", title: `Connect ${connectorName}`, doneTitle: `Connected ${connectorName}` });
   }
 
   for (const descriptor of setupSteps) {
