@@ -118,7 +118,8 @@ export function buildFlatSetupSteps(input: BuildFlatSetupStepsInput): Array<Flat
     });
   }
 
-  const maybeSite = Option.filter(Option.map(option.maybeSignInHost, (host) => host.trim()), (host) => host.length > 0);
+  const maybeTrimmedHost = Option.map(option.maybeSignInHost, (host) => host.trim());
+  const maybeSite = Option.filter(maybeTrimmedHost, (host) => host.length > 0);
   const deviceCodeHasUserCode = Option.getOrElse(option.maybeDeviceCodeHasUserCode, () => true);
   const signedInDoneTitle = Option.match(maybeSite, { onNone: () => `Signed in to ${connectorName}`, onSome: (site) => `Signed in at ${site}` });
 
