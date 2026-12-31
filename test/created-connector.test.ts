@@ -39,7 +39,7 @@ const ISOLATED_CI_ENV_VARS = new Set([
   CI_TELEMETRY_ACTIVE_ENV,
 ]);
 /** This process's environment without Convex credentials or outer CI/telemetry vars, using the real PATH (for real `tsc` builds). */
-const realEnvironment = {
+const realEnvironment: Readonly<Record<string, string>> = {
   ...Record.filter(currentEnvironment(), (_, name) => !name.startsWith("CONVEX_") && !ISOLATED_CI_ENV_VARS.has(name)),
   [CI_TELEMETRY_DISABLED_ENV]: "1",
 };
@@ -161,6 +161,10 @@ describe("a new connector's audit", () => {
     "leaves no dist/audit-app or dist/audit-package.tgz behind after a built connector passes jive-connector cicd audit",
     async () => {
       const connector = await newConnector("built-audit-hygiene", fromTemplate);
+      const manifestPath = join(connector, "package.json");
+      const localAbstract = `file:${join(connector, "node_modules", ABSTRACT)}`;
+      const updatedManifest = readFileSync(manifestPath, "utf8").replaceAll(`"${ABSTRACT}": "${version}"`, `"${ABSTRACT}": "${localAbstract}"`);
+      writeFileSync(manifestPath, updatedManifest);
       const buildResult = await run([process.execPath, CLI, "cicd", "build"], connector, realEnvironment);
       expect({ exitCode: buildResult.exitCode, output: buildResult.exitCode === 0 ? "" : buildResult.output }).toEqual({ exitCode: 0, output: "" });
       const { exitCode, output } = await audit(connector);
