@@ -150,6 +150,27 @@ outside system no longer accepts the sign-in. Keep credentials out of failure me
 `requireAccountActivation` says whether each organization stays at the account it first connected until the installing app
 calls `connection.activateAdditionalAccounts`. A connector that never holds one back answers false.
 
+### One sign-in for several organizations
+
+`connection.connectShared({ owner, uses, blob, requested })` signs in once for an account and serves each organization in
+`uses` with a reach of its own. Each organization's grants and completed setup steps are its own. Signing the same account
+in again with another `uses` changes which organizations it serves: every organization left out loses its use, its grants
+and its completed setup steps in the same Convex transaction that stores the new credential, however many organizations
+the sign-in served. `connection.disconnect` with one `organization` takes only that organization off.
+
+A sign-in serves at most 8,000 organizations, so the ones it serves can always be read whole. A longer `uses` is refused
+before anything is exchanged. Taking organizations off is never done in part. Each one taken off reads at least two of the
+4,096 index ranges [one Convex transaction may read](https://docs.convex.dev/production/state/limits), so one sign-in takes
+off at most about 2,000 organizations, and fewer when they hold many grants. Past that, Convex refuses the whole call: the
+sign-in answers `the connection couldn't be stored`, ends the credential the system just issued, and changes nothing, so
+every organization keeps exactly the access it had. Take them off in smaller steps instead: sign in again leaving out fewer
+at a time, or disconnect them one organization each.
+
+Every read that decides who keeps or loses access reads every row, up to 8,000, or refuses the call: the organizations a
+sign-in serves, the connections an organization may use (which decide whether another account may attach, and what
+`connection.forOrganization` lists), and a holder's grants. `connection.exportSealed` lists every organization a shared
+sign-in serves, so its import serves all of them.
+
 ### What the identity declares
 
 Two fields of [the connector's identity](#the-connectors-identity) are rules the organization's server enforces, so every
@@ -446,7 +467,7 @@ as "connection.schema does not have the contract's kind, arguments or return typ
 
 For 0.16.0, step 2 adds twelve lines to `component.ts` in a connector on 0.14.0, one line in one on 0.15.0, and nothing in one
 on 0.15.1. None of Jive's own connectors had to change any other code for it. 0.17.0 changes no generated code, so a connector on
-0.16.0 only raises its pin.
+0.16.0 only raises its pin. 0.31.1 changes no generated code either, so a connector on 0.31.0 only raises its pin.
 
 ## Developing
 
@@ -459,6 +480,10 @@ on 0.15.1. None of Jive's own connectors had to change any other code for it. 0.
   their two tables and five functions, and a connection's optional `signInExpired`.
 - `test/created-connector.test.ts` audits a new connector as `jive create connector` and `jive-connector create` make it, and
   with one mistake at a time.
+- `src/internal/public/complete-reads.test.ts` runs on an in-memory Convex held to Convex's own transaction limits: with 300
+  organizations on one sign-in, or 300 accounts in one organization, organizations taken off lose every grant and those kept
+  keep exactly theirs, the gate, the export and the account list see every row, and what can't be done whole is refused and
+  changes nothing.
 - `tsconfig.json` is this package's own. `tsconfig.package.json` is the one it publishes for connectors to extend.
 - Run `jive create connector` to start from the sample connector. Connector packages define the six plan-driven Jive CI/CD
   scripts (`jive:cicd:build:plan`, `jive:cicd:build`, `jive:cicd:audit`, `jive:cicd:deploy:plan`,

@@ -44,6 +44,9 @@ export const sampleModules: Readonly<Record<string, Module>> = {
 /** The sample connector, with `modules` in place of its own files of those names. */
 export const startBackend = (modules: Readonly<Record<string, Module>>) => convexTest(schema, { ...sampleModules, ...modules });
 export type Backend = ReturnType<typeof startBackend>;
+/** `startBackend`, with each query and mutation held to Convex's own limits on what one transaction may read and write. */
+export const startBackendWithConvexLimits = (modules: Readonly<Record<string, Module>>): Backend =>
+  convexTest({ schema, modules: { ...sampleModules, ...modules }, transactionLimits: true });
 
 /** The id a sign-in answered with, and its other fields; throws for a reply that has none. */
 export const connectedIn = Schema.decodeUnknownSync(

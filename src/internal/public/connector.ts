@@ -6,11 +6,14 @@ import {
   mutationGeneric,
   queryGeneric,
   type ActionBuilder,
+  type DocumentByInfo,
   type GenericActionCtx,
   type GenericDataModel,
   type GenericMutationCtx,
   type GenericQueryCtx,
+  type GenericTableInfo,
   type MutationBuilder,
+  type OrderedQuery,
   type QueryBuilder,
 } from "convex/server";
 import { v, type GenericId, type GenericValidator, type Infer } from "convex/values";
@@ -314,6 +317,24 @@ const isExpired = (found: StoredConnection): boolean => Option.contains(Option.f
 
 /** What is stored of a connection the system accepts again: all of it but the mark of an expired sign-in. */
 const accepted = (found: StoredConnection) => Struct.omit(found, ["_id", "_creationTime", "signInExpired"]);
+
+/**
+ * The most rows `everyRow` answers with, and so the most organizations one sign-in serves: a quarter of the 32,000 documents
+ * one Convex transaction may read.
+ */
+export const MOST_ROWS = 8000;
+
+/**
+ * Every row of an index range, or none where it holds more than `MOST_ROWS`. For a read that decides who keeps or loses
+ * access: a list cut short at a fixed count is never taken for the whole one, so past the limit the call is refused.
+ */
+const everyRow = async <Table extends GenericTableInfo>(query: OrderedQuery<Table>): Promise<Option.Option<Array<DocumentByInfo<Table>>>> => {
+  const rows = await query.take(MOST_ROWS + 1);
+  return rows.length > MOST_ROWS ? Option.none() : Option.some(rows);
+};
+
+/** Why a call `everyRow` couldn't read whole did nothing. */
+const tooManyToRead = (what: string): string => `there are more than ${MOST_ROWS} ${what}, too many to read at once, so nothing was done`;
 
 /** A resource type's own operations, by name. */
 type OperationsOf<Type> = Type extends { readonly operations: infer Operations } ? Operations : never;
@@ -664,30 +685,42 @@ function buildConnector<
     if (Option.isNone(maybeConnection)) return refusedBecause(NO_CONNECTION);
     const { found, reach: permittedReach } = maybeConnection.value;
     if (!reachIncludes(permittedReach, reach)) return refusedBecause(`the connection doesn't reach "${reach}"`);
-    const [exactMatches, wildcardMatches] = await Promise.all([
-      ctx.db
-        .query("grants")
-        .withIndex("by_connection_holder_grant", (q) =>
-          q
-            .eq("connection", found._id)
-            .eq("holder", holder)
-            .eq("resourceType", asked.resourceType)
-            .eq("permission", asked.permission)
-            .eq("names", names)
-            .eq("instance", asked.instance),
-        )
-        .take(MAX_CONNECTION_ROWS),
+    // A shared connection's grants of every organization it serves are in these ranges, so a cut range could leave out this
+    // organization's grant, or its one unpinned grant.
+    const [maybeExactMatches, maybeWildcardMatches] = await Promise.all([
+      everyRow(
+        ctx.db
+          .query("grants")
+          .withIndex("by_connection_holder_grant", (q) =>
+            q
+              .eq("connection", found._id)
+              .eq("holder", holder)
+              .eq("resourceType", asked.resourceType)
+              .eq("permission", asked.permission)
+              .eq("names", names)
+              .eq("instance", asked.instance),
+          ),
+      ),
       !namedOnly && names !== "every"
-        ? ctx.db
-            .query("grants")
-            .withIndex("by_connection_holder_grant", (q) =>
-              q.eq("connection", found._id).eq("holder", holder).eq("resourceType", asked.resourceType).eq("permission", asked.permission).eq("names", "every"),
-            )
-            .take(MAX_CONNECTION_ROWS)
-        : Promise.resolve([]),
+        ? everyRow(
+            ctx.db
+              .query("grants")
+              .withIndex("by_connection_holder_grant", (q) =>
+                q
+                  .eq("connection", found._id)
+                  .eq("holder", holder)
+                  .eq("resourceType", asked.resourceType)
+                  .eq("permission", asked.permission)
+                  .eq("names", "every"),
+              ),
+          )
+        : Promise.resolve(Option.some<Array<DataModel["grants"]["document"]>>([])),
     ]);
+    if (Option.isNone(maybeExactMatches) || Option.isNone(maybeWildcardMatches)) {
+      return refusedBecause(tooManyToRead(`grants of ${holder} on the ${asked.resourceType} "${asked.instance}"`));
+    }
     const maybeOrganization = grantsOrganization(found, organization);
-    const granted = [...exactMatches, ...wildcardMatches].filter((one) => isOfOrganization(one, maybeOrganization));
+    const granted = [...maybeExactMatches.value, ...maybeWildcardMatches.value].filter((one) => isOfOrganization(one, maybeOrganization));
     if (granted.length === 0) return refusedBecause(`${holder} has no grant of "${asked.permission}" on the ${asked.resourceType} "${asked.instance}"`);
     if (!enables(found, asked.resourceType)) return refusedBecause(`${labelOf(asked.resourceType)} isn't enabled on this connection`);
     // A grant that pins the system's own id holds for that resource only; one that doesn't holds for whatever has the
@@ -883,19 +916,19 @@ function buildConnector<
   const MAX_CONNECTION_ROWS = 256;
   const DELETE_BATCH = 256;
 
+  /**
+   * Every connection the organization may use: what decides whether another account may attach to it, and what it is shown
+   * to choose and disconnect from. Throws where there are too many to read whole, so a mutation that asks changes nothing.
+   */
   async function connectionsOf(ctx: ReadCtx, organization: string): Promise<Array<StoredConnection>> {
-    const [direct, uses] = await Promise.all([
-      ctx.db
-        .query("connections")
-        .withIndex("by_organization_and_system", (q) => q.eq("organization", organization).eq("system", system.system))
-        .take(MAX_CONNECTION_ROWS),
-      ctx.db
-        .query("connectionUses")
-        .withIndex("by_organization_and_system", (q) => q.eq("organization", organization).eq("system", system.system))
-        .take(MAX_CONNECTION_ROWS),
+    const [maybeDirect, maybeUses] = await Promise.all([
+      everyRow(ctx.db.query("connections").withIndex("by_organization_and_system", (q) => q.eq("organization", organization).eq("system", system.system))),
+      everyRow(ctx.db.query("connectionUses").withIndex("by_organization_and_system", (q) => q.eq("organization", organization).eq("system", system.system))),
     ]);
-    const shared = await Promise.all(uses.map(async ({ connection }) => Option.fromNullOr(await ctx.db.get(connection))));
-    return [...direct.filter((found) => !isShared(found)), ...Arr.getSomes(shared).filter((found) => isShared(found) && found.system === system.system)];
+    if (Option.isNone(maybeDirect) || Option.isNone(maybeUses)) throw new Error(tooManyToRead("connections this organization may use"));
+    const shared = await Promise.all(maybeUses.value.map(async ({ connection }) => Option.fromNullOr(await ctx.db.get(connection))));
+    const notShared = maybeDirect.value.filter((found) => !isShared(found));
+    return [...notShared, ...Arr.getSomes(shared).filter((found) => isShared(found) && found.system === system.system)];
   }
 
   /** The part of the connection's reach `organization` may use; none for a connection that isn't its own and doesn't serve it. */
@@ -1148,8 +1181,12 @@ function buildConnector<
     return Option.match(await end(previous), { onNone: () => answer, onSome: (notEnded) => ({ ...answer, previousNotEnded: notEnded.reason }) });
   }
 
-  /** Reads a list of organizations a shared sign-in serves, or refuses it. */
+  /**
+   * Reads a list of organizations a shared sign-in serves, or refuses it. One serves at most `MOST_ROWS`, so that the
+   * organizations it serves can always be read whole and any of them taken off it.
+   */
   const usesOf = (asked: ReadonlyArray<ConnectionUse>): Array<ConnectionUse> | Refused => {
+    if (asked.length > MOST_ROWS) return refusedBecause(`a sign-in serves at most ${MOST_ROWS} organizations`);
     const uses: ConnectionUse[] = [];
     const seen = new Set<string>();
     for (const use of asked) {
@@ -1237,6 +1274,12 @@ function buildConnector<
             .unique(),
         );
         if (Option.exists(maybeExisting, (existing) => isShared(existing) !== shared)) throw new Error("a different sign-in uses that name");
+        // Read whole before anything is written: an organization past a cut would keep its use and grants.
+        const maybePrevious =
+          Option.isSome(maybeUses) && Option.isSome(maybeExisting)
+            ? await everyRow(ctx.db.query("connectionUses").withIndex("by_connection", (q) => q.eq("connection", maybeExisting.value._id)))
+            : Option.some<Array<DataModel["connectionUses"]["document"]>>([]);
+        if (Option.isNone(maybePrevious)) return refusedBecause(tooManyToRead("organizations on this sign-in"));
         const requiresActivation = input.requireAccountActivation();
         const organizations = Option.match(maybeUses, { onNone: () => [organization], onSome: (uses) => uses.map((use) => use.organization) });
         if (requiresActivation) {
@@ -1254,18 +1297,19 @@ function buildConnector<
         }
         if (Option.isSome(maybeUses)) {
           const uses = maybeUses.value;
-          const previous = await ctx.db
-            .query("connectionUses")
-            .withIndex("by_connection", (q) => q.eq("connection", id))
-            .take(MAX_CONNECTION_ROWS);
+          const previous = maybePrevious.value;
+          // Every organization taken off loses its use, grants and setup steps in this one transaction. Where that is more
+          // than one Convex transaction may do, Convex refuses the whole call, and nothing changes.
+          const served = new Set(uses.map((use) => use.organization));
           for (const old of previous) {
-            if (uses.some((use) => use.organization === old.organization)) continue;
+            if (served.has(old.organization)) continue;
             if (requiresActivation) await rememberIncumbent(ctx, old.organization, id);
             await ctx.db.delete(old._id);
             await removeHeld(ctx, id, Option.some(old.organization));
           }
+          const previousOf = new Map(previous.map((old) => [old.organization, old]));
           for (const use of uses) {
-            const maybeOld = Arr.findFirst(previous, (one) => one.organization === use.organization);
+            const maybeOld = Option.fromUndefinedOr(previousOf.get(use.organization));
             if (Option.isNone(maybeOld)) await ctx.db.insert("connectionUses", { ...use, connection: id, system: system.system });
             else await ctx.db.patch(maybeOld.value._id, { reach: use.reach });
           }
@@ -1533,11 +1577,10 @@ function buildConnector<
           resources: [...enabledOf(found)],
         };
         if (!isShared(found)) return exported;
-        const uses = await ctx.db
-          .query("connectionUses")
-          .withIndex("by_connection", (q) => q.eq("connection", found._id))
-          .take(MAX_CONNECTION_ROWS);
-        return { ...exported, uses: uses.map(({ organization, reach }) => ({ organization, reach })) };
+        // The import serves only the organizations listed here, so a cut list would take the rest off its copy.
+        const maybeUses = await everyRow(ctx.db.query("connectionUses").withIndex("by_connection", (q) => q.eq("connection", found._id)));
+        if (Option.isNone(maybeUses)) throw new Error(tooManyToRead("organizations on this sign-in"));
+        return { ...exported, uses: maybeUses.value.map(({ organization, reach }) => ({ organization, reach })) };
       },
     }),
     /**
