@@ -1,6 +1,6 @@
 import type { FunctionReference } from "convex/server";
 import { v, type Infer } from "convex/values";
-import { Option, Predicate, Record, Result } from "effect";
+import { Option, Predicate, Record, Result, Schema } from "effect";
 import {
   caller,
   connection,
@@ -27,6 +27,8 @@ import {
 } from "jive-abstract-resource-provider";
 import type { completeSetupStepArgs, connectedAccount, PollSetupStepArgs, setupStepAnswer, SetupStepFlowAnswer, StartSetupStepArgs } from "./account";
 import type { ConnectorConnectionOption } from "./declaration";
+import { setupStepAppliesToMethod, setupStepDescriptor, type SetupStepDescriptor } from "./setup-flow";
+import type { SetupStep } from "./system";
 
 const serializedIdArgument = v.object({
   argument: v.string(),
@@ -71,6 +73,7 @@ const serializedResourceType = v.object({
   label: v.string(),
   description: v.string(),
   permissions: v.array(v.string()),
+  permissionCapabilities: v.optional(v.record(v.string(), v.array(v.string()))),
   requires: v.object({
     create: v.string(),
     get: v.string(),
@@ -123,9 +126,13 @@ export const serializedConnectionOption = v.object({
   id: v.string(),
   label: v.string(),
   description: v.string(),
+  canonicalType: v.optional(v.string()),
   instructions: v.optional(v.string()),
+  signInHost: v.optional(v.string()),
+  deviceCodeHasUserCode: v.optional(v.boolean()),
   inputs: v.array(serializedConnectorInput),
   steps: v.array(v.object({ kind: v.union(v.literal("device-code"), v.literal("oauth-pkce"), v.literal("done")) })),
+  setupSteps: v.optional(v.array(setupStepDescriptor)),
 });
 
 export type SerializedConnectionOption = Infer<typeof serializedConnectionOption>;
@@ -181,40 +188,98 @@ export const pollEventsResult = v.union(
   refused,
 );
 
-/** Serializes a connector's declared connection options for `connection.options`. */
-export function serializeConnectionOptions(options: ReadonlyArray<ConnectorConnectionOption>): Array<SerializedConnectionOption> {
-  return options.map(({ id, label, description, declaration }) => ({
-    id,
-    label,
-    description,
-    ...Record.getSomes({
-      instructions: Option.fromUndefinedOr(declaration.instructions),
-    }),
-    inputs: declaration.inputs.map((entry) => ({
-      name: entry.name,
-      input: entry.input._tag === "Choice" ? { _tag: "Choice" as const, options: [...entry.input.options] } : { _tag: "FreeText" as const },
-      ...Record.getSomes({
-        label: Option.fromUndefinedOr(entry.label),
-        description: Option.fromUndefinedOr(entry.description),
-      }),
-      ...Record.getSomes({
-        optional: Option.fromUndefinedOr(entry.optional),
-        secret: Option.fromUndefinedOr(entry.secret),
-        file: Option.fromUndefinedOr(entry.file),
-        multiline: Option.fromUndefinedOr(entry.multiline),
-      }),
-    })),
-    steps: declaration.steps.map(({ kind }) => ({ kind })),
-  }));
+/** Serializes a connector's declared `SetupStep` definitions into plain Convex-safe `SetupStepDescriptor` records. */
+export function serializeSetupStepDescriptors<Token>(setupSteps: ReadonlyArray<SetupStep<Token>>): Array<SetupStepDescriptor> {
+  return setupSteps.map((declared): SetupStepDescriptor => {
+    const maybeMethods = Option.fromUndefinedOr(declared.methods);
+    const methodsField = Option.match(maybeMethods, { onNone: () => ({}), onSome: (methods) => ({ methods: [...methods] }) });
+    if (declared._tag === "OrganizationPasskey") {
+      return {
+        _tag: declared._tag,
+        step: declared.step,
+        rpId: declared.rpId,
+        ...methodsField,
+      };
+    }
+    const maybeHost = Option.fromUndefinedOr(declared.host);
+    const hasAutomate = Option.isSome(Option.fromUndefinedOr(declared.automate));
+    return {
+      _tag: declared._tag,
+      step: declared.step,
+      ...Option.match(maybeHost, { onNone: () => ({}), onSome: (host) => ({ host }) }),
+      ...(hasAutomate ? { canAutomate: true } : {}),
+      ...methodsField,
+    };
+  });
 }
+
+function cloneSetupStepDescriptor(step: SetupStepDescriptor): SetupStepDescriptor {
+  const maybeMethods = Option.fromUndefinedOr(step.methods);
+  const methodsField = Option.match(maybeMethods, { onNone: () => ({}), onSome: (methods) => ({ methods: [...methods] }) });
+  if (step._tag === "OrganizationPasskey") {
+    return { _tag: step._tag, step: step.step, rpId: step.rpId, ...methodsField };
+  }
+  return {
+    _tag: step._tag,
+    step: step.step,
+    ...Record.getSomes({ host: Option.fromUndefinedOr(step.host) }),
+    ...Record.getSomes({ canAutomate: Option.fromUndefinedOr(step.canAutomate) }),
+    ...methodsField,
+  };
+}
+
+/** Serializes a connector's declared connection options for `connection.options`, attaching matching setup step descriptors per option. */
+export function serializeConnectionOptions(
+  options: ReadonlyArray<ConnectorConnectionOption>,
+  setupSteps: ReadonlyArray<SetupStepDescriptor> = [],
+): Array<SerializedConnectionOption> {
+  return options.map(({ id, label, description, canonicalType, declaration }) => {
+    const matchingSteps = setupSteps.filter((step) => setupStepAppliesToMethod(step, Option.some(id))).map(cloneSetupStepDescriptor);
+    return {
+      id,
+      label,
+      description,
+      ...Record.getSomes({
+        canonicalType: Option.fromUndefinedOr(canonicalType),
+        instructions: Option.fromUndefinedOr(declaration.instructions),
+        signInHost: Option.fromUndefinedOr(declaration.signInHost),
+      }),
+      ...Record.getSomes({
+        deviceCodeHasUserCode: Option.fromUndefinedOr(declaration.deviceCodeHasUserCode),
+      }),
+      inputs: declaration.inputs.map((entry) => ({
+        name: entry.name,
+        input: entry.input._tag === "Choice" ? { _tag: "Choice" as const, options: [...entry.input.options] } : { _tag: "FreeText" as const },
+        ...Record.getSomes({
+          label: Option.fromUndefinedOr(entry.label),
+          description: Option.fromUndefinedOr(entry.description),
+        }),
+        ...Record.getSomes({
+          optional: Option.fromUndefinedOr(entry.optional),
+          secret: Option.fromUndefinedOr(entry.secret),
+          file: Option.fromUndefinedOr(entry.file),
+          multiline: Option.fromUndefinedOr(entry.multiline),
+        }),
+      })),
+      steps: declaration.steps.map(({ kind }) => ({ kind })),
+      ...(matchingSteps.length > 0 ? { setupSteps: matchingSteps } : {}),
+    };
+  });
+}
+
+type OptionalSetupStepsApi<Name extends ComponentPath> = Schema.Struct<{
+  readonly setupSteps: Schema.optionalKey<
+    Schema.declare<FunctionReference<"query", "internal", ConnectionApi<Name>["types"]["_args"], Array<SetupStepDescriptor>, Name>>
+  >;
+}>["Type"];
 
 /**
  * `ConnectionApi` (from `jive-abstract-resource-provider`) as this abstract's connectors implement it: `schema`, the
  * read-only query for dynamic CLI and app discovery, which takes no arguments, as `types` does; `options`, the read-only
- * query returning declared connection options; `request`, accepting an optional `method` option ID; `forOrganization` with
- * each account's status and setup steps; and the functions the organization's server completes a step and gives its
- * passkey signer with. Each uses `Infer` of its validator so the function reference matches what `convex codegen` emits
- * in `_generated/component.ts`.
+ * query returning declared connection options; optional `setupSteps`, returning declared setup step descriptors; `request`,
+ * accepting an optional `method` option ID; `forOrganization` with each account's status and setup steps; and the functions
+ * the organization's server completes a step and gives its passkey signer with. Each uses `Infer` of its validator so the
+ * function reference matches what `convex codegen` emits in `_generated/component.ts`.
  */
 export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> = Omit<
   ConnectionApi<Name>,
@@ -230,7 +295,7 @@ export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> =
   completeSetupStep: FunctionReference<"action", "internal", Infer<typeof completeSetupStepArgs>, Infer<typeof setupStepAnswer>, Name>;
   startSetupStep: FunctionReference<"action", "internal", StartSetupStepArgs, SetupStepFlowAnswer, Name>;
   pollSetupStep: FunctionReference<"action", "internal", PollSetupStepArgs, SetupStepFlowAnswer, Name>;
-};
+} & OptionalSetupStepsApi<Name>;
 
 /** What a function that answers nothing answers with, as codegen writes it. */
 type NothingAnswered = Infer<ReturnType<typeof v.null>>;
@@ -323,9 +388,45 @@ function serializeOperation(path: string, operationName: string, operation: Oper
   };
 }
 
+function readOwnField(value: unknown, key: string): Option.Option<unknown> {
+  return Predicate.isObject(value) ? Option.flatMap(Record.get(value, key), Option.fromUndefinedOr) : Option.none();
+}
+
+function serializePermissionCapabilities(path: string, type: ResourceTypeDefinition): Option.Option<Record<string, Array<string>>> {
+  const maybeRaw = readOwnField(type, "permissionCapabilities");
+  if (Option.isNone(maybeRaw)) return Option.none();
+  const raw = maybeRaw.value;
+  if (!Predicate.isObject(raw) || Array.isArray(raw)) {
+    throw new Error(`${path}.permissionCapabilities must be a record mapping permissions to non-empty string arrays`);
+  }
+  const entries = Object.entries(raw);
+  if (entries.length === 0) return Option.none();
+  const result: Record<string, Array<string>> = {};
+  for (const [permission, capabilities] of entries) {
+    if (!type.permissions.includes(permission)) {
+      throw new Error(
+        `${path}.permissionCapabilities names permission ${JSON.stringify(permission)}, which is not in ${path}.permissions (${type.permissions.join(", ")})`,
+      );
+    }
+    if (!Array.isArray(capabilities) || capabilities.length === 0) {
+      throw new Error(`${path}.permissionCapabilities.${permission} must be a non-empty array of non-blank strings`);
+    }
+    const normalized: Array<string> = [];
+    for (const capability of capabilities) {
+      if (typeof capability !== "string" || capability.trim().length === 0) {
+        throw new Error(`${path}.permissionCapabilities.${permission} must contain only non-blank strings`);
+      }
+      normalized.push(capability);
+    }
+    result[permission] = normalized;
+  }
+  return Option.some(result);
+}
+
 function serializeResourceType(providerKind: string, typeName: string, type: ResourceTypeDefinition): Infer<typeof serializedResourceType> {
   const path = `${providerKind}.resourceTypes.${typeName}`;
   const maybeIdMetadata = getSegmentedIdMetadata(type.id);
+  const maybePermissionCapabilities = serializePermissionCapabilities(path, type);
   const maybeSetup = resourceSetupOf(path, type);
   const maybeEvents = Option.filter(Option.fromUndefinedOr(type.events), (events) => Object.keys(events).length > 0);
   return {
@@ -334,6 +435,10 @@ function serializeResourceType(providerKind: string, typeName: string, type: Res
     label: type.label,
     description: type.description,
     permissions: [...type.permissions],
+    ...Option.match(maybePermissionCapabilities, {
+      onNone: () => ({}),
+      onSome: (permissionCapabilities) => ({ permissionCapabilities }),
+    }),
     requires: {
       create: type.requires.create,
       get: type.requires.get,

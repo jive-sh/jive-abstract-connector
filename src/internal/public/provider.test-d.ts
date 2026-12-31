@@ -86,6 +86,12 @@ export type TemplateMatchesConnectorConnectionApi = Check<
     { [Name in AddedConnectionFunctions]: true }
   >
 >;
+export type SetupStepsIsOptionalOnConnectorConnectionApi = Check<
+  Record<never, never> extends Pick<ConnectorConnectionApi<"resource">, "setupSteps"> ? true : false
+>;
+export type TemplateSetupStepsMatchesConnectorConnectionApi = Check<
+  Equal<TemplateComponentApi<"resource">["connection"]["setupSteps"], Required<ConnectorConnectionApi<"resource">>["setupSteps"]>
+>;
 export type ConnectorContractHasTheConnectorsConnectionApi = Check<Equal<Component["connection"], ConnectorConnectionApi<"resource">>>;
 export type ConnectorConnectionHasNoOffers = Check<Equal<"offers" extends keyof ConnectorConnectionApi<"resource"> ? true : false, false>>;
 export type TemplateConnectionHasNoOffers = Check<Equal<"offers" extends keyof TemplateComponentApi<"resource">["connection"] ? true : false, false>>;

@@ -1,5 +1,5 @@
 import { Array as Arr, Option, Predicate, Record, Result, Schema, pipe } from "effect";
-import { validateWebhookIngressDescriptor, WebhookIngressDescriptorSchema } from "jive-abstract-connector";
+import { CANONICAL_TYPE_PATTERN, sitePageUrl, validateWebhookIngressDescriptor, WebhookIngressDescriptorSchema } from "jive-abstract-connector";
 import { CLIENT_ENTRYPOINT, COMPONENT_CONFIG_FILE } from "../common/constants";
 
 /**
@@ -16,6 +16,8 @@ const Identifier = Schema.String.check(Schema.isPattern(/^[A-Za-z_$][\w$]*$/));
 /** An environment variable's name, as Convex takes it. */
 const VariableName = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/));
 const ConnectionOptionId = Schema.String.check(Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/));
+const CanonicalType = Schema.String.check(Schema.isPattern(CANONICAL_TYPE_PATTERN));
+const SignInHost = Schema.String.check(Schema.makeFilter((value) => Option.isSome(sitePageUrl({ host: value, pathSegments: [] }))));
 const NonEmptyText = Schema.String.check(Schema.makeFilter((value) => value.trim().length > 0));
 
 export const ConnectorManifestSchema = Schema.Struct({
@@ -51,6 +53,8 @@ const ConnectorSignInStepsSchema = Schema.Union([
 
 const ConnectorConnectDeclarationSchema = Schema.Struct({
   instructions: Schema.optionalKey(Schema.String),
+  signInHost: Schema.optionalKey(SignInHost),
+  deviceCodeHasUserCode: Schema.optionalKey(Schema.Boolean),
   inputs: Schema.Array(ConnectorInputSchema),
   steps: ConnectorSignInStepsSchema,
 });
@@ -59,6 +63,7 @@ const ConnectorConnectionOptionSchema = Schema.Struct({
   id: ConnectionOptionId,
   label: NonEmptyText,
   description: NonEmptyText,
+  canonicalType: Schema.optionalKey(CanonicalType),
   declaration: ConnectorConnectDeclarationSchema,
 });
 
@@ -75,6 +80,9 @@ const BaseConnectorIdentitySchema = Schema.Struct({
     Schema.Struct({
       _tag: Schema.Literal("Offered"),
       declaration: ConnectorConnectDeclarationSchema,
+      canonicalType: Schema.optionalKey(CanonicalType),
+      label: Schema.optionalKey(NonEmptyText),
+      description: Schema.optionalKey(NonEmptyText),
     }),
     Schema.Struct({
       _tag: Schema.Literal("Options"),

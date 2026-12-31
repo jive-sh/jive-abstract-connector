@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { Option, Schema } from "effect";
+import { Array as Arr, Option, Schema } from "effect";
 import {
+  CANONICAL_TYPE_PATTERN,
+  canonicalTypeOf,
   connectionOptionsOf,
   ConnectorSignInResultSchema,
+  DEFAULT_CANONICAL_TYPE,
   DEFAULT_CONNECTION_OPTION_ID,
+  formatCanonicalConnectionId,
+  isValidCanonicalType,
   isValidConnectionOptionId,
   validateConnectionOptions,
   type ConnectorConnectionOption,
@@ -102,5 +107,82 @@ describe("multi-option ConnectorSignIn helpers", () => {
       },
     ]);
     expect(connectionOptionsOf({ _tag: "Options", options: [personal, jiveApp] })).toEqual([personal, jiveApp]);
+  });
+
+  test("validates canonical types, formats canonical connection IDs, and resolves canonicalTypeOf defaults", () => {
+    expect(DEFAULT_CANONICAL_TYPE).toBe("account");
+    expect(CANONICAL_TYPE_PATTERN).toBeInstanceOf(RegExp);
+    for (const valid of ["account", "personal-account", "jive-app", "api-token"]) {
+      expect(isValidCanonicalType(valid)).toBe(true);
+    }
+    for (const invalid of ["", "Account", "jive_app", "-leading", "trailing-", "a..b"]) {
+      expect(isValidCanonicalType(invalid)).toBe(false);
+    }
+
+    expect(canonicalTypeOf({ id: DEFAULT_CONNECTION_OPTION_ID })).toBe("account");
+    expect(canonicalTypeOf({ id: DEFAULT_CONNECTION_OPTION_ID, canonicalType: "npm-account" })).toBe("npm-account");
+    expect(canonicalTypeOf({ id: "personal-account" })).toBe("personal-account");
+    expect(canonicalTypeOf({ id: "jive-app", canonicalType: "app-installation" })).toBe("app-installation");
+
+    expect(formatCanonicalConnectionId({ canonicalType: "account", vendorId: "alex" })).toBe("account.alex");
+    expect(formatCanonicalConnectionId({ canonicalType: "account", vendorId: "  alex  " })).toBe("account.alex");
+    expect(formatCanonicalConnectionId({ canonicalType: "account", vendorId: "account.alex" })).toBe("account.alex");
+    expect(formatCanonicalConnectionId({ canonicalType: "jive-app", vendorId: "  jive-app.12345 " })).toBe("jive-app.12345");
+    expect(formatCanonicalConnectionId({ canonicalType: "jive-app", vendorId: "12345" })).toBe("jive-app.12345");
+  });
+
+  test("Offered supports optional label, description, and canonicalType while preserving defaults", () => {
+    const plain = connectionOptionsOf({ _tag: "Offered", declaration });
+    expect(plain).toEqual([
+      {
+        id: DEFAULT_CONNECTION_OPTION_ID,
+        label: "Default",
+        description: "Connect with the default sign-in method.",
+        declaration,
+      },
+    ]);
+    expect("canonicalType" in Option.getOrThrow(Arr.head(plain))).toBe(false);
+
+    const customized = connectionOptionsOf({
+      _tag: "Offered",
+      label: "npm account",
+      description: "Sign in to your npm account",
+      canonicalType: "npm-account",
+      declaration: { ...declaration, signInHost: "npmjs.com", deviceCodeHasUserCode: false },
+    });
+    expect(customized).toEqual([
+      {
+        id: DEFAULT_CONNECTION_OPTION_ID,
+        label: "npm account",
+        description: "Sign in to your npm account",
+        canonicalType: "npm-account",
+        declaration: { ...declaration, signInHost: "npmjs.com", deviceCodeHasUserCode: false },
+      },
+    ]);
+    expect(validateConnectionOptions(customized)).toEqual({ valid: true });
+  });
+
+  test("validateConnectionOptions checks optional canonicalType and declaration.signInHost", () => {
+    expect(
+      validateConnectionOptions([
+        {
+          ...personal,
+          canonicalType: "account",
+          declaration: { ...declaration, signInHost: "github.com", deviceCodeHasUserCode: true },
+        },
+      ]),
+    ).toEqual({ valid: true });
+
+    expect(validateConnectionOptions([{ ...personal, canonicalType: "Bad_Type" }])).toMatchObject({
+      valid: false,
+      reason: expect.stringContaining('canonicalType "Bad_Type"'),
+    });
+
+    for (const badHost of ["", "https://github.com", "GitHub.com", "github.com:443", "github.com/login"]) {
+      expect(validateConnectionOptions([{ ...personal, declaration: { ...declaration, signInHost: badHost } }])).toMatchObject({
+        valid: false,
+        reason: expect.stringContaining(`signInHost "${badHost}"`),
+      });
+    }
   });
 });

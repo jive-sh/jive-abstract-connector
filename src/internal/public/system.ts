@@ -212,12 +212,17 @@ interface SetupStepInput<Token> {
   readonly account: { readonly id: string; readonly name: string };
 }
 
+interface SetupStepMethods {
+  /** Connection option IDs (methods) this setup step applies to. When omitted, the step applies to all connection methods. */
+  readonly methods: ReadonlyArray<string>;
+}
+
 /**
  * A step a person takes after the sign-in before the account is ready: adding the organization's passkey to the account
  * at the system's site, `rpId`, which the connector's identity also lists in `passkeySites`. The component keeps when
  * each organization completed it.
  */
-export interface OrganizationPasskeySetupStep<Token> {
+export interface OrganizationPasskeySetupStep<Token> extends OptionalKeys<SetupStepMethods> {
   readonly _tag: "OrganizationPasskey";
   /** Its name in the account's status, unique in the connector: "passkey". */
   readonly step: string;
@@ -249,7 +254,8 @@ export interface OrganizationSshKeyAutomation<Token> {
 }
 
 /** The organization supplies the public key for both manual proof and optional one-shot setup. */
-export interface OrganizationSshKeySetupStep<Token> extends OptionalKeys<{ readonly automate: OrganizationSshKeyAutomation<Token> }> {
+export interface OrganizationSshKeySetupStep<Token>
+  extends OptionalKeys<{ readonly automate: OrganizationSshKeyAutomation<Token>; readonly host: string } & SetupStepMethods> {
   readonly _tag: "OrganizationSshKey";
   /** Its name in the account's status, unique in the connector: "sshKey". */
   readonly step: string;

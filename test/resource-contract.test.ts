@@ -79,4 +79,26 @@ describe("the contract check", () => {
     }
     // Three TypeScript runs, as tools/provider-abstract.test.ts allows for its own.
   });
+
+  test("permits an optional contract function when omitted and verifies its signature when present", () => {
+    const exists = REF("action", "{ name: string }", "boolean");
+    const optionalQuery = REF("query", "{}", "Array<string>");
+    const wrongKind = REF("mutation", "{}", "Array<string>");
+    writeFileSync(
+      join(dir, "node_modules/contract-abstract/index.d.ts"),
+      `export type Contract<Name extends string | undefined = string | undefined> = { registry: { exists: ${exists}; optionalQuery?: ${optionalQuery} } };\n`,
+    );
+    try {
+      expect(check(`{ registry: { exists: ${exists} } }`).exitCode).toBe(0);
+      expect(check(`{ registry: { exists: ${exists}; optionalQuery: ${optionalQuery} } }`).exitCode).toBe(0);
+      expect(check(`{ registry: { exists: ${exists}; optionalQuery: ${wrongKind} } }`).output).toContain(
+        `"registry.optionalQuery does not have the contract's kind, arguments or return type"`,
+      );
+    } finally {
+      writeFileSync(
+        join(dir, "node_modules/contract-abstract/index.d.ts"),
+        `export type Contract<Name extends string | undefined = string | undefined> = { registry: { exists: ${exists} } };\n`,
+      );
+    }
+  });
 });

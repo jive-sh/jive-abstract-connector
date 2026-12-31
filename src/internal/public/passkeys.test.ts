@@ -62,4 +62,29 @@ describe("an organization passkey step", () => {
       ).toThrow("which is no site's host name");
     },
   );
+
+  test("preserves optional methods when provided and rejects empty, invalid, or duplicate methods", () => {
+    const scoped = organizationPasskeyStep<string>({
+      step: "passkey",
+      rpId: NPM,
+      instructions: () => "Add key",
+      pagePathSegmentsOf: () => Option.none(),
+      prove: proven,
+      methods: ["personal-account"],
+    });
+    expect(Option.fromUndefinedOr(scoped.methods)).toEqual(Option.some(["personal-account"]));
+
+    for (const badMethods of [[], ["Bad_Id"], ["personal-account", "personal-account"]]) {
+      expect(() =>
+        organizationPasskeyStep<string>({
+          step: "passkey",
+          rpId: NPM,
+          instructions: () => "Add key",
+          pagePathSegmentsOf: () => Option.none(),
+          prove: proven,
+          methods: badMethods,
+        }),
+      ).toThrow();
+    }
+  });
 });

@@ -127,7 +127,7 @@ connection is available and the caller must choose a connection ID.
 // src/component/connector.ts
 export const connector = defineConnector({ providers: [gitHost, staticSiteHost], system, requireAccountActivation: () => false });
 // src/component/connection.ts
-export const { status, forOrganization, types, schema, forget, allow, issue, sealedOf, exportSealed, beginRefresh, reseal, releaseRefresh, expireSignIn, recordSetupStep, configurePasskeySigner, passkeySignerOf } = connector.connection;
+export const { status, forOrganization, types, schema, options, setupSteps, forget, allow, issue, sealedOf, exportSealed, beginRefresh, reseal, releaseRefresh, expireSignIn, recordSetupStep, configurePasskeySigner, passkeySignerOf } = connector.connection;
 export const completeSetupStep: typeof connector.connection.completeSetupStep = connector.connection.completeSetupStep;
 export const startSetupStep: typeof connector.connection.startSetupStep = connector.connection.startSetupStep;
 export const pollSetupStep: typeof connector.connection.pollSetupStep = connector.connection.pollSetupStep;
@@ -273,6 +273,13 @@ Both handlers receive the same inputs as `prove`, and `poll` also receives `requ
 to the connection, organization, account and key, verify the approving account, and revoke and discard temporary credentials after use.
 Keep secrets out of all reply fields, including links and request IDs. Use a declared refusal code to explain a failure.
 
+To restrict a setup step to specific connection options on a multi-option connector (for example, SSH keys only for
+`personal-account` and not `jive-app`), pass a non-empty `methods` array of valid connection option IDs. `connection.forOrganization`,
+`connection.completeSetupStep`, `connection.startSetupStep`, `connection.pollSetupStep`, `connection.options`, and the
+optional `connection.setupSteps` query scope steps accordingly. `buildFlatSetupSteps` turns a connector option's inputs,
+sign-in metadata (`signInHost`, `deviceCodeHasUserCode`), permissions flag, and applicable `SetupStepDescriptor`s into
+the ordered flat setup step list rendered by Jive apps and CLIs.
+
 ### Signing with the organization's passkey
 
 The organization's server holds the passkey's private key. It gives each connector that declares a site a handle to its
@@ -332,14 +339,17 @@ refuses a call would let every call through. The lint that `jive-connector cicd 
 ### The connector's identity
 
 `src/client/index.ts` exports the connector's `ConnectorIdentity`: its system, its name, `signIn`, which is
-`{ _tag: "NotOffered" }`, `{ _tag: "None" }` (for org-local connectors requiring no external sign-in), or
-`{ _tag: "Offered", declaration: { inputs, steps } }`, and the `reach` and `passkeySites`
-[the organization's server enforces](#what-the-identity-declares). It is plain data, with no `Option`, so
-that an organization which imports it bundles none of Effect.
+`{ _tag: "NotOffered" }`, `{ _tag: "None" }` (for org-local connectors requiring no external sign-in),
+`{ _tag: "Offered", declaration: { inputs, steps, signInHost?, deviceCodeHasUserCode? }, label?, description?, canonicalType? }`,
+or `{ _tag: "Options", options }` (each option optionally declaring `canonicalType`, `signInHost`, and
+`deviceCodeHasUserCode`), and the `reach` and `passkeySites`
+[the organization's server enforces](#what-the-identity-declares). `canonicalTypeOf` and `formatCanonicalConnectionId`
+compute canonical `<type>.<vendorId>` connection IDs (defaulting `"default"` to `"account"`). It is plain data, with no
+`Option`, so that an organization which imports it bundles none of Effect.
 
 ### Dynamic schema discovery (`connection.schema`)
 
-`connection.schema` is a read-only query taking `{}` that returns `Array<{ provider: string; resourceTypes: Array<SerializedResourceType> }>`, serialized with `jive-abstract-resource-provider`'s `serializeValidator`, `serializePropertyValidators`, `serializeSetup`, and `getSegmentedIdMetadata`. Organization servers, the Jive CLI, and apps can query `connection.schema` on any installed connector to discover its providers, resource types, standard CRUD permissions, optional cross-resource `setup` contracts (`requires`, optional `authorizeAt`, `resourceArguments`, `args`, `returns`, omitted when the resource type declares no `setup`), custom operations, `idParts`, and canonical Convex `ValidatorJSON` schemas without statically importing provider packages. `ConnectorConnectionApi` extends `ConnectionApi` with the typed `schema` function reference.
+`connection.schema` is a read-only query taking `{}` that returns `Array<{ provider: string; resourceTypes: Array<SerializedResourceType> }>`, serialized with `jive-abstract-resource-provider`'s `serializeValidator`, `serializePropertyValidators`, `serializeSetup`, and `getSegmentedIdMetadata` (plus optional `permissionCapabilities` mapping declared permissions to human-readable capability strings when declared on a resource type). Organization servers, the Jive CLI, and apps can query `connection.schema` on any installed connector to discover its providers, resource types, standard CRUD permissions, optional cross-resource `setup` contracts (`requires`, optional `authorizeAt`, `resourceArguments`, `args`, `returns`, omitted when the resource type declares no `setup`), custom operations, `idParts`, and canonical Convex `ValidatorJSON` schemas without statically importing provider packages. `ConnectorConnectionApi` extends `ConnectionApi` with the typed `schema`, `options`, and optional `setupSteps` function references.
 
 ### Device sign-in (`defineDeviceSignIn`)
 
@@ -484,6 +494,11 @@ as "connection.schema does not have the contract's kind, arguments or return typ
 2. Run `bun run codegen`, and commit what it changes in `src/component/_generated`.
 3. Run `bun run jive:cicd:build`, then `bun run jive:cicd:audit`. The audit needs the build, since the example app imports the
    connector by its package name.
+
+For 0.34.0, re-running `bun run codegen` updates `connection.schema` and `connection.options` in `src/component/_generated/component.ts`
+with optional `permissionCapabilities`, `canonicalType`, `signInHost`, `deviceCodeHasUserCode`, and `setupSteps` fields.
+Exporting `setupSteps` from `src/component/connection.ts` is optional on `ConnectorConnectionApi` for backward compatibility,
+and recommended for connectors that declare post-sign-in setup steps.
 
 For 0.32.0, export `startSetupStep` and `pollSetupStep` from `src/component/connection.ts` as shown in
 [A connector](#a-connector) before step 2, even if the connector only offers manual setup.

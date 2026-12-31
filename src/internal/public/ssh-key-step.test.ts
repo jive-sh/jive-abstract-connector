@@ -15,8 +15,9 @@ describe("organizationSshKeyStep", () => {
       pagePathSegmentsOf: () => Option.some(["settings", "ssh", "new"]),
       prove: () => Effect.void,
     });
-    expect(step).toMatchObject({ _tag: "OrganizationSshKey", step: "sshKey" });
+    expect(step).toMatchObject({ _tag: "OrganizationSshKey", step: "sshKey", host: GITHUB });
     expect("automate" in step).toBe(false);
+    expect("methods" in step).toBe(false);
     expect(step.guide({ organization: "acme", account: ACCOUNT })).toEqual({
       keyTitle: "Jive - acme",
       instructions: "Add acme's SSH key",
@@ -73,5 +74,32 @@ describe("organizationSshKeyStep", () => {
         prove: () => Effect.void,
       }),
     ).toThrow("no site's host name");
+  });
+
+  test("preserves optional methods and rejects empty, invalid, or duplicate methods", () => {
+    const scoped = organizationSshKeyStep<string>({
+      step: "sshKey",
+      host: GITHUB,
+      keyTitle: () => "Jive - acme",
+      instructions: () => "Add key",
+      pagePathSegmentsOf: () => Option.none(),
+      prove: () => Effect.void,
+      methods: ["personal-account"],
+    });
+    expect(scoped).toMatchObject({ _tag: "OrganizationSshKey", step: "sshKey", host: GITHUB, methods: ["personal-account"] });
+
+    for (const badMethods of [[], ["Bad_Id"], ["personal-account", "personal-account"]]) {
+      expect(() =>
+        organizationSshKeyStep<string>({
+          step: "sshKey",
+          host: GITHUB,
+          keyTitle: () => "Jive - acme",
+          instructions: () => "Add key",
+          pagePathSegmentsOf: () => Option.none(),
+          prove: () => Effect.void,
+          methods: badMethods,
+        }),
+      ).toThrow();
+    }
   });
 });

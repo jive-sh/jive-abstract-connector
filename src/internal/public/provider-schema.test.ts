@@ -967,4 +967,150 @@ describe("connection.options and multi-option connection.request", () => {
       }),
     ).toThrow('duplicate connection option id "personal-account"');
   });
+
+  test("serializes optional permissionCapabilities in connection.schema and validates invalid definitions", async () => {
+    const withCapabilities: resourceProvider.ProviderDefinition = untyped({
+      ...sampleHost,
+      resourceTypes: {
+        ...sampleHost.resourceTypes,
+        repository: {
+          ...sampleHost.resourceTypes.repository,
+          permissionCapabilities: {
+            read: ["Read repository metadata and contents"],
+            provision: ["Create new repositories"],
+          },
+        },
+        issueTracker: {
+          ...sampleHost.resourceTypes.issueTracker,
+          permissionCapabilities: {},
+        },
+      },
+    });
+    const connector = connectorPackage.defineConnector({
+      providers: [withCapabilities],
+      system: sampleSystem,
+      requireAccountActivation: () => false,
+    });
+    const t = startBackend({ "/convex/connection.ts": async () => connector.connection });
+    const serialized = await schemaOf(t);
+    const repo = pipe(
+      serialized.flatMap(({ resourceTypes }) => resourceTypes),
+      Arr.findFirst((rt) => rt["name"] === "repository"),
+      Option.getOrThrow,
+    );
+    const tracker = pipe(
+      serialized.flatMap(({ resourceTypes }) => resourceTypes),
+      Arr.findFirst((rt) => rt["name"] === "issueTracker"),
+      Option.getOrThrow,
+    );
+    expect(repo["permissionCapabilities"]).toEqual({
+      read: ["Read repository metadata and contents"],
+      provision: ["Create new repositories"],
+    });
+    expect("permissionCapabilities" in tracker).toBe(false);
+
+    for (const invalidCaps of ["not-a-record", ["not-a-record"], { unknownPermission: ["Do something"] }, { read: [] }, { read: ["   "] }, { read: [42] }]) {
+      const badProvider: resourceProvider.ProviderDefinition = untyped({
+        ...sampleHost,
+        resourceTypes: {
+          ...sampleHost.resourceTypes,
+          repository: { ...sampleHost.resourceTypes.repository, permissionCapabilities: invalidCaps },
+        },
+      });
+      expect(() => connectorPackage.serializeProviderSchemas([badProvider])).toThrow("permissionCapabilities");
+    }
+  });
+
+  test("exposes connection.setupSteps and attaches matching setupSteps and option metadata on connection.options", async () => {
+    const passkeyStep = connectorPackage.organizationPasskeyStep<string>({
+      step: "passkey",
+      rpId: "www.sample.test",
+      instructions: () => "Add passkey",
+      pagePathSegmentsOf: () => Option.none(),
+      prove: () => Effect.void,
+    });
+    const sshStep = connectorPackage.organizationSshKeyStep<string>({
+      step: "sshKey",
+      host: "github.com",
+      keyTitle: () => "Jive",
+      instructions: () => "Add SSH key",
+      pagePathSegmentsOf: () => Option.none(),
+      prove: () => Effect.void,
+      automate: {
+        start: () => Effect.succeed({ status: "completed" as const }),
+        poll: () => Effect.succeed({ status: "completed" as const }),
+      },
+      methods: ["personal-account"],
+    });
+    const personalWithMeta: connectorPackage.ConnectorConnectionOption = {
+      ...PERSONAL_OPTION,
+      canonicalType: "personal",
+      declaration: { ...PERSONAL_OPTION.declaration, signInHost: "github.com", deviceCodeHasUserCode: true },
+    };
+    const appWithMeta: connectorPackage.ConnectorConnectionOption = {
+      ...APP_OPTION,
+      declaration: { ...APP_OPTION.declaration, signInHost: "github.com", deviceCodeHasUserCode: false },
+    };
+    const multi = connectorPackage.defineConnector({
+      providers: [sampleHost],
+      connectionOptions: [personalWithMeta, appWithMeta],
+      system: { ...sampleSystem, setupSteps: [passkeyStep, sshStep] },
+      requireAccountActivation: () => false,
+    });
+    const t = startBackend({ "/convex/connection.ts": async () => multi.connection });
+
+    const expectedPasskey = { _tag: "OrganizationPasskey", step: "passkey", rpId: "www.sample.test" };
+    const expectedSsh = { _tag: "OrganizationSshKey", step: "sshKey", host: "github.com", canAutomate: true, methods: ["personal-account"] };
+
+    expect(await t.query(query("connection:setupSteps"), {})).toEqual([expectedPasskey, expectedSsh]);
+    expect(await t.query(query("connection:options"), {})).toEqual([
+      {
+        id: "personal-account",
+        label: "Personal account",
+        description: "Sign in with OAuth device authorization",
+        canonicalType: "personal",
+        signInHost: "github.com",
+        deviceCodeHasUserCode: true,
+        inputs: [],
+        steps: [{ kind: "device-code" }, { kind: "done" }],
+        setupSteps: [expectedPasskey, expectedSsh],
+      },
+      {
+        id: "jive-app",
+        label: "Jive GitHub App",
+        description: "Install the jive.sh GitHub App",
+        signInHost: "github.com",
+        deviceCodeHasUserCode: false,
+        inputs: [{ name: "organization", input: { _tag: "FreeText" } }],
+        steps: [{ kind: "device-code" }, { kind: "done" }],
+        setupSteps: [expectedPasskey],
+      },
+    ]);
+
+    const onlyScoped = connectorPackage.defineConnector({
+      providers: [sampleHost],
+      connectionOptions: [PERSONAL_OPTION, APP_OPTION],
+      system: { ...sampleSystem, setupSteps: [sshStep] },
+      requireAccountActivation: () => false,
+    });
+    const tScoped = startBackend({ "/convex/connection.ts": async () => onlyScoped.connection });
+    const scopedOptions = await tScoped.query(query("connection:options"), {});
+    expect(scopedOptions).toEqual([
+      {
+        id: "personal-account",
+        label: "Personal account",
+        description: "Sign in with OAuth device authorization",
+        inputs: [],
+        steps: [{ kind: "device-code" }, { kind: "done" }],
+        setupSteps: [expectedSsh],
+      },
+      {
+        id: "jive-app",
+        label: "Jive GitHub App",
+        description: "Install the jive.sh GitHub App",
+        inputs: [{ name: "organization", input: { _tag: "FreeText" } }],
+        steps: [{ kind: "device-code" }, { kind: "done" }],
+      },
+    ]);
+  });
 });

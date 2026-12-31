@@ -1,11 +1,12 @@
 import { Option, Struct } from "effect";
 import { sitePageUrl } from "./passkey-site";
+import { assertValidSetupStepMethods } from "./setup-flow";
 import type { OrganizationSshKeySetupStep } from "./system";
 
 /** Who a setup step's `guide` is for. */
 type GuideInput = Parameters<OrganizationSshKeySetupStep<unknown>["guide"]>[0];
 
-interface SshKeyStepOptions<Token> extends Pick<OrganizationSshKeySetupStep<Token>, "automate" | "prove"> {
+interface SshKeyStepOptions<Token> extends Pick<OrganizationSshKeySetupStep<Token>, "automate" | "methods" | "prove"> {
   /** Its name in the account's status: "sshKey". */
   readonly step: string;
   readonly host: string;
@@ -24,9 +25,12 @@ interface SshKeyStepOptions<Token> extends Pick<OrganizationSshKeySetupStep<Toke
 export const organizationSshKeyStep = <Token>(input: SshKeyStepOptions<Token>): OrganizationSshKeySetupStep<Token> => {
   const { step, host, keyTitle, instructions, pagePathSegmentsOf, prove } = input;
   if (Option.isNone(sitePageUrl({ host, pathSegments: [] }))) throw new Error(`the setup step "${step}" names "${host}", which is no site's host name`);
+  const maybeMethods = Option.fromUndefinedOr(input.methods);
+  if (Option.isSome(maybeMethods)) assertValidSetupStepMethods(step, maybeMethods.value);
   return {
     _tag: "OrganizationSshKey",
     step,
+    host,
     guide: (on) => ({
       keyTitle: keyTitle(on),
       instructions: instructions(on),
@@ -34,5 +38,6 @@ export const organizationSshKeyStep = <Token>(input: SshKeyStepOptions<Token>): 
     }),
     prove,
     ...Struct.pick(input, ["automate"]),
+    ...Option.match(maybeMethods, { onNone: () => ({}), onSome: (methods) => ({ methods: [...methods] }) }),
   };
 };

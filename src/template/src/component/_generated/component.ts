@@ -217,7 +217,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {},
         Array<{
+          canonicalType?: string;
           description: string;
+          deviceCodeHasUserCode?: boolean;
           id: string;
           inputs: Array<{
             description?: string;
@@ -233,6 +235,22 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
           instructions?: string;
           label: string;
+          setupSteps?: Array<
+            | {
+                _tag: "OrganizationPasskey";
+                methods?: Array<string>;
+                rpId: string;
+                step: string;
+              }
+            | {
+                _tag: "OrganizationSshKey";
+                canAutomate?: boolean;
+                host?: string;
+                methods?: Array<string>;
+                step: string;
+              }
+          >;
+          signInHost?: string;
           steps: Array<{ kind: "device-code" | "oauth-pkce" | "done" }>;
         }>,
         Name
@@ -319,6 +337,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               watchable?: boolean;
             }>;
             parent: any;
+            permissionCapabilities?: Record<string, Array<string>>;
             permissions: Array<string>;
             requires: {
               create: string;
@@ -343,6 +362,27 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             spec: any;
           }>;
         }>,
+        Name
+      >;
+      setupSteps: FunctionReference<
+        "query",
+        "internal",
+        {},
+        Array<
+          | {
+              _tag: "OrganizationPasskey";
+              methods?: Array<string>;
+              rpId: string;
+              step: string;
+            }
+          | {
+              _tag: "OrganizationSshKey";
+              canAutomate?: boolean;
+              host?: string;
+              methods?: Array<string>;
+              step: string;
+            }
+        >,
         Name
       >;
       startSetupStep: FunctionReference<

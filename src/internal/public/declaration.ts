@@ -1,4 +1,5 @@
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
+import { sitePageUrl } from "./passkey-site";
 import type { OptionalWebhookIngressField } from "./webhook-ingress";
 
 /** Maximum accepted length in characters for a single connect input value (16 KiB, enough for RSA PEM private keys). */
@@ -41,6 +42,10 @@ export const OptionalConnectDeclarationMetadata = Schema.Struct({
    * organization's server when presenting connection options.
    */
   instructions: Schema.optionalKey(Schema.String),
+  /** Lowercase site hostname shown in flat sign-in step titles (e.g. `"github.com"`, `"npmjs.com"`). */
+  signInHost: Schema.optionalKey(Schema.String),
+  /** Whether a `device-code` sign-in asks the person to copy a separate user code (`false` for browser-link-only flows like npm; defaults to `true`). */
+  deviceCodeHasUserCode: Schema.optionalKey(Schema.Boolean),
 });
 
 export type ConnectorConnectDeclaration = Flat<
@@ -53,20 +58,41 @@ export type ConnectorConnectDeclaration = Flat<
 /** Lowercase slug pattern for connection option IDs (e.g. "personal-account", "jive-app"). */
 export const CONNECTION_OPTION_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
+/** Lowercase slug pattern for canonical connection types (e.g. "account", "personal-account", "jive-app"). */
+export const CANONICAL_TYPE_PATTERN = CONNECTION_OPTION_ID_PATTERN;
+
 /** Implicit option ID used when normalizing a single-option `Offered` sign-in via `connectionOptionsOf`. */
 export const DEFAULT_CONNECTION_OPTION_ID = "default";
 
+/** Default canonical connection type used when a single-option `Offered` sign-in omits `canonicalType`. */
+export const DEFAULT_CANONICAL_TYPE = "account";
+
+export const OptionalCanonicalTypeField = Schema.Struct({
+  /** Optional canonical connection type slug for `<type>.<vendorId>` connection IDs (defaults to `"account"` for `"default"`, else the option's `id`). */
+  canonicalType: Schema.optionalKey(Schema.String),
+});
+
+export const OptionalConnectionOptionMetadata = Schema.Struct({
+  ...OptionalCanonicalTypeField.fields,
+  /** Optional short human-readable title overriding the default `"Default"` label for single-option `Offered` sign-ins. */
+  label: Schema.optionalKey(Schema.String),
+  /** Optional one-line explanation overriding the default description for single-option `Offered` sign-ins. */
+  description: Schema.optionalKey(Schema.String),
+});
+
 /** One named way to connect a system (for example, "personal-account" OAuth vs "jive-app" GitHub App). */
-export interface ConnectorConnectionOption {
-  /** Unique lowercase slug identifier (e.g. "personal-account", "jive-app"). */
-  readonly id: string;
-  /** Short human-readable title shown in UIs and CLIs (e.g. "Personal account", "Jive GitHub App"). */
-  readonly label: string;
-  /** One-line explanation of when to choose this option. */
-  readonly description: string;
-  /** Inputs and interactive sign-in steps for this option. */
-  readonly declaration: ConnectorConnectDeclaration;
-}
+export type ConnectorConnectionOption = Flat<
+  {
+    /** Unique lowercase slug identifier (e.g. "personal-account", "jive-app"). */
+    readonly id: string;
+    /** Short human-readable title shown in UIs and CLIs (e.g. "Personal account", "Jive GitHub App"). */
+    readonly label: string;
+    /** One-line explanation of when to choose this option. */
+    readonly description: string;
+    /** Inputs and interactive sign-in steps for this option. */
+    readonly declaration: ConnectorConnectDeclaration;
+  } & typeof OptionalCanonicalTypeField.Type
+>;
 
 /**
  * Whether a person can sign in to the system from Jive, and how. `None` marks an org-local connector that stores all
@@ -78,13 +104,35 @@ export interface ConnectorConnectionOption {
 export type ConnectorSignIn =
   | { readonly _tag: "NotOffered" }
   | { readonly _tag: "None" }
-  | { readonly _tag: "Offered"; readonly declaration: ConnectorConnectDeclaration }
+  | Flat<{ readonly _tag: "Offered"; readonly declaration: ConnectorConnectDeclaration } & typeof OptionalConnectionOptionMetadata.Type>
   | { readonly _tag: "Options"; readonly options: ReadonlyArray<ConnectorConnectionOption> };
 
 /** Whether `id` is a valid lowercase slug connection option identifier. */
 export const isValidConnectionOptionId = (id: string): boolean => CONNECTION_OPTION_ID_PATTERN.test(id);
 
-/** Validates a connector's declared connection options (at least one, unique lowercase slug IDs, non-empty label/description). */
+/** Whether `canonicalType` is a valid lowercase slug canonical connection type. */
+export const isValidCanonicalType = (canonicalType: string): boolean => CANONICAL_TYPE_PATTERN.test(canonicalType);
+
+/**
+ * Returns the canonical connection type for an option: explicit `canonicalType` when provided, `"account"` when `id`
+ * is `DEFAULT_CONNECTION_OPTION_ID`, and `option.id` otherwise.
+ */
+export const canonicalTypeOf = (option: Pick<ConnectorConnectionOption, "id" | "canonicalType">): string => {
+  const fallback = option.id === DEFAULT_CONNECTION_OPTION_ID ? DEFAULT_CANONICAL_TYPE : option.id;
+  return Option.getOrElse(Option.fromUndefinedOr(option.canonicalType), () => fallback);
+};
+
+/**
+ * Formats a canonical `<type>.<vendorId>` connection ID (e.g. `account.alex`, `jive-app.12345`).
+ * Trims `vendorId` and avoids double-prefixing when `vendorId` already starts with `${canonicalType}.`.
+ */
+export const formatCanonicalConnectionId = (input: { readonly canonicalType: string; readonly vendorId: string }): string => {
+  const trimmed = input.vendorId.trim();
+  const prefix = `${input.canonicalType}.`;
+  return trimmed.startsWith(prefix) ? trimmed : `${prefix}${trimmed}`;
+};
+
+/** Validates a connector's declared connection options (at least one, unique lowercase slug IDs, non-empty label/description, valid canonicalType and signInHost). */
 export const validateConnectionOptions = (
   options: ReadonlyArray<ConnectorConnectionOption>,
 ): { readonly valid: true } | { readonly valid: false; readonly reason: string } => {
@@ -109,6 +157,20 @@ export const validateConnectionOptions = (
     if (option.description.trim().length === 0) {
       return { valid: false, reason: `connection option "${option.id}" must have a non-empty description` };
     }
+    const maybeCanonicalType = Option.fromUndefinedOr(option.canonicalType);
+    if (Option.isSome(maybeCanonicalType) && !isValidCanonicalType(maybeCanonicalType.value)) {
+      return {
+        valid: false,
+        reason: `connection option "${option.id}" canonicalType "${maybeCanonicalType.value}" must be a lowercase slug matching ${CANONICAL_TYPE_PATTERN.source}`,
+      };
+    }
+    const maybeSignInHost = Option.fromUndefinedOr(option.declaration.signInHost);
+    if (Option.isSome(maybeSignInHost) && Option.isNone(sitePageUrl({ host: maybeSignInHost.value, pathSegments: [] }))) {
+      return {
+        valid: false,
+        reason: `connection option "${option.id}" signInHost "${maybeSignInHost.value}" is no site's host name`,
+      };
+    }
   }
   return { valid: true };
 };
@@ -122,15 +184,20 @@ export const connectionOptionsOf = (signIn: ConnectorSignIn): ReadonlyArray<Conn
     case "NotOffered":
     case "None":
       return [];
-    case "Offered":
+    case "Offered": {
+      const maybeLabel = Option.fromUndefinedOr(signIn.label);
+      const maybeDescription = Option.fromUndefinedOr(signIn.description);
+      const maybeCanonicalType = Option.fromUndefinedOr(signIn.canonicalType);
       return [
         {
           id: DEFAULT_CONNECTION_OPTION_ID,
-          label: "Default",
-          description: "Connect with the default sign-in method.",
+          label: Option.getOrElse(maybeLabel, () => "Default"),
+          description: Option.getOrElse(maybeDescription, () => "Connect with the default sign-in method."),
+          ...Option.match(maybeCanonicalType, { onNone: () => ({}), onSome: (canonicalType) => ({ canonicalType }) }),
           declaration: signIn.declaration,
         },
       ];
+    }
     case "Options":
       return [...signIn.options];
   }

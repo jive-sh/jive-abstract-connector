@@ -5,12 +5,17 @@
  */
 export type { Connect, ConnectFailed, ConnectHost, ConnectPage, Credential } from "./internal/public/connect";
 export {
+  CANONICAL_TYPE_PATTERN,
+  canonicalTypeOf,
   CONNECTION_OPTION_ID_PATTERN,
   CONNECTOR_INPUT_MAX_LENGTH,
   CONNECTOR_OAUTH_CALLBACK_PATH,
   connectionOptionsOf,
   ConnectorSignInResultSchema,
+  DEFAULT_CANONICAL_TYPE,
   DEFAULT_CONNECTION_OPTION_ID,
+  formatCanonicalConnectionId,
+  isValidCanonicalType,
   isValidConnectionOptionId,
   validateConnectionOptions,
   type ConnectorConnectDeclaration,
@@ -25,6 +30,20 @@ export {
   type ConnectorSignInSteps,
   type InteractiveSignInKind,
 } from "./internal/public/declaration";
+export {
+  buildFlatSetupSteps,
+  flatSetupStepDescriptor,
+  flatSetupStepKind,
+  organizationPasskeyStepDescriptor,
+  organizationSshKeyStepDescriptor,
+  setupStepAppliesToMethod,
+  setupStepDescriptor,
+  type BuildFlatSetupStepsInput,
+  type BuildFlatSetupStepsOption,
+  type FlatSetupStepDescriptor,
+  type FlatSetupStepKind,
+  type SetupStepDescriptor,
+} from "./internal/public/setup-flow";
 export {
   decodeWebhookIngressDescriptor,
   edgeVerificationRulesOf,
@@ -168,6 +187,7 @@ export {
   serializedConnectionOption,
   serializedConnectorInput,
   serializeProviderSchemas,
+  serializeSetupStepDescriptors,
   webhookReceiveArgs,
   webhookReceiveResult,
   type ConnectorComponentApi,

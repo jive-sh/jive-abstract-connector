@@ -77,10 +77,12 @@ import {
   serializeConnectionOptions,
   serializedConnectionOption,
   serializeProviderSchemas,
+  serializeSetupStepDescriptors,
   webhookReceiveArgs,
   webhookReceiveResult,
 } from "./provider-schema";
 import { openCredential, sealCredential, type SealingFailure } from "./sealing";
+import { assertValidSetupStepMethods, setupStepAppliesToMethod, setupStepDescriptor } from "./setup-flow";
 import { ScopedIssuance } from "./system";
 import type {
   ConnectorDataModel,
@@ -218,6 +220,7 @@ const own = {
   releaseRefresh: makeFunctionReference<"mutation", Infer<typeof releaseRefreshArgs>, void>("connection:releaseRefresh"),
   reseal: makeFunctionReference<"mutation", Infer<typeof resealArgs>, Infer<typeof resealResult>>("connection:reseal"),
   status: makeFunctionReference<"query", Infer<typeof statusArgs>, Infer<typeof statusResult>>("connection:status"),
+  forOrganization: makeFunctionReference<"query", { organization: string }, Array<Infer<typeof connectedAccount>>>("connection:forOrganization"),
   expireSignIn: makeFunctionReference<"mutation", Infer<typeof expireSignInArgs>, void>("connection:expireSignIn"),
   recordSetupStep: makeFunctionReference<"mutation", Infer<typeof setupStepArgs>, void>("connection:recordSetupStep"),
 };
@@ -411,7 +414,6 @@ function buildConnector<
       return options;
     },
   });
-  const serializedOptions = serializeConnectionOptions(declaredConnectionOptions);
   const optionIds = declaredConnectionOptions.map(({ id }) => id);
   const maybeOnlyMethod = optionIds.length === 1 ? Arr.head(optionIds) : Option.none<string>();
   const methodOf = (found: StoredConnection) =>
@@ -419,6 +421,22 @@ function buildConnector<
       Option.match(input.maybeLegacyMethod, { onNone: () => maybeOnlyMethod, onSome: (legacyMethod) => legacyMethod(found.account) }),
     );
   const setupSteps = isLocalSystem(system) ? [] : system.setupSteps;
+  if (new Set(setupSteps.map(({ step }) => step)).size !== setupSteps.length) throw new Error("two setup steps of one connector have the same name");
+  for (const declared of setupSteps) {
+    const maybeMethods = Option.fromUndefinedOr(declared.methods);
+    if (Option.isSome(maybeMethods)) {
+      assertValidSetupStepMethods(declared.step, maybeMethods.value);
+      if (optionIds.length > 0) {
+        for (const method of maybeMethods.value) {
+          if (!optionIds.includes(method)) {
+            throw new Error(`the setup step "${declared.step}" references unknown connection option "${method}"; valid options: ${optionIds.join(", ")}`);
+          }
+        }
+      }
+    }
+  }
+  const serializedSetupStepDescriptors = serializeSetupStepDescriptors(setupSteps);
+  const serializedOptions = serializeConnectionOptions(declaredConnectionOptions, serializedSetupStepDescriptors);
   const refusals = isLocalSystem(system) ? {} : system.refusals;
   const types = new Map<string, AnyType>();
   const typeByProviderAndName = new Map<string, AnyType>();
@@ -473,7 +491,6 @@ function buildConnector<
       }
     }
   }
-  if (new Set(setupSteps.map(({ step }) => step)).size !== setupSteps.length) throw new Error("two setup steps of one connector have the same name");
   /** Each resource type a sign-in may request, in the providers' order: the single list every other list here follows. */
   const resourceTypes: ReadonlyArray<{
     readonly provider: string;
@@ -966,15 +983,17 @@ function buildConnector<
 
   const stepNamed = (step: string) => Arr.findFirst(setupSteps, (declared) => declared.step === step);
 
-  /** Each step the system declares, as this organization has it on one account. */
+  /** Each step the system declares that applies to this account's connection method, as this organization has it. */
   async function setupOf(ctx: ReadCtx, found: StoredConnection, organization: string): Promise<Array<SetupStepState>> {
-    if (setupSteps.length === 0) return [];
-    const needsPasskeySigner = setupSteps.some((declared) => declared._tag === "OrganizationPasskey");
+    const maybeMethod = methodOf(found);
+    const applicableSteps = setupSteps.filter((declared) => setupStepAppliesToMethod(declared, maybeMethod));
+    if (applicableSteps.length === 0) return [];
+    const needsPasskeySigner = applicableSteps.some((declared) => declared._tag === "OrganizationPasskey");
     const [maybeSigner, completed] = await Promise.all([
       needsPasskeySigner ? signerOf(ctx, organization) : Promise.resolve(Option.none()),
       completedStepsOf(ctx, found._id, organization),
     ]);
-    return setupSteps.map((declared): SetupStepState => {
+    return applicableSteps.map((declared): SetupStepState => {
       const maybeDone = Arr.findFirst(completed, (one) => one.step === declared.step);
       const done = Option.match(maybeDone, { onNone: () => ({}), onSome: ({ completedAt }) => ({ completedAt }) });
       if (declared._tag === "OrganizationPasskey") {
@@ -1233,6 +1252,14 @@ function buildConnector<
     }
     const found = await ctx.runQuery(own.status, { connection: id, organization });
     if (found.status !== "connected") return found;
+    if (Option.isSome(Option.fromUndefinedOr(declared.methods))) {
+      const accounts = await ctx.runQuery(own.forOrganization, { organization });
+      const maybeAccount = Arr.findFirst(accounts, (one) => one.connection === id);
+      if (Option.isNone(maybeAccount)) return { status: "missing" };
+      if (!setupStepAppliesToMethod(declared, Option.fromUndefinedOr(maybeAccount.value.method))) {
+        return refusedBecause(`the setup step "${step}" does not apply to this connection`);
+      }
+    }
     const current = await openCurrent({ ctx, connection: id, read: () => storedOf(ctx, { connection: id, organization }) });
     if (isRefused(current)) return current;
     const { token, secrets } = current.opened;
@@ -1453,6 +1480,12 @@ function buildConnector<
       args: {},
       returns: v.array(serializedConnectionOption),
       handler: async () => serializedOptions,
+    }),
+    /** The setup steps the connector declares across its connection methods, for dynamic UI and CLI flow discovery. */
+    setupSteps: query({
+      args: {},
+      returns: v.array(setupStepDescriptor),
+      handler: async () => serializedSetupStepDescriptors,
     }),
     /** Ends the credential at the system, then forgets it and every grant on it. Failing to end it keeps the connection, to be tried again. */
     disconnect: action({
@@ -1770,7 +1803,9 @@ function buildConnector<
       returns: v.null(),
       handler: async (ctx, { connection: connectionId, organization, step }) => {
         const maybeConnection = await connectionOf(ctx, connectionId, organization);
-        if (Option.isNone(maybeConnection) || Option.isNone(stepNamed(step))) return;
+        const maybeStep = stepNamed(step);
+        if (Option.isNone(maybeConnection) || Option.isNone(maybeStep)) return;
+        if (!setupStepAppliesToMethod(maybeStep.value, methodOf(maybeConnection.value.found))) return;
         const id = maybeConnection.value.found._id;
         const isDone = (await completedStepsOf(ctx, id, organization)).some((one) => one.step === step);
         if (!isDone) await ctx.db.insert("completedSetupSteps", { connection: id, organization, step, completedAt: Date.now() });

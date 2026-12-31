@@ -178,6 +178,52 @@ describe("the jive.connector block, from a built connector's modules", () => {
     expect(Schema.is(ConnectorIdentitySchema)(exampleConnectorIdentity)).toBe(true);
   });
 
+  test("validates optional canonicalType, signInHost, deviceCodeHasUserCode, and Offered label/description metadata", () => {
+    const npmLikeIdentity = {
+      system: "npm",
+      name: "npm",
+      reach: "account" as const,
+      passkeySites: ["www.npmjs.com"],
+      signIn: {
+        _tag: "Offered" as const,
+        label: "npm account",
+        description: "Sign in to your npm account",
+        canonicalType: "npm-account",
+        declaration: {
+          signInHost: "npmjs.com",
+          deviceCodeHasUserCode: false,
+          inputs: [],
+          steps: [{ kind: "device-code" as const }, { kind: "done" as const }],
+        },
+      },
+    };
+    expect(Schema.is(ConnectorIdentitySchema)(npmLikeIdentity)).toBe(true);
+    expect(connectorManifestOf({ entry: { npmLikeIdentity }, component })).toEqual(
+      Result.succeed({
+        identity: "npmLikeIdentity",
+        component: "github",
+        environment: ["CONNECTION_KEY", "REQUIRE_ACCOUNT_ACTIVATION", "GITHUB_API_URL"],
+      }),
+    );
+
+    const invalidCases = [
+      { ...npmLikeIdentity, signIn: { ...npmLikeIdentity.signIn, canonicalType: "Bad_Type" } },
+      { ...npmLikeIdentity, signIn: { ...npmLikeIdentity.signIn, label: "  " } },
+      { ...npmLikeIdentity, signIn: { ...npmLikeIdentity.signIn, description: "" } },
+      {
+        ...npmLikeIdentity,
+        signIn: { ...npmLikeIdentity.signIn, declaration: { ...npmLikeIdentity.signIn.declaration, signInHost: "https://npmjs.com" } },
+      },
+      {
+        ...npmLikeIdentity,
+        signIn: { ...npmLikeIdentity.signIn, declaration: { ...npmLikeIdentity.signIn.declaration, signInHost: "NPMJS.COM" } },
+      },
+    ];
+    for (const invalid of invalidCases) {
+      expect(Schema.is(ConnectorIdentitySchema)(invalid)).toBe(false);
+    }
+  });
+
   test("emits validated webhookIngress when declared on identity and fails loudly on invalid webhookIngress", () => {
     const githubWebhookIngress: WebhookIngressDescriptor = {
       connector: "github",

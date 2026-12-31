@@ -10,6 +10,7 @@ export const {
   types,
   schema,
   options,
+  setupSteps,
   disconnect,
   forget,
   allow,

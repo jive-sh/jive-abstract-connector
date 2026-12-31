@@ -515,6 +515,99 @@ describe("an organization SSH key setup step", () => {
     expect(await statusOf(id, "org")).toEqual(CONNECTED);
     expect(await statusOf(id, "other-org")).toEqual({ _tag: "SetupIncomplete", missing: ["sshKey"] });
   });
+
+  test("scopes setup steps by connection method across forOrganization, completeSetupStep, startSetupStep, pollSetupStep, and recordSetupStep", async () => {
+    const methodOptions = [
+      {
+        id: "personal-account",
+        label: "Personal account",
+        description: "Personal OAuth sign-in",
+        declaration: { inputs: [], steps: [{ kind: "device-code" as const }, { kind: "done" as const }] },
+      },
+      {
+        id: "jive-app",
+        label: "Jive App",
+        description: "App installation",
+        declaration: { inputs: [], steps: [{ kind: "oauth-pkce" as const }, { kind: "done" as const }] },
+      },
+    ] as const;
+
+    let automationCalls = 0;
+    const scopedSshStep = organizationSshKeyStep<string>({
+      step: "sshKey",
+      host: SAMPLE_SITE,
+      keyTitle: ({ organization }) => `Jive - ${organization}`,
+      instructions: ({ organization }) => `Add ${organization}'s SSH key`,
+      pagePathSegmentsOf: () => Option.some(["settings", "ssh", "new"]),
+      methods: ["personal-account"],
+      prove: ({ sshPublicKey }) =>
+        Effect.suspend(() => {
+          seenKeys.push(sshPublicKey);
+          return Option.contains(maybeAcceptedKey, sshPublicKey) ? Effect.void : Effect.fail(failure("missing key"));
+        }),
+      automate: {
+        start: () =>
+          Effect.sync(() => {
+            automationCalls += 1;
+            return completed;
+          }),
+        poll: () =>
+          Effect.sync(() => {
+            automationCalls += 1;
+            return completed;
+          }),
+      },
+    });
+
+    expect(() =>
+      defineConnector({
+        providers: [sampleHost],
+        connectionOptions: methodOptions,
+        system: { ...sampleSystem, setupSteps: [{ ...sshStep, methods: ["unknown-option"] }] },
+        requireAccountActivation: () => false,
+      }),
+    ).toThrow('unknown connection option "unknown-option"');
+
+    expect(() =>
+      defineConnector({
+        providers: [sampleHost],
+        connectionOptions: methodOptions,
+        system: { ...sampleSystem, setupSteps: [{ ...sshStep, methods: [] }] },
+        requireAccountActivation: () => false,
+      }),
+    ).toThrow("non-empty array");
+
+    const scopedConnector = defineConnector({
+      providers: [sampleHost],
+      connectionOptions: methodOptions,
+      system: { ...sampleSystem, setupSteps: [scopedSshStep] },
+      requireAccountActivation: () => false,
+    });
+    use(startBackend({ "/convex/connection.ts": async () => scopedConnector.connection }));
+
+    const personalId = await on.connect("lasting", { method: "personal-account" });
+    const appId = await on.connect("second", { method: "jive-app" });
+
+    expect(await statusOf(personalId)).toEqual({ _tag: "SetupIncomplete", missing: ["sshKey"] });
+    expect((await accountOf(personalId)).setup).toHaveLength(1);
+    expect(await statusOf(appId)).toEqual(CONNECTED);
+    expect((await accountOf(appId)).setup).toEqual([]);
+
+    const inapplicable = { status: "refused", reason: 'the setup step "sshKey" does not apply to this connection' };
+    expect(await completeSsh(appId, { sshPublicKey: SSH_KEY })).toEqual(inapplicable);
+    expect(await t.action(start, argsFor(appId))).toEqual(inapplicable);
+    expect(await t.action(poll, { ...argsFor(appId), requestId: "req-1" })).toEqual(inapplicable);
+    expect(seenKeys).toEqual([]);
+    expect(automationCalls).toBe(0);
+
+    await t.mutation(mutation("connection:recordSetupStep"), { connection: appId, organization: "org", step: "sshKey" });
+    expect(await completedSteps()).toEqual([]);
+
+    maybeAcceptedKey = Option.some(SSH_KEY);
+    expect(await completeSsh(personalId, { sshPublicKey: SSH_KEY })).toEqual(completed);
+    expect(seenKeys).toEqual([SSH_KEY]);
+    expect(await statusOf(personalId)).toEqual(CONNECTED);
+  });
 });
 
 describe("the organization's passkey", () => {
