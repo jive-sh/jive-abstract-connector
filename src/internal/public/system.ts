@@ -307,6 +307,11 @@ export type SystemPollEventsResult =
     }
   | Refused;
 
+interface BeforeEndHandler<Token> {
+  /** Disconnect waits for cleanup with the open credential. A cleanup failure must never prevent revocation. */
+  readonly beforeEnd: (input: Pick<SystemCall<Token>, "ctx" | "connection" | "token">) => Effect.Effect<void, SystemFailure>;
+}
+
 interface ReceiveWebhookHandler {
   /**
    * Optional inbound webhook receiver invoked by `events.receive`. Verifies provider-specific symmetric signatures (e.g.
@@ -328,7 +333,7 @@ type OptionalKeys<Fields extends object> = Schema.Struct<{
   readonly [Key in keyof Fields]: Schema.optionalKey<Schema.declare<Fields[Key]>>;
 }>["Type"];
 
-type OptionalEventHandlers<PollCall> = OptionalKeys<ReceiveWebhookHandler & PollEventsHandler<PollCall>>;
+type EventHandlers<PollCall> = ReceiveWebhookHandler & PollEventsHandler<PollCall>;
 
 /**
  * Everything a connector is for one system: one account, one credential, whose `Token` only this code sees, the
@@ -338,7 +343,7 @@ export interface ConnectorSystem<
   Providers extends ReadonlyArray<ProviderDefinition>,
   Token,
   DataModel extends GenericDataModel = ConnectorDataModel,
-> extends OptionalEventHandlers<SystemCall<Token>> {
+> extends OptionalKeys<EventHandlers<SystemCall<Token>> & BeforeEndHandler<Token>> {
   /** The system's name, as a connection records it: "github". */
   readonly system: string;
   /**
@@ -418,7 +423,7 @@ export interface ConnectorSystem<
 export interface LocalConnectorSystem<
   Providers extends ReadonlyArray<ProviderDefinition>,
   DataModel extends GenericDataModel = ConnectorDataModel,
-> extends OptionalEventHandlers<SystemLocalCall> {
+> extends OptionalKeys<EventHandlers<SystemLocalCall>> {
   readonly auth: "none";
   /** The system's name, as a connection records it: "workpool-convex". */
   readonly system: string;

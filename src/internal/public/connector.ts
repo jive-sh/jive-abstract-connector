@@ -1480,6 +1480,16 @@ function buildConnector<
             if ((await ctx.runMutation(own.forget, { connection: args.connection, was: read.sealed })) === "replaced") continue;
             return { status: "disconnected" as const, notEnded: opened.reason };
           }
+          const maybeBeforeEnd = Option.fromUndefinedOr(system.beforeEnd);
+          if (Option.isSome(maybeBeforeEnd)) {
+            const cleanup = { ctx, connection: args.connection, token: opened.token };
+            // Cleanup is best effort. Never relay a failure that could contain a connector's own secrets.
+            await runSystem(
+              "cleaning up the connection",
+              () => "connection cleanup failed",
+              () => maybeBeforeEnd.value.call(system, cleanup),
+            );
+          }
           const maybeNotEnded = await end(opened);
           if (Option.isSome(maybeNotEnded)) return maybeNotEnded.value;
           // Another sign-in stored meanwhile is still valid, so it is ended before it is forgotten.

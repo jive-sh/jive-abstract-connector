@@ -447,6 +447,14 @@ The connector's code is trusted: its `ctx` can invoke its component's internal s
 is lost, an owner can disconnect with `forgetUnreadable: true`; the `notEnded` answer warns that the credential may
 still be valid at the provider. Ordinary disconnect refuses instead of silently forgetting an unreadable credential.
 
+### Cleanup before disconnect
+
+Use the optional `system.beforeEnd({ ctx, connection, token })` hook to revoke credentials or delete rows your connector
+created for that connection. It receives the component's `SystemCtx`, the connection ID and the open sign-in token.
+`connection.disconnect` waits for cleanup, then calls `end({ token })` even if cleanup fails or times out.
+Make cleanup safe to repeat if disconnect retries. Replacing a credential or detaching an organization from a shared
+sign-in skips the hook.
+
 ### Cleanup after a grant ends
 
 For cleanup that the connector owns, call `connector.maintainStoredResource(ctx, { connection, organization, resourceType, id }, run)`

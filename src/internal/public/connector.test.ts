@@ -1092,6 +1092,89 @@ describe("the follow-up security review", () => {
   });
 });
 
+describe("beforeEnd", () => {
+  const withCleanup = (beforeEnd: NonNullable<typeof sampleSystem.beforeEnd>) => {
+    const connector = defineConnector({ providers: [sampleHost], system: { ...sampleSystem, beforeEnd }, requireAccountActivation: () => false });
+    return callsOn(startBackend({ "/convex/connection.ts": async () => connector.connection }));
+  };
+
+  test("disconnect waits for cleanup with the connection still present and its token still valid", async () => {
+    const valid = new Set<string>([sampleToken]);
+    behaviour.end = ({ token }) => {
+      valid.delete(token);
+      return usual.end({ token });
+    };
+    const on = withCleanup(({ ctx, connection, token }) =>
+      Effect.promise(async () => {
+        const current = await ctx.runQuery(query("connection:status"), { connection, organization: "org" });
+        calls.push({ name: "beforeEnd", token, input: { connection, current, valid: valid.has(token) } });
+      }),
+    );
+    const id = await on.connect("lasting");
+    await on.allow(id, reads("*"));
+    expect(await on.disconnect(id)).toEqual({ status: "disconnected" });
+    expect(calls).toMatchObject([
+      { name: "beforeEnd", token: sampleToken, input: { connection: id, current: { status: "connected" }, valid: true } },
+      { name: "end", token: sampleToken },
+    ]);
+    expect(valid.has(sampleToken)).toBe(false);
+    expect(await on.connections()).toEqual([]);
+    expect(await on.grants()).toEqual([]);
+  });
+
+  const thrown = () => {
+    throw new Error(sampleBlob);
+  };
+  test.each([
+    { name: "a SystemFailure", fail: () => Effect.fail(failure(sampleToken)) },
+    { name: "a defect", fail: () => Effect.die(sampleToken) },
+    { name: "a synchronous throw", fail: thrown },
+  ])("disconnect still revokes and forgets the connection and grants after $name in cleanup", async ({ fail }) => {
+    const on = withCleanup(({ connection, token }) => {
+      calls.push({ name: "beforeEnd", token, input: { connection } });
+      return fail();
+    });
+    const id = await on.connect("lasting");
+    await on.allow(id, reads("*"));
+    expect(await on.disconnect(id)).toEqual({ status: "disconnected" });
+    expect(calls).toEqual([
+      { name: "beforeEnd", token: sampleToken, input: { connection: id } },
+      { name: "end", token: sampleToken, input: {} },
+    ]);
+    expect(await on.connections()).toEqual([]);
+    expect(await on.grants()).toEqual([]);
+  });
+
+  const recordCleanup = ({ token }: { readonly token: string }) =>
+    Effect.sync(() => {
+      calls.push({ name: "beforeEnd", token, input: {} });
+    });
+
+  test("a failed end keeps the connection and grants for another disconnect attempt", async () => {
+    const on = withCleanup(recordCleanup);
+    const id = await on.connect("lasting");
+    await on.allow(id, reads("*"));
+    behaviour.end = () => Effect.fail(failure("revocation refused"));
+    expect(await on.disconnect(id)).toEqual({ status: "refused", reason: "revocation refused" });
+    expect(await on.connections()).toHaveLength(1);
+    expect(await on.grants()).toHaveLength(1);
+    behaviour.end = usual.end;
+    expect(await on.disconnect(id)).toEqual({ status: "disconnected" });
+    expect(calls.map(({ name }) => name)).toEqual(["beforeEnd", "beforeEnd", "end"]);
+  });
+
+  test("replacing a credential and detaching a shared sign-in skip cleanup", async () => {
+    const on = withCleanup(recordCleanup);
+    const shared = connectedIn(await on.share("lasting", [{ organization: "org", reach: ["acme"] }], "owner"));
+    expect(await on.disconnect(shared.connection)).toEqual({ status: "disconnected" });
+    const id = await on.connect("lasting");
+    behaviour.exchange = () =>
+      Effect.succeed({ covers: REQUESTED, account: { id: "account-of-lasting", name: "Sample" }, credential: lasting(sampleSecondToken) });
+    expect(await on.connect("second")).toBe(id);
+    expect(calls).toEqual([{ name: "end", token: sampleToken, input: {} }]);
+  });
+});
+
 describe("a connection's life", () => {
   const Listed = Schema.Array(Schema.Struct({ connection: Schema.String, account: Schema.Struct({ id: Schema.String }) }));
   const listed = async () => Schema.decodeUnknownSync(Listed)(await t.query(query("connection:forOrganization"), { organization: "org" }));
@@ -1280,11 +1363,11 @@ describe("a connection's life", () => {
     expect((await callsOn(t).stored()).sealed).toBe(replaced);
   });
 
-  test("disconnecting ends the credential at the system, then forgets it and its grants", async () => {
+  test("without beforeEnd, disconnecting ends the credential at the system, then forgets it and its grants", async () => {
     const id = await connect();
     await allow(id, READER.holder, reads("*"));
     expect(await t.action(action("connection:disconnect"), { connection: id, organization: "org" })).toEqual({ status: "disconnected" });
-    expect(calls).toMatchObject([{ name: "end", token: sampleToken }]);
+    expect(calls).toEqual([{ name: "end", token: sampleToken, input: {} }]);
     expect(
       await t.run(async (ctx) => ({
         connections: await ctx.db.query("connections").withIndex("by_creation_time").take(256),
