@@ -1,21 +1,54 @@
 import { Schema } from "effect";
 import type { OptionalWebhookIngressField } from "./webhook-ingress";
 
-/** The data-only form of a named jive create input, with choices already computed. Never collect credentials here. */
-export interface ConnectorInput {
-  readonly name: string;
-  readonly input: { readonly _tag: "FreeText" } | { readonly _tag: "Choice"; readonly options: ReadonlyArray<string> };
-}
+/** Maximum accepted length in characters for a single connect input value (16 KiB, enough for RSA PEM private keys). */
+export const CONNECTOR_INPUT_MAX_LENGTH = 16_384;
+
+type Flat<T> = { readonly [Key in keyof T]: T[Key] };
+
+export const OptionalConnectorInputMetadata = Schema.Struct({
+  /** Human-readable prompt label (defaults to `name` when omitted). */
+  label: Schema.optionalKey(Schema.String),
+  /** Plain-language guidance shown before prompting for this input. */
+  description: Schema.optionalKey(Schema.String),
+  /** Whether the user may leave this input empty / omit it. */
+  optional: Schema.optionalKey(Schema.Boolean),
+  /** Whether the input holds sensitive material (masked in CLI/UI prompts, never echoed or logged). */
+  secret: Schema.optionalKey(Schema.Boolean),
+  /** Whether the value may be read from a local file path (e.g. `@/path/to/file.pem` or path in CLI). */
+  file: Schema.optionalKey(Schema.Boolean),
+  /** Whether the value may span multiple lines (e.g. PEM-encoded private keys). */
+  multiline: Schema.optionalKey(Schema.Boolean),
+});
+
+/** The data-only form of a named connect input, with choices and optional guided-prompt metadata. */
+export type ConnectorInput = Flat<
+  {
+    readonly name: string;
+    readonly input: { readonly _tag: "FreeText" } | { readonly _tag: "Choice"; readonly options: ReadonlyArray<string> };
+  } & typeof OptionalConnectorInputMetadata.Type
+>;
 
 export type InteractiveSignInKind = "device-code" | "oauth-pkce";
 
 /** A supported sign-in method, in the order the server returns its steps. */
 export type ConnectorSignInSteps = readonly [{ readonly kind: InteractiveSignInKind }, { readonly kind: "done" }] | readonly [{ readonly kind: "done" }];
 
-export interface ConnectorConnectDeclaration {
-  readonly inputs: ReadonlyArray<ConnectorInput>;
-  readonly steps: ConnectorSignInSteps;
-}
+export const OptionalConnectDeclarationMetadata = Schema.Struct({
+  /**
+   * Optional multi-line setup guidance shown before prompting for inputs.
+   * Supports `{{webhookUrl}}`, `{{edgeWebhookUrl}}`, and `{{organization}}` placeholders substituted by the
+   * organization's server when presenting connection options.
+   */
+  instructions: Schema.optionalKey(Schema.String),
+});
+
+export type ConnectorConnectDeclaration = Flat<
+  {
+    readonly inputs: ReadonlyArray<ConnectorInput>;
+    readonly steps: ConnectorSignInSteps;
+  } & typeof OptionalConnectDeclarationMetadata.Type
+>;
 
 /** Lowercase slug pattern for connection option IDs (e.g. "personal-account", "jive-app"). */
 export const CONNECTION_OPTION_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -108,8 +141,6 @@ export const connectionOptionsOf = (signIn: ConnectorSignIn): ReadonlyArray<Conn
  * host account that owns the organization's repositories, for a system whose names are that host's owners.
  */
 export type ConnectorReach = "account" | "repositoryOwner";
-
-type Flat<T> = { readonly [Key in keyof T]: T[Key] };
 
 /**
  * What a connector package declares about itself. The organization's server applies it without asking which system the

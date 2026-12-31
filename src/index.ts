@@ -6,6 +6,7 @@
 export type { Connect, ConnectFailed, ConnectHost, ConnectPage, Credential } from "./internal/public/connect";
 export {
   CONNECTION_OPTION_ID_PATTERN,
+  CONNECTOR_INPUT_MAX_LENGTH,
   CONNECTOR_OAUTH_CALLBACK_PATH,
   connectionOptionsOf,
   ConnectorSignInResultSchema,

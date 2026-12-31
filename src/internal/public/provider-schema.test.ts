@@ -874,6 +874,81 @@ describe("connection.options and multi-option connection.request", () => {
     });
   });
 
+  test("serializes optional guided instructions and input metadata while keeping legacy options byte-identical", async () => {
+    const guidedOption: connectorPackage.ConnectorConnectionOption = {
+      id: "custom-app",
+      label: "Custom GitHub App",
+      description: "Connect your own GitHub App",
+      declaration: {
+        instructions: "Configure webhook URL to {{webhookUrl}} and generate a private key.",
+        inputs: [
+          { name: "appId", input: { _tag: "FreeText" }, label: "GitHub App ID", description: "Numeric App ID" },
+          {
+            name: "privateKey",
+            input: { _tag: "FreeText" },
+            label: "Private key (.pem)",
+            description: "Path to .pem file or PEM text",
+            secret: true,
+            file: true,
+            multiline: true,
+          },
+          {
+            name: "webhookSecret",
+            input: { _tag: "FreeText" },
+            label: "Webhook secret",
+            optional: true,
+            secret: true,
+          },
+        ],
+        steps: [{ kind: "done" }],
+      },
+    };
+    const multi = connectorPackage.defineConnector({
+      providers: [sampleHost],
+      connectionOptions: [PERSONAL_OPTION, guidedOption],
+      system: sampleSystem,
+      requireAccountActivation: () => false,
+    });
+    const t = startBackend({ "/convex/connection.ts": async () => multi.connection });
+    const options = await t.query(query("connection:options"), {});
+    expect(options).toEqual([
+      {
+        id: "personal-account",
+        label: "Personal account",
+        description: "Sign in with OAuth device authorization",
+        inputs: [],
+        steps: [{ kind: "device-code" }, { kind: "done" }],
+      },
+      {
+        id: "custom-app",
+        label: "Custom GitHub App",
+        description: "Connect your own GitHub App",
+        instructions: "Configure webhook URL to {{webhookUrl}} and generate a private key.",
+        inputs: [
+          { name: "appId", input: { _tag: "FreeText" }, label: "GitHub App ID", description: "Numeric App ID" },
+          {
+            name: "privateKey",
+            input: { _tag: "FreeText" },
+            label: "Private key (.pem)",
+            description: "Path to .pem file or PEM text",
+            secret: true,
+            file: true,
+            multiline: true,
+          },
+          {
+            name: "webhookSecret",
+            input: { _tag: "FreeText" },
+            label: "Webhook secret",
+            optional: true,
+            secret: true,
+          },
+        ],
+        steps: [{ kind: "done" }],
+      },
+    ]);
+    expect(connectorPackage.CONNECTOR_INPUT_MAX_LENGTH).toBe(16_384);
+  });
+
   test("defineConnector throws at startup on invalid connectionOptions", () => {
     expect(() =>
       connectorPackage.defineConnector({

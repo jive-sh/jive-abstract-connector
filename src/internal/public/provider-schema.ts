@@ -1,6 +1,6 @@
 import type { FunctionReference } from "convex/server";
 import { v, type Infer } from "convex/values";
-import { Option, Predicate, Result } from "effect";
+import { Option, Predicate, Record, Result } from "effect";
 import {
   caller,
   connection,
@@ -110,6 +110,12 @@ export interface ConnectorProviderSchema {
 export const serializedConnectorInput = v.object({
   name: v.string(),
   input: v.union(v.object({ _tag: v.literal("FreeText") }), v.object({ _tag: v.literal("Choice"), options: v.array(v.string()) })),
+  label: v.optional(v.string()),
+  description: v.optional(v.string()),
+  optional: v.optional(v.boolean()),
+  secret: v.optional(v.boolean()),
+  file: v.optional(v.boolean()),
+  multiline: v.optional(v.boolean()),
 });
 
 /** Convex validator for one connection option returned by `connection.options`. */
@@ -117,6 +123,7 @@ export const serializedConnectionOption = v.object({
   id: v.string(),
   label: v.string(),
   description: v.string(),
+  instructions: v.optional(v.string()),
   inputs: v.array(serializedConnectorInput),
   steps: v.array(v.object({ kind: v.union(v.literal("device-code"), v.literal("oauth-pkce"), v.literal("done")) })),
 });
@@ -180,9 +187,22 @@ export function serializeConnectionOptions(options: ReadonlyArray<ConnectorConne
     id,
     label,
     description,
-    inputs: declaration.inputs.map(({ name, input }) => ({
-      name,
-      input: input._tag === "Choice" ? { _tag: "Choice" as const, options: [...input.options] } : { _tag: "FreeText" as const },
+    ...Record.getSomes({
+      instructions: Option.fromUndefinedOr(declaration.instructions),
+    }),
+    inputs: declaration.inputs.map((entry) => ({
+      name: entry.name,
+      input: entry.input._tag === "Choice" ? { _tag: "Choice" as const, options: [...entry.input.options] } : { _tag: "FreeText" as const },
+      ...Record.getSomes({
+        label: Option.fromUndefinedOr(entry.label),
+        description: Option.fromUndefinedOr(entry.description),
+      }),
+      ...Record.getSomes({
+        optional: Option.fromUndefinedOr(entry.optional),
+        secret: Option.fromUndefinedOr(entry.secret),
+        file: Option.fromUndefinedOr(entry.file),
+        multiline: Option.fromUndefinedOr(entry.multiline),
+      }),
     })),
     steps: declaration.steps.map(({ kind }) => ({ kind })),
   }));

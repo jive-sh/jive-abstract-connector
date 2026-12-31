@@ -36,6 +36,12 @@ const ConnectorInputSchema = Schema.Struct({
     Schema.Struct({ _tag: Schema.Literal("FreeText") }),
     Schema.Struct({ _tag: Schema.Literal("Choice"), options: Schema.Array(Schema.String) }),
   ]),
+  label: Schema.optionalKey(Schema.String),
+  description: Schema.optionalKey(Schema.String),
+  optional: Schema.optionalKey(Schema.Boolean),
+  secret: Schema.optionalKey(Schema.Boolean),
+  file: Schema.optionalKey(Schema.Boolean),
+  multiline: Schema.optionalKey(Schema.Boolean),
 });
 
 const ConnectorSignInStepsSchema = Schema.Union([
@@ -44,6 +50,7 @@ const ConnectorSignInStepsSchema = Schema.Union([
 ]);
 
 const ConnectorConnectDeclarationSchema = Schema.Struct({
+  instructions: Schema.optionalKey(Schema.String),
   inputs: Schema.Array(ConnectorInputSchema),
   steps: ConnectorSignInStepsSchema,
 });
