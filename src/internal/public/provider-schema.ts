@@ -190,10 +190,7 @@ export const resolveArgs = v.object({
 });
 
 /** Result returned by a resource type's standard `resolve` action (before connector-boundary `refused`). */
-export const resolveResult = v.union(
-  v.object({ status: v.literal("resolved"), immutableId: v.string() }),
-  v.object({ status: v.literal("not_found") }),
-);
+export const resolveResult = v.union(v.object({ status: v.literal("resolved"), immutableId: v.string() }), v.object({ status: v.literal("not_found") }));
 
 /** Arguments for `connection.request`, including the optional connection option `method` ID. */
 export const connectionRequestArgs = v.object({

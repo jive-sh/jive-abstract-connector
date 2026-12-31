@@ -776,6 +776,8 @@ function buildConnector<
     return Predicate.isUndefined(ran.value) ? { status: "maintained" } : refusedBecause(`${doing} gave an unexpected answer`);
   }
 
+  type Finished<Shape extends GenericValidator> = { readonly answer: unknown; readonly validator: Shape | typeof refused } & typeof ScopedIssuance.Type;
+
   /**
    * Checks organization ownership, reach, and enabled resource types for `asked`, then gives the opened token (or local
    * call context for `auth: "none"`) to `run`; what it refuses never reached the system.
@@ -785,10 +787,7 @@ function buildConnector<
     asked: AccessRequest,
     doing: string,
     run: (call: SystemCall<Token> | SystemLocalCall) => Effect.Effect<Answer, SystemError>,
-    finish: (
-      answer: Answer,
-      reach: ReadonlyArray<string>,
-    ) => { readonly answer: unknown; readonly validator: Shape | typeof refused } & typeof ScopedIssuance.Type,
+    finish: (answer: Answer, reach: ReadonlyArray<string>) => Finished<Shape>,
   ): Promise<Infer<Shape> | Refused> {
     const accessArgs = { connection: asked.connection, organization: asked.organization, checks: [...asked.checks] };
     if (isLocalSystem(system)) {
@@ -1680,10 +1679,8 @@ function buildConnector<
 
   const hasResolveFor = (resourceTypeName: string): boolean => {
     const resources: Readonly<Record<string, unknown>> = system.resources;
-    return Option.exists(
-      Record.get(resources, resourceTypeName),
-      (entry) => Predicate.isObject(entry) && Predicate.hasProperty(entry, "resolve") && Predicate.isFunction(entry.resolve),
-    );
+    const maybeEntry = Record.get(resources, resourceTypeName);
+    return Option.exists(maybeEntry, (entry) => Predicate.isObject(entry) && Predicate.hasProperty(entry, "resolve") && Predicate.isFunction(entry.resolve));
   };
 
   /** The standard functions every resource type has, and the type's own operations by name. */

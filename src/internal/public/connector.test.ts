@@ -93,17 +93,14 @@ test("one sign-in serves two organizations, with reach and disconnect local to e
 test("another organization is refused across resource operations and issue, in the words of a missing connection", async () => {
   const id = await connect();
   const missing = { status: "refused", reason: "the connection doesn't exist" };
-  expect(
-    await t.action(action("repositories:create"), { connection: id, organization: "other-org", spec: { organization: "acme", name: "new" } }),
-  ).toEqual(missing);
+  const other = (fn: string, args: Readonly<Record<string, unknown>>) => t.action(action(fn), { connection: id, organization: "other-org", ...args });
+  expect(await other("repositories:create", { spec: { organization: "acme", name: "new" } })).toEqual(missing);
   expect(await get(id, "acme/site", "other-org")).toEqual(missing);
-  expect(await t.action(action("repositories:list"), { connection: id, organization: "other-org", parent: { organization: "acme" } })).toEqual(missing);
-  expect(
-    await t.action(action("repositories:update"), { connection: id, organization: "other-org", id: "acme/site", changes: { name: "x" } }),
-  ).toEqual(missing);
-  expect(await t.action(action("repositories:remove"), { connection: id, organization: "other-org", id: "acme/site" })).toEqual(missing);
-  expect(await t.action(action("repositories:archiveLink"), { connection: id, organization: "other-org", id: "acme/site", ref: "main" })).toEqual(missing);
-  expect(await t.action(action("connection:issue"), { connection: id, organization: "other-org", grant: may("read", "acme/site"), job: JOB })).toEqual(missing);
+  expect(await other("repositories:list", { parent: { organization: "acme" } })).toEqual(missing);
+  expect(await other("repositories:update", { id: "acme/site", changes: { name: "x" } })).toEqual(missing);
+  expect(await other("repositories:remove", { id: "acme/site" })).toEqual(missing);
+  expect(await other("repositories:archiveLink", { id: "acme/site", ref: "main" })).toEqual(missing);
+  expect(await other("connection:issue", { grant: may("read", "acme/site"), job: JOB })).toEqual(missing);
   expect(calls).toEqual([]);
 });
 
@@ -124,9 +121,8 @@ describe("a connection's reach", () => {
   test("refuses what is outside it", async () => {
     const id = await connect();
     expect(await get(id, "other/site")).toMatchObject({ status: "refused", reason: expect.stringContaining("doesn't reach") });
-    expect(await t.action(action("repositories:list"), { connection: id, organization: ORGANIZATION, parent: { organization: "other" } })).toMatchObject({
-      status: "refused",
-    });
+    const listed = await t.action(action("repositories:list"), { connection: id, organization: ORGANIZATION, parent: { organization: "other" } });
+    expect(listed).toMatchObject({ status: "refused" });
     expect(calls).toEqual([]);
   });
 
@@ -505,12 +501,10 @@ describe("an id", () => {
     for (const text of hostile) {
       expect(await get(id, text)).toMatchObject({ status: "refused" });
       expect(await t.action(action("repositories:remove"), { connection: id, organization: ORGANIZATION, id: text })).toMatchObject({ status: "refused" });
-      expect(await t.action(action("repositories:archiveLink"), { connection: id, organization: ORGANIZATION, id: text, ref: "main" })).toMatchObject({
-        status: "refused",
-      });
-      expect(await t.action(action("connection:issue"), { connection: id, organization: ORGANIZATION, grant: may("read", text), job: JOB })).toMatchObject({
-        status: "refused",
-      });
+      const archived = await t.action(action("repositories:archiveLink"), { connection: id, organization: ORGANIZATION, id: text, ref: "main" });
+      expect(archived).toMatchObject({ status: "refused" });
+      const issued = await t.action(action("connection:issue"), { connection: id, organization: ORGANIZATION, grant: may("read", text), job: JOB });
+      expect(issued).toMatchObject({ status: "refused" });
     }
     expect(calls).toEqual([]);
   });
@@ -531,9 +525,8 @@ describe("an id", () => {
 
   test("a listing is under is parsed too", async () => {
     const id = await connect("lasting", ["*"]);
-    expect(
-      await t.action(action("repositories:list"), { connection: id, organization: ORGANIZATION, parent: { organization: "acme/../other" } }),
-    ).toMatchObject({ status: "refused" });
+    const listed = await t.action(action("repositories:list"), { connection: id, organization: ORGANIZATION, parent: { organization: "acme/../other" } });
+    expect(listed).toMatchObject({ status: "refused" });
     expect(calls).toEqual([]);
   });
 });
@@ -541,11 +534,11 @@ describe("an id", () => {
 describe("a call that touches another resource", () => {
   test("an update checks the id it results in", async () => {
     const id = await connect();
-    const rename = (name: string) =>
+    const updateRepository = (name: string) =>
       t.action(action("repositories:update"), { connection: id, organization: ORGANIZATION, id: "acme/site", changes: { name } });
-    expect(await rename("../x")).toMatchObject({ status: "refused" });
+    expect(await updateRepository("../x")).toMatchObject({ status: "refused" });
     expect(calls).toEqual([]);
-    expect(await rename("other")).toMatchObject({ status: "ready" });
+    expect(await updateRepository("other")).toMatchObject({ status: "ready" });
   });
 
   test("an operation checks reach and id validity for each argument that is an id", async () => {
@@ -739,8 +732,9 @@ test("an operation can't take the name of a function or an argument every call h
       requireAccountActivation: () => false,
     });
   expect(withOperation("get", {})).toThrow("every type has");
-  for (const argument of ["id", "organization", "connection", "token", "spec"])
+  for (const argument of ["id", "organization", "connection", "token", "spec"]) {
     expect(withOperation("copy", { [argument]: v.any() })).toThrow("every call has");
+  }
   const type = sampleHost.resourceTypes.repository;
   const preview = type.operations.previewImport;
   for (const argument of ["id", "parts", "organization", "connection", "token", "ctx", "changes", "parent"]) {
@@ -774,9 +768,8 @@ describe("the follow-up security review", () => {
       const first = await connect();
       const second = await connect("second");
       expect(noNull(await preview({ connection: second, id: "Acme" }))).toBe("null");
-      expect(calls).toEqual([
-        { name: "previewImport", token: sampleSecondToken, input: { connection: second, id: "acme", parts: { organization: "Acme" }, spec: { name: "site" } } },
-      ]);
+      const expectedInput = { connection: second, id: "acme", parts: { organization: "Acme" }, spec: { name: "site" } };
+      expect(calls).toEqual([{ name: "previewImport", token: sampleSecondToken, input: expectedInput }]);
       expect(first).not.toBe(second);
     });
 
@@ -801,9 +794,8 @@ describe("the follow-up security review", () => {
       const archive = (id: string) => t.action(action("repositories:archiveLink"), { connection, organization: ORGANIZATION, id, ref: "main" });
       expect(await archive("acme")).toMatchObject({ status: "refused" });
       expect(await archive("acme/site")).toMatchObject({ status: "issued" });
-      expect(
-        await t.action(action("repositories:create"), { connection, organization: ORGANIZATION, spec: { organization: "acme", name: "site" } }),
-      ).toMatchObject({ status: "ready" });
+      const created = await t.action(action("repositories:create"), { connection, organization: ORGANIZATION, spec: { organization: "acme", name: "site" } });
+      expect(created).toMatchObject({ status: "ready" });
     });
   });
 
@@ -827,13 +819,10 @@ describe("the follow-up security review", () => {
       listedIn: { id: organization.id, readId: organization.createdIn.readId, write: () => ({ organization: "other" }) },
     });
     const id = await connect("lasting", ["*"]);
-    expect(
-      await t.action(action("repositories:create"), { connection: id, organization: ORGANIZATION, spec: { organization: "acme", name: "site" } }),
-    ).toEqual({ status: "refused", reason: "that is no repository id" });
-    expect(await t.action(action("repositories:list"), { connection: id, organization: ORGANIZATION, parent: { organization: "acme" } })).toEqual({
-      status: "refused",
-      reason: "that is no repository id",
-    });
+    const badId = { status: "refused", reason: "that is no repository id" };
+    const spec = { organization: "acme", name: "site" };
+    expect(await t.action(action("repositories:create"), { connection: id, organization: ORGANIZATION, spec })).toEqual(badId);
+    expect(await t.action(action("repositories:list"), { connection: id, organization: ORGANIZATION, parent: { organization: "acme" } })).toEqual(badId);
     expect(calls).toEqual([]);
   });
 
@@ -1407,10 +1396,8 @@ describe("requested resources", () => {
     test("refuses a function of a type the connection doesn't enable, before the system", async () => {
       const id = await connect();
       expect(await getTracker(id)).toEqual({ status: "refused", reason: "Issue trackers isn't enabled on this connection" });
-      expect(await t.action(action("connection:issue"), { connection: id, organization: ORGANIZATION, grant: mayTracker("acme"), job: JOB })).toEqual({
-        status: "refused",
-        reason: "Issue trackers isn't enabled on this connection",
-      });
+      const issued = await t.action(action("connection:issue"), { connection: id, organization: ORGANIZATION, grant: mayTracker("acme"), job: JOB });
+      expect(issued).toEqual({ status: "refused", reason: "Issue trackers isn't enabled on this connection" });
       expect(calls).toEqual([]);
       expect(await get(id)).toMatchObject({ status: "found" });
     });
@@ -1486,9 +1473,8 @@ describe("moving a connection to another connector component", () => {
       { system: "sample-merged", organization: "org", reach: ["acme"], resources: [REPOSITORIES, ISSUE_TRACKERS] },
     ]);
     expect((await callsOn(target).stored()).sealed).not.toBe(value["sealed"]);
-    expect(await target.action(action("repositories:get"), { connection: answer.connection, organization: ORGANIZATION, id: "acme/site" })).toMatchObject({
-      status: "found",
-    });
+    const found = await target.action(action("repositories:get"), { connection: answer.connection, organization: ORGANIZATION, id: "acme/site" });
+    expect(found).toMatchObject({ status: "found" });
     expect(calls).toMatchObject([{ name: "get", token: sampleToken }]);
   });
 
@@ -1559,26 +1545,13 @@ describe("resolve and opaque immutable IDs", () => {
     const maybePreviousKey = Option.fromUndefinedOr(process.env["CONNECTION_KEY"]);
     delete process.env["CONNECTION_KEY"];
     try {
-      expect(await t.action(action("repositories:resolve"), { connection: id, organization: ORGANIZATION, name: "Acme/Site" })).toEqual({
-        status: "resolved",
-        immutableId: "acme/site",
-      });
-      expect(await t.action(action("repositories:resolve"), { connection: id, organization: "other-org", name: "acme/site" })).toEqual({
-        status: "refused",
-        reason: "the connection doesn't exist",
-      });
-      expect(await t.action(action("repositories:resolve"), { connection: id, organization: ORGANIZATION, name: "other/site" })).toEqual({
-        status: "refused",
-        reason: 'the connection doesn\'t reach "other"',
-      });
-      expect(await t.action(action("repositories:resolve"), { connection: id, organization: ORGANIZATION, name: "../bad" })).toEqual({
-        status: "refused",
-        reason: "that is no repository id",
-      });
-      expect(await t.action(action("issueTrackers:resolve"), { connection: id, organization: ORGANIZATION, name: "acme" })).toEqual({
-        status: "refused",
-        reason: "Issue trackers isn't enabled on this connection",
-      });
+      const resolveRepo = (name: string, organization = ORGANIZATION) => t.action(action("repositories:resolve"), { connection: id, organization, name });
+      expect(await resolveRepo("Acme/Site")).toEqual({ status: "resolved", immutableId: "acme/site" });
+      expect(await resolveRepo("acme/site", "other-org")).toEqual({ status: "refused", reason: "the connection doesn't exist" });
+      expect(await resolveRepo("other/site")).toEqual({ status: "refused", reason: 'the connection doesn\'t reach "other"' });
+      expect(await resolveRepo("../bad")).toEqual({ status: "refused", reason: "that is no repository id" });
+      const tracker = await t.action(action("issueTrackers:resolve"), { connection: id, organization: ORGANIZATION, name: "acme" });
+      expect(tracker).toEqual({ status: "refused", reason: "Issue trackers isn't enabled on this connection" });
       expect(calls).toEqual([]);
     } finally {
       if (Option.isSome(maybePreviousKey)) process.env["CONNECTION_KEY"] = maybePreviousKey.value;
@@ -1632,18 +1605,15 @@ describe("resolve and opaque immutable IDs", () => {
     });
     const id = await callsOn(rt).connect("lasting", { reach: ["Acme"] });
 
+    const resolveRepo = (name: string) => rt.action(action("repositories:resolve"), { connection: id, organization: ORGANIZATION, name });
+    const getRepo = (repoId: string, organization = ORGANIZATION) => rt.action(action("repositories:get"), { connection: id, organization, id: repoId });
+    const updateRepo = (repoId: string, name: string) =>
+      rt.action(action("repositories:update"), { connection: id, organization: ORGANIZATION, id: repoId, changes: { name } });
+
     // Custom resolve returns resolved / not_found and passes parsed name, parts, and reach.
-    expect(await rt.action(action("repositories:resolve"), { connection: id, organization: ORGANIZATION, name: "Acme/Site" })).toEqual({
-      status: "resolved",
-      immutableId: "999",
-    });
-    expect(await rt.action(action("repositories:resolve"), { connection: id, organization: ORGANIZATION, name: "acme/missing" })).toEqual({
-      status: "not_found",
-    });
-    expect(await rt.action(action("repositories:resolve"), { connection: id, organization: ORGANIZATION, name: "acme/leak" })).toEqual({
-      status: "refused",
-      reason: "resolve on the repository gave an answer that can't be returned",
-    });
+    expect(await resolveRepo("Acme/Site")).toEqual({ status: "resolved", immutableId: "999" });
+    expect(await resolveRepo("acme/missing")).toEqual({ status: "not_found" });
+    expect(await resolveRepo("acme/leak")).toEqual({ status: "refused", reason: "resolve on the repository gave an answer that can't be returned" });
     expect(seen.slice(0, 2)).toEqual([
       { op: "resolve", id: "acme/site", parts: { organization: "Acme", name: "Site" }, reach: ["acme"] },
       { op: "resolve", id: "acme/missing", parts: { organization: "acme", name: "missing" }, reach: ["acme"] },
@@ -1652,19 +1622,11 @@ describe("resolve and opaque immutable IDs", () => {
     // Opaque immutable ID "999" passes through on get/update/remove/archiveLink when returned resource is in reach.
     seen.length = 0;
     returnedId = "acme/site";
-    expect(await rt.action(action("repositories:get"), { connection: id, organization: ORGANIZATION, id: "999" })).toEqual({
-      status: "found",
-      resource: { id: "acme/site", name: "site" },
-    });
-    expect(await rt.action(action("repositories:update"), { connection: id, organization: ORGANIZATION, id: "999", changes: { name: "renamed" } })).toEqual({
-      status: "ready",
-      resource: { id: "acme/site", name: "site" },
-    });
+    expect(await getRepo("999")).toEqual({ status: "found", resource: { id: "acme/site", name: "site" } });
+    expect(await updateRepo("999", "renamed")).toEqual({ status: "ready", resource: { id: "acme/site", name: "site" } });
     expect(await rt.action(action("repositories:remove"), { connection: id, organization: ORGANIZATION, id: "999" })).toEqual({ status: "removed" });
-    expect(await rt.action(action("repositories:archiveLink"), { connection: id, organization: ORGANIZATION, id: "999", ref: "main" })).toEqual({
-      status: "issued",
-      url: "https://example.test/999/main",
-    });
+    const link = await rt.action(action("repositories:archiveLink"), { connection: id, organization: ORGANIZATION, id: "999", ref: "main" });
+    expect(link).toEqual({ status: "issued", url: "https://example.test/999/main" });
     expect(seen).toEqual([
       { op: "get", id: "999", parts: {}, reach: ["acme"] },
       { op: "update", id: "999", parts: {}, reach: ["acme"] },
@@ -1674,21 +1636,12 @@ describe("resolve and opaque immutable IDs", () => {
 
     // Returned resource outside reach is refused on get and update.
     returnedId = "other/secret";
-    expect(await rt.action(action("repositories:get"), { connection: id, organization: ORGANIZATION, id: "999" })).toEqual({
-      status: "refused",
-      reason: 'the connection doesn\'t reach "other"',
-    });
-    expect(await rt.action(action("repositories:update"), { connection: id, organization: ORGANIZATION, id: "999", changes: { name: "x" } })).toEqual({
-      status: "refused",
-      reason: 'the connection doesn\'t reach "other"',
-    });
+    expect(await getRepo("999")).toEqual({ status: "refused", reason: 'the connection doesn\'t reach "other"' });
+    expect(await updateRepo("999", "x")).toEqual({ status: "refused", reason: 'the connection doesn\'t reach "other"' });
 
     // Cross-org, disabled resource type, and unsafe opaque IDs are refused before reaching the system.
     seen.length = 0;
-    expect(await rt.action(action("repositories:get"), { connection: id, organization: "other-org", id: "999" })).toEqual({
-      status: "refused",
-      reason: "the connection doesn't exist",
-    });
+    expect(await getRepo("999", "other-org")).toEqual({ status: "refused", reason: "the connection doesn't exist" });
     const trackerOnly = connectedIn(
       await rt.action(action("connection:connect"), {
         requested: [ISSUE_TRACKERS],
@@ -1697,15 +1650,10 @@ describe("resolve and opaque immutable IDs", () => {
         blob: JSON.stringify({ code: "lasting" }),
       }),
     ).connection;
-    expect(await rt.action(action("repositories:get"), { connection: trackerOnly, organization: "tracker-org", id: "999" })).toEqual({
-      status: "refused",
-      reason: "Repositories isn't enabled on this connection",
-    });
+    const denied = await rt.action(action("repositories:get"), { connection: trackerOnly, organization: "tracker-org", id: "999" });
+    expect(denied).toEqual({ status: "refused", reason: "Repositories isn't enabled on this connection" });
     for (const bad of ["../bad", "a?b", "a#b", "", "*", "a b", "a\\b", "a\u0000b", "a".repeat(257)]) {
-      expect(await rt.action(action("repositories:get"), { connection: id, organization: ORGANIZATION, id: bad })).toEqual({
-        status: "refused",
-        reason: "that is no repository id",
-      });
+      expect(await getRepo(bad)).toEqual({ status: "refused", reason: "that is no repository id" });
     }
     expect(seen).toEqual([]);
 

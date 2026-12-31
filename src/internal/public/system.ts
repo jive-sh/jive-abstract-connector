@@ -188,22 +188,26 @@ interface ResolveHandler<ActionCall> {
   readonly resolve: (input: ActionCall & OnName) => Effect.Effect<SystemResolveResult, SystemError>;
 }
 
+type StandardResourceHandlers<Type extends AnyResourceType, ActionCall> = {
+  readonly create: (input: ActionCall & { readonly spec: Infer<Type["spec"]> }) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>>, SystemError>;
+  readonly get: (input: ActionCall & OnId) => Effect.Effect<{ readonly status: "found"; readonly resource: Infer<Type["resource"]> } | Missing, SystemError>;
+  readonly list: (input: ActionCall & { readonly parent: Infer<Type["parent"]> }) => Effect.Effect<ReadonlyArray<Infer<Type["resource"]>>, SystemError>;
+  readonly update: (
+    input: ActionCall & OnId & { readonly changes: Infer<Type["changes"]> },
+  ) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>> | Missing, SystemError>;
+  readonly remove: (input: ActionCall & OnId) => Effect.Effect<{ readonly status: "removed" } | Missing | PersonNeeded | Refused, SystemError>;
+};
+
+type OperationResourceHandlers<Type extends AnyResourceType, ActionCall, DataModel extends GenericDataModel> = {
+  [Operation in keyof Type["operations"]]: (
+    input: OperationHandlerCall<Type["operations"][Operation], ActionCall, DataModel> & OnId & OperationArgs<Type["operations"][Operation]>,
+  ) => Effect.Effect<OperationAnswer<Infer<Type["operations"][Operation]["returns"]>>, SystemError>;
+};
+
 type ResourceHandlers<Type extends AnyResourceType, ActionCall, DataModel extends GenericDataModel> = WithSystemSetup<
   Type,
   ActionCall,
-  {
-    readonly create: (input: ActionCall & { readonly spec: Infer<Type["spec"]> }) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>>, SystemError>;
-    readonly get: (input: ActionCall & OnId) => Effect.Effect<{ readonly status: "found"; readonly resource: Infer<Type["resource"]> } | Missing, SystemError>;
-    readonly list: (input: ActionCall & { readonly parent: Infer<Type["parent"]> }) => Effect.Effect<ReadonlyArray<Infer<Type["resource"]>>, SystemError>;
-    readonly update: (
-      input: ActionCall & OnId & { readonly changes: Infer<Type["changes"]> },
-    ) => Effect.Effect<SystemEnsured<Infer<Type["resource"]>> | Missing, SystemError>;
-    readonly remove: (input: ActionCall & OnId) => Effect.Effect<{ readonly status: "removed" } | Missing | PersonNeeded | Refused, SystemError>;
-  } & OptionalKeys<ResolveHandler<ActionCall>> & {
-    [Operation in keyof Type["operations"]]: (
-      input: OperationHandlerCall<Type["operations"][Operation], ActionCall, DataModel> & OnId & OperationArgs<Type["operations"][Operation]>,
-    ) => Effect.Effect<OperationAnswer<Infer<Type["operations"][Operation]["returns"]>>, SystemError>;
-  }
+  StandardResourceHandlers<Type, ActionCall> & OptionalKeys<ResolveHandler<ActionCall>> & OperationResourceHandlers<Type, ActionCall, DataModel>
 >;
 
 /**
