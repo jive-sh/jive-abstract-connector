@@ -144,7 +144,8 @@ describe("connector package.schema.json generation and audit checks", () => {
     const wrongRef = await runCli(["cicd", "audit"], dir);
     expect(wrongRef.exitCode).toBe(1);
     expect(wrongRef.stdout).toBe("");
-    expect(wrongRef.stderr).toContain('package.json must set "$schema": "./package.schema.json"');
+    expect(wrongRef.stderr).toContain("package.json does not match the abstract's schema:");
+    expect(wrongRef.stderr).toContain("./package.schema.json");
 
     // 4. Missing $schema fails manifest validation cleanly.
     writeFileSync(manifestPath, `${Formatter.formatJson(Record.remove(manifestObj, "$schema"), { space: 2 })}\n`);

@@ -154,7 +154,6 @@ describe("connector build-plan and deploy-plan helpers", () => {
     expect(Schema.decodeUnknownSync(BuildPlan, { onExcessProperty: "error" })(plan)).toEqual({
       tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
       ordering: "parallel",
-      assemble: { runsOn: "ubuntu-latest", requiredSecrets: [] },
     });
   });
 
@@ -230,7 +229,6 @@ describe("jive-connector cicd CLI hooks", () => {
         expect(decodeBuildPlanStrict(result.stdout)).toEqual({
           tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
           ordering: "parallel",
-          assemble: { runsOn: "ubuntu-latest", requiredSecrets: [] },
         });
       }
     },

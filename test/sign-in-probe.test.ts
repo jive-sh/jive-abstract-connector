@@ -662,6 +662,12 @@ describe("SignInProbeImpl module integration (cache, CI bypass, change-scoping, 
       *listFilesChangedSince() {
         return { _tag: "Listed", files: [] } as const;
       },
+      *findLocalBaseCommit() {
+        return { _tag: "NotFound", reason: "fake git" } as const;
+      },
+      *listWorkingTreeChangesSince() {
+        return { _tag: "Listed", files: [] } as const;
+      },
       *readFileAtCommit() {
         return Option.none();
       },

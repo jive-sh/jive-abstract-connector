@@ -23,12 +23,11 @@ const MAIN_BRANCH = "main";
 const NPM_TOKEN_SECRET = "NPM_TOKEN";
 const DEPLOY_ENVIRONMENT_ENV_VAR_NAME = "JIVE_DEPLOY_ENVIRONMENT";
 
-/** Computes the plan-driven CI/CD `BuildPlan` for a connector package (single `base` task + `assemble` on `ubuntu-latest`). */
+/** Computes the plan-driven CI/CD `BuildPlan` for a connector package (single `base` task on `ubuntu-latest`). */
 export function computeConnectorBuildPlan(): BuildPlan {
   return {
     tasks: [{ id: "base", runsOn: DEFAULT_CONNECTOR_RUNNER, requiredSecrets: [] }],
     ordering: "parallel",
-    assemble: { runsOn: DEFAULT_CONNECTOR_RUNNER, requiredSecrets: [] },
   };
 }
 

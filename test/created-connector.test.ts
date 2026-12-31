@@ -40,7 +40,7 @@ const ISOLATED_CI_ENV_VARS = new Set([
 ]);
 /** This process's environment without Convex credentials or outer CI/telemetry vars, using the real PATH (for real `tsc` builds). */
 const realEnvironment: Readonly<Record<string, string>> = {
-  ...Record.filter(currentEnvironment(), (_, name) => !name.startsWith("CONVEX_") && !ISOLATED_CI_ENV_VARS.has(name)),
+  ...Record.filter(currentEnvironment(), (_, name) => !name.startsWith("CONVEX_") && !name.startsWith("JIVE_") && !ISOLATED_CI_ENV_VARS.has(name)),
   [CI_TELEMETRY_DISABLED_ENV]: "1",
 };
 /** Same isolated environment with the stub `bunx` prepended to PATH so audits don't boot a live Convex backend. */
