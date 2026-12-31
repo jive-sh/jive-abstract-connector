@@ -162,8 +162,8 @@ describe("a new connector's audit", () => {
     async () => {
       const connector = await newConnector("built-audit-hygiene", fromTemplate);
       const manifestPath = join(connector, "package.json");
-      const localAbstract = `file:${join(connector, "node_modules", ABSTRACT)}`;
-      const updatedManifest = readFileSync(manifestPath, "utf8").replaceAll(`"${ABSTRACT}": "${version}"`, `"${ABSTRACT}": "${localAbstract}"`);
+      // The candidate version under test is not published to npm yet, so point the throwaway audit install at latest.
+      const updatedManifest = readFileSync(manifestPath, "utf8").replaceAll(`"${ABSTRACT}": "${version}"`, `"${ABSTRACT}": "latest"`);
       writeFileSync(manifestPath, updatedManifest);
       const buildResult = await run([process.execPath, CLI, "cicd", "build"], connector, realEnvironment);
       expect({ exitCode: buildResult.exitCode, output: buildResult.exitCode === 0 ? "" : buildResult.output }).toEqual({ exitCode: 0, output: "" });
