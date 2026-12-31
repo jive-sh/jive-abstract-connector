@@ -2,9 +2,19 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { defineSchema, getFunctionName } from "convex/server";
 import { convexTest } from "convex-test";
 import { Array as Arr, Effect, Option, Result, Schema } from "effect";
-import { connectionTables, defineConnector, guardLoopbackOnlyFetch, runConnectorConformance, signInExpired, type ConnectorConformanceSpec } from "../src/index";
+import {
+  connectionTables,
+  defineConnector,
+  defineConnectorConformanceTests,
+  guardLoopbackOnlyFetch,
+  runConnectorConformance,
+  runConnectorSchemaRequestChecks,
+  signInExpired,
+  type ConformanceBackend,
+  type ConnectorConformanceSpec,
+} from "../src/index";
 import { action, connectedIn, withSampleSystem } from "../src/testing/backend";
-import { REPOSITORIES, behaviour, calls, sampleHost, samplePasskeyStep, sampleSystem } from "../src/testing/sample/system";
+import { ISSUE_TRACKERS, REPOSITORIES, behaviour, calls, sampleHost, samplePasskeyStep, sampleSystem, sampleToken } from "../src/testing/sample/system";
 
 withSampleSystem();
 
@@ -43,7 +53,7 @@ function makeSpec(t: ReturnType<typeof makeSampleBackend>["t"], backend: ReturnT
   return {
     backend,
     httpCallCount: () => calls.length,
-    secrets: () => ["token-for-lasting", "token-for-personal"],
+    secrets: () => [sampleToken, "token-for-personal"],
     accountKinds: [
       {
         kind: "organization",
@@ -69,6 +79,12 @@ function makeSpec(t: ReturnType<typeof makeSampleBackend>["t"], backend: ReturnT
             permission: "read",
             maybeImmutableId: Option.none(),
           },
+          {
+            resourceType: "repository",
+            instance: "other/site",
+            permission: "read",
+            maybeImmutableId: Option.none(),
+          },
         ],
         callProtectedResource: ({ connection, organization, holder }) =>
           t.action(action("repositories:get"), {
@@ -76,6 +92,29 @@ function makeSpec(t: ReturnType<typeof makeSampleBackend>["t"], backend: ReturnT
             caller: { organization, holder },
             id: "acme/site",
           }),
+        maybeOutOfReachCall: Option.some(({ connection, organization, holder }) =>
+          t.action(action("repositories:get"), {
+            connection,
+            caller: { organization, holder },
+            id: "other/site",
+          }),
+        ),
+        maybeSecretLeakCheck: Option.some({
+          triggerLeak: async () => {
+            behaviour.get = () =>
+              Effect.succeed({
+                status: "found",
+                resource: { id: "acme/site", name: `leaked ${sampleToken} secret` },
+              });
+          },
+          restore: async () => {
+            behaviour.get = () =>
+              Effect.succeed({
+                status: "found",
+                resource: { id: "acme/site", name: "site" },
+              });
+          },
+        }),
         verifyAuthorizedCall: async ({ connection, organization, holder }) => {
           const reply = await t.action(action("repositories:get"), {
             connection,
@@ -173,6 +212,12 @@ function makeSpec(t: ReturnType<typeof makeSampleBackend>["t"], backend: ReturnT
             permission: "read",
             maybeImmutableId: Option.none(),
           },
+          {
+            resourceType: "repository",
+            instance: "other/site",
+            permission: "read",
+            maybeImmutableId: Option.none(),
+          },
         ],
         callProtectedResource: ({ connection, organization, holder }) =>
           t.action(action("repositories:get"), {
@@ -180,6 +225,29 @@ function makeSpec(t: ReturnType<typeof makeSampleBackend>["t"], backend: ReturnT
             caller: { organization, holder },
             id: "acme/site",
           }),
+        maybeOutOfReachCall: Option.some(({ connection, organization, holder }) =>
+          t.action(action("repositories:get"), {
+            connection,
+            caller: { organization, holder },
+            id: "other/site",
+          }),
+        ),
+        maybeSecretLeakCheck: Option.some({
+          triggerLeak: async () => {
+            behaviour.get = () =>
+              Effect.succeed({
+                status: "found",
+                resource: { id: "acme/site", name: `leaked ${sampleToken} secret` },
+              });
+          },
+          restore: async () => {
+            behaviour.get = () =>
+              Effect.succeed({
+                status: "found",
+                resource: { id: "acme/site", name: "site" },
+              });
+          },
+        }),
         verifyAuthorizedCall: async ({ connection, organization, holder }) => {
           const reply = await t.action(action("repositories:get"), {
             connection,
@@ -298,6 +366,116 @@ describe("runConnectorConformance", () => {
     if (Result.isFailure(result)) expect(result.failure.step).toBe("accountKind:personal:gate:ungranted");
   });
 
+  test("verifies every declared resource type individually and combined via runConnectorSchemaRequestChecks", async () => {
+    const { backend } = makeSampleBackend([]);
+    const requestedSeen: Array<unknown> = [];
+    const spyingBackend: ConformanceBackend = {
+      ...backend,
+      query: async (reference, args) => {
+        if (getFunctionName(reference) === "connection:request") requestedSeen.push(args);
+        return await backend.query(reference, args);
+      },
+    };
+    const report = await Effect.runPromise(
+      runConnectorSchemaRequestChecks({
+        backend: spyingBackend,
+        secrets: () => ["token-for-lasting"],
+        methods: [Option.some("organization")],
+      }),
+    );
+    expect(report.resourceTypesCount).toBe(2);
+    expect(report.declaredResources).toEqual([
+      { provider: "sample-host", resourceType: "repository", label: "Repositories" },
+      { provider: "sample-host", resourceType: "issueTracker", label: "Issue trackers" },
+    ]);
+    expect(requestedSeen).toContainEqual({ requested: [] });
+    expect(requestedSeen).toContainEqual({ requested: [REPOSITORIES], method: "organization" });
+    expect(requestedSeen).toContainEqual({ requested: [ISSUE_TRACKERS], method: "organization" });
+    expect(requestedSeen).toContainEqual({ requested: [REPOSITORIES, ISSUE_TRACKERS], method: "organization" });
+  });
+
+  test("fails when connection:request replacing warning omits a dropped resource type label", async () => {
+    const { t, backend } = makeSampleBackend([]);
+    const personal = Option.getOrThrow(Arr.get(makeSpec(t, backend).accountKinds, 1));
+    const result = await Effect.runPromise(
+      Effect.result(
+        runConnectorConformance({
+          ...makeSpec(t, backend),
+          accountKinds: [personal],
+          backend: {
+            ...backend,
+            query: async (reference, args) => {
+              const maybeReplacing = Schema.decodeUnknownOption(Schema.Struct({ replacing: Schema.Struct({ organization: Schema.String }) }))(args);
+              if (
+                getFunctionName(reference) === "connection:request" &&
+                Option.exists(maybeReplacing, (r) => r.replacing.organization === personal.organization)
+              ) {
+                return { status: "ready", request: { scopes: ["read"], parameters: {} }, warning: "Generic warning without dropped label" };
+              }
+              return await backend.query(reference, args);
+            },
+          },
+        }),
+      ),
+    );
+    expect(Result.isFailure(result)).toBe(true);
+    if (Result.isFailure(result)) {
+      expect(result.failure.step).toBe("accountKind:personal:request:replacingDropped");
+      expect(result.failure.reason).toContain("Repositories");
+    }
+  });
+
+  test("fails when an out-of-reach call reaches the external provider boundary", async () => {
+    const { t, backend } = makeSampleBackend([]);
+    let fakeHttpCalls = 0;
+    const baseKind = Option.getOrThrow(Arr.get(makeSpec(t, backend).accountKinds, 1));
+    const result = await Effect.runPromise(
+      Effect.result(
+        runConnectorConformance({
+          backend,
+          httpCallCount: () => fakeHttpCalls,
+          secrets: () => ["token-for-personal"],
+          accountKinds: [
+            {
+              ...baseKind,
+              maybeOutOfReachCall: Option.some(async () => {
+                fakeHttpCalls += 1;
+                return { status: "refused", reason: "out of reach" };
+              }),
+            },
+          ],
+        }),
+      ),
+    );
+    expect(Result.isFailure(result)).toBe(true);
+    if (Result.isFailure(result)) expect(result.failure.step).toBe("accountKind:personal:gate:outOfReach");
+  });
+
+  test("fails when secretsOf runtime check does not refuse a leaking reply", async () => {
+    const { t, backend } = makeSampleBackend([]);
+    const baseKind = Option.getOrThrow(Arr.get(makeSpec(t, backend).accountKinds, 1));
+    const result = await Effect.runPromise(
+      Effect.result(
+        runConnectorConformance({
+          ...makeSpec(t, backend),
+          accountKinds: [
+            {
+              ...baseKind,
+              maybeSecretLeakCheck: Option.some({
+                triggerLeak: async () => {
+                  // Does not actually return a secret, so call succeeds instead of refusing.
+                },
+                restore: async () => {},
+              }),
+            },
+          ],
+        }),
+      ),
+    );
+    expect(Result.isFailure(result)).toBe(true);
+    if (Result.isFailure(result)) expect(result.failure.step).toBe("accountKind:personal:secretLeak");
+  });
+
   test("fails when a transient non-expiry error falsely marks SignInExpired", async () => {
     const { t, backend } = makeSampleBackend([]);
     const baseKind = Option.getOrThrow(Arr.get(makeSpec(t, backend).accountKinds, 1));
@@ -338,6 +516,16 @@ describe("runConnectorConformance", () => {
     expect(Result.isFailure(result)).toBe(true);
     if (Result.isFailure(result)) expect(result.failure.reason).toContain("falsely marked SignInExpired");
   });
+});
+
+defineConnectorConformanceTests({
+  name: "defineConnectorConformanceTests helper",
+  runner: { describe, test },
+  setup: () => {
+    const { t, backend } = makeSampleBackend();
+    return makeSpec(t, backend);
+  },
+  maybeTeardown: Option.none(),
 });
 
 describe("guardLoopbackOnlyFetch", () => {

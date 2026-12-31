@@ -3,8 +3,10 @@ import { auditConvexScans } from "jive-abstract-backend-convex";
 import {
   DeployPlan,
   LATEST_ENVIRONMENT,
+  TestSelector,
   UnifiedDeployPlan,
   currentEnvironment,
+  findChangedFiles,
   runLibraryHook,
   withCiStepTiming,
   type BuildPlan,
@@ -12,6 +14,7 @@ import {
 } from "jive-abstract-library";
 import { makeResourceCicdCommandFactory } from "../common/command";
 import { resourceModules } from "../modules";
+import { decideExampleAppPush } from "../modules/example-app/change-scope";
 import type { ResourceAbstract } from "../public/abstract";
 import { JivePackageConfig } from "../public/manifest";
 
@@ -90,11 +93,13 @@ export function cicdCommands(abstract: ResourceAbstract) {
   const build = makeCicdCommand(
     "build",
     Option.match(abstract.contract, {
-      onNone: () => "emit the component into dist/package with the manifest an installing app needs",
-      onSome: ({ componentApiType }) => `emit the component into dist/package, and check it implements ${componentApiType}`,
+      onNone: () => "validate package.json, emit the component into dist/package with the manifest an installing app needs, and write package.schema.json",
+      onSome: ({ componentApiType }) =>
+        `validate package.json, emit the component into dist/package, check it implements ${componentApiType}, and write package.schema.json`,
     }),
     function* () {
-      const packageJson = yield* (yield* resourceModules.Package).load();
+      const packageModule = yield* resourceModules.Package;
+      const packageJson = yield* packageModule.load();
       const componentPackage = yield* resourceModules.ComponentPackage;
       yield* withCiStepTiming(
         "build:component",
@@ -113,15 +118,27 @@ export function cicdCommands(abstract: ResourceAbstract) {
           ),
         );
       }
+      const schemaUpdated = yield* withCiStepTiming(
+        "build:package-schema",
+        Effect.gen(() => packageModule.writeSchema()),
+      );
+      if (schemaUpdated) {
+        yield* Effect.log("Updated package.schema.json");
+      }
       yield* Effect.log("Build complete");
     },
   );
 
   const audit = makeCicdCommand(
     "audit",
-    "run jive-abstract-library's audit (type check, tests, lint and format check), verify Convex query scan rules, check the committed generated code is current, and push the example app with the built package installed to a local Convex backend",
+    "validate package.json and package.schema.json, run jive-abstract-library's audit (type check, tests, lint and format check), verify Convex query scan rules, check the committed generated code is current, validate the built manifest, probe device sign-in initiation for every declared resource type, and push the example app with the built package installed to a local Convex backend",
     function* () {
-      const packageJson = yield* (yield* resourceModules.Package).load();
+      const packageModule = yield* resourceModules.Package;
+      const packageJson = yield* packageModule.load();
+      yield* withCiStepTiming(
+        "audit:package-schema",
+        Effect.gen(() => packageModule.verifySchema(packageJson)),
+      );
       yield* runLibraryHook("audit");
       yield* auditConvexScans({ rootDir: process.cwd(), maybeFiles: Option.none() });
       const componentPackage = yield* resourceModules.ComponentPackage;
@@ -133,10 +150,27 @@ export function cicdCommands(abstract: ResourceAbstract) {
         "audit:manifest",
         Effect.gen(() => componentPackage.validateBuiltManifest()),
       );
+      const changed = yield* findChangedFiles();
+      const signInProbe = yield* resourceModules.SignInProbe;
+      yield* withCiStepTiming(
+        "audit:sign-in-probe",
+        Effect.gen(() => signInProbe.probeBuiltConnector({ changed })),
+      );
       const exampleApp = yield* resourceModules.ExampleApp;
+      const testSelection = yield* TestSelector;
       yield* withCiStepTiming(
         "audit:example-app",
-        Effect.gen(() => exampleApp.pushWithBuiltPackage(packageJson)),
+        Effect.gen(function* () {
+          const decision = yield* decideExampleAppPush({
+            changed,
+            analyzeChanges: (args) => testSelection.analyzeChanges(args),
+          });
+          if (!decision.run) {
+            yield* Effect.log(`Skipping example app push: ${decision.reason}`);
+            return;
+          }
+          yield* exampleApp.pushWithBuiltPackage(packageJson);
+        }),
       );
       yield* Effect.log("Audit complete");
     },

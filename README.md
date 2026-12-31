@@ -323,9 +323,31 @@ to:
 is, or `{ status: "failed" }`. `maybeVerificationUrl` and `maybeVerificationUrlComplete` of a grant must be HTTPS, carry no
 user or password, and be on an approved origin. Any other page, and an origin that isn't one, is refused, and the sign-in's
 reservation is cancelled. `approve` exchanges the device code and answers how that went, as a `DeviceSignInAttempt`.
+`validateDeviceCodeGrant(grant, verification)` is exported and shared between runtime `start` and `jive-connector cicd audit`'s
+sign-in initiation probe. Individual methods may optionally set `auditProbe: { inputs: { ... } }` to supply probe inputs
+(beyond default `Choice` inputs read from `ConnectorIdentity`) or `auditProbe: { skip: "<reason>" }` only for methods
+that require deployment-time secrets unavailable during audit.
 
 A server that shows a person each step of a sign-in encodes its replies with `ConnectorSignInResultSchema`, and the app
 decodes them with it.
+
+### Connector conformance suite
+
+`jive-abstract-connector` exports `defineConnectorConformanceTests`, `runConnectorConformance`,
+`runConnectorSchemaRequestChecks`, and `guardLoopbackOnlyFetch` (pure TypeScript + Effect + `convex/server`, safe in
+the main entry without test-runner or Node-only imports):
+
+- `defineConnectorConformanceTests({ name, runner: { describe, test }, setup, maybeTeardown })` registers reusable conformance
+  tests that inspect `connection.schema` and automatically test every declared `{ provider, resourceType }`:
+  - `connection.request` for each declared resource type individually, all declared resource types combined, empty
+    selection, unknown/duplicate selections, and `replacing` diff warnings (verifying omitted resource type labels,
+    no false loss warning on identical selections, and cross-org refusal);
+  - `connection.forOrganization` account metadata, enabled `resources`, `method`, `status`, and cross-org isolation;
+  - missing-grant refusal, cross-org refusal, and optional reach enforcement (`maybeOutOfReachCall`), all with zero
+    external HTTP calls;
+  - optional `signInExpired` vs transient non-expiry error handling (`maybeExpiryFlow`), setup steps (`maybeSetupStep`),
+    runtime `secretsOf` leak refusal (`maybeSecretLeakCheck`), and `connection.disconnect`.
+- `guardLoopbackOnlyFetch` blocks off-machine `fetch` calls during unit tests (`test/this-machine-only.ts`).
 
 ### Requested resources
 
@@ -444,6 +466,8 @@ on 0.15.1. None of Jive's own connectors had to change any other code for it. 0.
   `jive:cicd:get-config` (setting `"jive": {}`), and use `jive-connector codegen` and `jive-connector dev` locally:
   - `jive-connector cicd build-plan` validates the connector's `package.json` and prints a `BuildPlan` JSON scheduling
     a `base` build task and post-matrix `assemble` job on `ubuntu-latest`.
+  - `jive-connector cicd build` validates `package.json`, emits the component into `dist/package`, checks the
+    component implements `ConnectorComponentApi`, and writes `package.schema.json` (matching `jive-connector dev`).
   - `jive-connector cicd deploy-plan` in unified plan mode (`JIVE_DEPLOY_ENVIRONMENT` unset) validates `package.json`,
     reads `JIVE_PIPELINE_CONTEXT`, and prints a `UnifiedDeployPlan` JSON scheduling `Publish Tag latest` on
     `ubuntu-latest` requiring `["NPM_TOKEN"]` for non-private connectors on `COMMIT` / `DIRECT_WORKFLOW_RUN` runs of
@@ -452,15 +476,31 @@ on 0.15.1. None of Jive's own connectors had to change any other code for it. 0.
     `{"deploy":true,"url":"<npm page>"}`.
   - `jive-connector cicd get-config` remains available during transition for unmigrated connectors that still carry
     `jive.cicd`.
-- `jive-connector cicd audit` first runs [jive-abstract-library's audit](https://github.com/jive-sh/jive-abstract-library#the-six-hooks)
+- `jive-connector cicd audit` first validates `package.json`, verifies `"$schema": "./package.schema.json"` is set, and
+  checks that `package.schema.json` exists and matches the current schema (failing with instructions to run
+  `bun run jive:cicd:build` or `bun run dev` if missing or out of date). It then runs [jive-abstract-library's audit](https://github.com/jive-sh/jive-abstract-library#the-six-hooks)
   on the connector: its type check, its tests, the lint that bans `null` and `undefined`, and the format check. Then it
   enforces `jive-abstract-backend-convex`'s Convex query-scan rules (`no-convex-full-table-scan`,
-  `no-convex-unbounded-read`), checks that the committed generated code is current, and pushes the example app with the
-  built package installed to a local Convex backend. When `JIVE_CI_STEP_TIMINGS_FILE` is set by Jive's reusable pipeline,
-  `jive-connector`'s build and audit hooks record per-sub-step durations (`build:component`, `build:contract`,
-  `audit:check-generated`, `audit:example-app`, plus `audit:lint-scans` and `jive-abstract-library`'s audit sub-steps)
-  via `withCiStepTiming`. A connector needs `@types/bun` in its `devDependencies` and this
-  `tsconfig.json`:
+  `no-convex-unbounded-read`), checks that the committed generated code is current, validates the built
+  `jive.connector` manifest, runs the **device sign-in initiation probe** (`audit:sign-in-probe`), and pushes the
+  example app with the built package installed to a local Convex backend inside an ephemeral directory outside `dist/`
+  (leaving zero temporary files in `dist/`).
+  - **`audit:sign-in-probe`**: for connectors exporting `defineDeviceSignIn` from `src/component/deviceSignIn.ts`,
+    inspects every declared `{ provider, resourceType }` from `connection.schema` (each individually plus all combined)
+    and verifies concurrently (with bounded timeout) that `begin` returns `{ status: "granted", grant }` with an
+    approved HTTPS verification URL (zero user credentials, zero account mutations). In CI it is change-scoped through
+    `jive-abstract-library`'s import graph (`src/component/deviceSignIn.ts`, `src/component/connector.ts`,
+    `src/client/index.ts`); locally it caches a SHA-256 digest of targets, scopes, built JS, and non-secret env vars in
+    `dist/.sign-in-probe-cache.json` (bypassed in CI or when `JIVE_CONNECTOR_FORCE_SIGN_IN_PROBE=1`). Set
+    `JIVE_CONNECTOR_SKIP_SIGN_IN_PROBE=1` only in strictly offline environments.
+  - **`audit:example-app`**: aligned with `jive-abstract-library`'s change detection, skips pushing `example/convex` in
+    CI when structural change analysis proves zero dependency changes and zero changes under `src/`, `example/`, or
+    `convex.json` (such as docs-only or test-only edits).
+  - When `JIVE_CI_STEP_TIMINGS_FILE` is set by Jive's reusable pipeline, `jive-connector`'s build and audit hooks
+    record per-sub-step durations (`build:component`, `build:contract`, `build:package-schema`, `audit:package-schema`,
+    `audit:check-generated`, `audit:manifest`, `audit:sign-in-probe`, `audit:example-app`, plus `audit:lint-scans` and
+    `jive-abstract-library`'s audit sub-steps) via `withCiStepTiming`. A connector needs `@types/bun` in its
+    `devDependencies` and this `tsconfig.json`:
 
   ```json
   { "extends": "jive-abstract-connector/tsconfig.package.json" }

@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Record } from "effect";
 import { CI_STEP_TIMINGS_ENV, CI_TELEMETRY_ACTIVE_ENV, CI_TELEMETRY_DISABLED_ENV, currentEnvironment } from "jive-abstract-library";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { jive, version } from "../package.json";
 import { devDependencies as templateDevDependencies, dependencies as templateDependencies } from "../src/template/package.json";
+import { PackageJsonSchema } from "../tools/resource-cli/public/manifest";
+import { PACKAGE_SCHEMA_FILE, renderPackageSchema } from "../tools/resource-cli/public/package-schema";
 
 /**
  * The audit a connector gets, run as its pipeline runs it: on a new connector as `jive create` and `jive-connector create` make
@@ -36,17 +38,20 @@ const ISOLATED_CI_ENV_VARS = new Set([
   CI_STEP_TIMINGS_ENV,
   CI_TELEMETRY_ACTIVE_ENV,
 ]);
-/** This process's environment without Convex credentials or outer CI/telemetry vars so nested audits run deterministically. */
-const environment = {
-  ...Record.map(
-    Record.filter(currentEnvironment(), (_, name) => !name.startsWith("CONVEX_") && !ISOLATED_CI_ENV_VARS.has(name)),
-    (value, name) => (name === "PATH" ? `${bin}:${value}` : value),
-  ),
+/** This process's environment without Convex credentials or outer CI/telemetry vars, using the real PATH (for real `tsc` builds). */
+const realEnvironment = {
+  ...Record.filter(currentEnvironment(), (_, name) => !name.startsWith("CONVEX_") && !ISOLATED_CI_ENV_VARS.has(name)),
   [CI_TELEMETRY_DISABLED_ENV]: "1",
 };
+/** Same isolated environment with the stub `bunx` prepended to PATH so audits don't boot a live Convex backend. */
+const environment = Record.map(realEnvironment, (value, name) => (name === "PATH" ? `${bin}:${value}` : value));
 
-async function run(command: ReadonlyArray<string>, cwd: string): Promise<{ readonly exitCode: number; readonly output: string }> {
-  const child = Bun.spawn([...command], { cwd, env: environment, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+async function run(
+  command: ReadonlyArray<string>,
+  cwd: string,
+  env: Readonly<Record<string, string>> = environment,
+): Promise<{ readonly exitCode: number; readonly output: string }> {
+  const child = Bun.spawn([...command], { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   return { exitCode, output: stdout + stderr };
 }
@@ -115,6 +120,7 @@ function addBuiltPackage(connector: string): void {
   mkdirSync(built, { recursive: true });
   writeFileSync(join(built, "package.json"), JSON.stringify({ name: names.packageName, exports: { "./convex.config.js": { types: "./convex.config.ts" } } }));
   writeFileSync(join(built, "convex.config.ts"), 'export { default } from "../../src/component/convex.config";\n');
+  writeFileSync(join(connector, PACKAGE_SCHEMA_FILE), renderPackageSchema(PackageJsonSchema));
 }
 
 async function audit(connector: string): Promise<{ readonly exitCode: number; readonly output: string }> {
@@ -152,9 +158,25 @@ describe("a new connector's audit", () => {
   );
 
   test.concurrent(
+    "leaves no dist/audit-app or dist/audit-package.tgz behind after a built connector passes jive-connector cicd audit",
+    async () => {
+      const connector = await newConnector("built-audit-hygiene", fromTemplate);
+      const buildResult = await run([process.execPath, CLI, "cicd", "build"], connector, realEnvironment);
+      expect({ exitCode: buildResult.exitCode, output: buildResult.exitCode === 0 ? "" : buildResult.output }).toEqual({ exitCode: 0, output: "" });
+      const { exitCode, output } = await audit(connector);
+      expect({ exitCode, output: exitCode === 0 ? "" : output }).toEqual({ exitCode: 0, output: "" });
+      expect(existsSync(join(connector, "dist/audit-app"))).toBe(false);
+      expect(existsSync(join(connector, "dist/audit-package.tgz"))).toBe(false);
+    },
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
     "fails before the first build, since the example app imports the package as the build leaves it",
     async () => {
-      const { exitCode, output } = await audit(await newConnector("not-built", fromTemplate));
+      const connector = await newConnector("not-built", fromTemplate);
+      writeFileSync(join(connector, PACKAGE_SCHEMA_FILE), renderPackageSchema(PackageJsonSchema));
+      const { exitCode, output } = await audit(connector);
       expect(Bun.stripANSI(output)).toContain(`error TS2307: Cannot find module '${names.packageName}/convex.config.js'`);
       expect(output).toEndWith("✗ jive-library cicd audit exited 1\n");
       expect(exitCode).toBe(1);

@@ -13,8 +13,6 @@ export const EXAMPLE_APP_DIR = "example/convex";
 export const OUTDIR = "dist";
 /** The package exactly as it is published: emitted JS and declarations under dist/, the source under src/. */
 export const PACKAGE_OUTDIR = `${OUTDIR}/package`;
-/** The throwaway Convex app audit installs the packed package into. */
-export const AUDIT_APP_DIR = `${OUTDIR}/audit-app`;
 export const BUILD_TSCONFIG_FILE = `${OUTDIR}/tsconfig.build.json`;
 export const CONTRACT_CHECK_FILE = `${OUTDIR}/contract-check.ts`;
 export const CONTRACT_TSCONFIG_FILE = `${OUTDIR}/tsconfig.contract.json`;

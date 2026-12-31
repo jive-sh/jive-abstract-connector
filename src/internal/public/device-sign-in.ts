@@ -154,7 +154,60 @@ export type DeviceVerification = Data.TaggedEnum<{
 }>;
 export const DeviceVerification = Data.taggedEnum<DeviceVerification>();
 
-export interface SingleOptionDeviceSignInOptions {
+/** Global symbol storing non-enumerable probe metadata on the `start` action returned by `defineDeviceSignIn`. */
+export const DEVICE_SIGN_IN_PROBE_SYMBOL = Symbol.for("jive-abstract-connector.deviceSignInProbe");
+
+/** Configuration for how `jive-connector cicd audit` probes a `defineDeviceSignIn` method. */
+export type DeviceSignInAuditProbeConfig =
+  | {
+      /** Inputs passed to `begin` during the audit sign-in initiation probe (defaults to `{}`). */
+      readonly inputs: Readonly<Record<string, string>>;
+    }
+  | {
+      /** Explicitly skips the audit probe for methods requiring deployment-time secrets unavailable during audit. */
+      readonly skip: string;
+    };
+
+/** Normalized sign-in method descriptor read by `jive-connector cicd audit`'s sign-in initiation probe. */
+export interface DeviceSignInProbeMethod {
+  readonly maybeMethodId: Option.Option<string>;
+  readonly verification: DeviceVerification;
+  readonly maybeAuditProbe: Option.Option<DeviceSignInAuditProbeConfig>;
+  readonly begin: (input: {
+    readonly owner: string;
+    readonly organization: string;
+    readonly inputs: Readonly<Record<string, string>>;
+    readonly requested: ReadonlyArray<ResourceTypeRef>;
+  }) => Promise<DeviceSignInStart>;
+}
+
+/** Non-enumerable probe metadata attached to `defineDeviceSignIn(...).start` for `jive-connector cicd audit`. */
+export interface DeviceSignInProbeDescriptor {
+  readonly system: string;
+  readonly name: string;
+  readonly methods: ReadonlyArray<DeviceSignInProbeMethod>;
+}
+
+/** Result of validating a `DeviceCodeGrant` against its `DeviceVerification` policy. */
+export type DeviceCodeGrantValidation =
+  | {
+      readonly valid: true;
+      readonly verificationUrl: string;
+      readonly maybeVerificationUrlComplete: Option.Option<string>;
+    }
+  | {
+      readonly valid: false;
+      readonly reason: string;
+    };
+
+type WithAuditProbe<Input> =
+  | Input
+  | (Input & {
+      /** Configuration for `jive-connector cicd audit`'s sign-in initiation probe. */
+      readonly auditProbe: DeviceSignInAuditProbeConfig;
+    });
+
+export type SingleOptionDeviceSignInOptions = WithAuditProbe<{
   readonly system: string;
   readonly name: string;
   readonly verification: DeviceVerification;
@@ -165,10 +218,10 @@ export interface SingleOptionDeviceSignInOptions {
     readonly requested: ReadonlyArray<ResourceTypeRef>;
   }) => Promise<DeviceSignInStart>;
   readonly approve: DeviceSignInMethodHandler["approve"];
-}
+}>;
 
 /** One connection option's device sign-in flow inside a multi-option `defineDeviceSignIn`. */
-export interface DeviceSignInMethodHandler {
+export type DeviceSignInMethodHandler = WithAuditProbe<{
   readonly verification: DeviceVerification;
   readonly begin: (input: {
     readonly owner: string;
@@ -188,7 +241,7 @@ export interface DeviceSignInMethodHandler {
       readonly requested: Array<ResourceTypeRef>;
     },
   ) => Promise<DeviceSignInAttempt>;
-}
+}>;
 
 export interface MultiOptionDeviceSignInOptions {
   readonly system: string;
@@ -336,7 +389,7 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
         await ctx.runMutation(refs.cancelStart, { owner, requestId });
         return { status: "refused", reason: begun.reason };
       }
-      if (begun.status !== "granted" || !validGrant(begun.grant, handler.verification)) {
+      if (begun.status !== "granted" || !validateDeviceCodeGrant(begun.grant, handler.verification).valid) {
         await ctx.runMutation(refs.cancelStart, { owner, requestId });
         return { status: "refused", reason: `${input.name} couldn't start authorization. Try again.` };
       }
@@ -517,7 +570,66 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
       return maybeShown.value;
     },
   });
+  const probeDescriptor: DeviceSignInProbeDescriptor = {
+    system: input.system,
+    name: input.name,
+    methods: isMultiOption(input)
+      ? methodIds.map((id) => {
+          const handler = Option.getOrThrow(Record.get(input.methods, id));
+          return {
+            maybeMethodId: Option.some(id),
+            verification: handler.verification,
+            maybeAuditProbe: "auditProbe" in handler ? Option.some(handler.auditProbe) : Option.none(),
+            begin: handler.begin,
+          };
+        })
+      : [
+          {
+            maybeMethodId: Option.none(),
+            verification: input.verification,
+            maybeAuditProbe: "auditProbe" in input ? Option.some(input.auditProbe) : Option.none(),
+            begin: ({ inputs, requested }) => input.begin({ inputs, requested }),
+          },
+        ],
+  };
+  // Attach non-enumerably so Convex's function export and Object.entries/JSON serialization never observe it.
+  Object.defineProperty(start, DEVICE_SIGN_IN_PROBE_SYMBOL, {
+    value: probeDescriptor,
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  });
+
   return { start, reserve, cancelStart, activate, poll, claim, finishPoll, present };
+}
+
+const isProbeMethod = (value: unknown): value is DeviceSignInProbeMethod =>
+  Predicate.isObject(value) &&
+  Predicate.hasProperty(value, "maybeMethodId") &&
+  Option.isOption(value.maybeMethodId) &&
+  Predicate.hasProperty(value, "verification") &&
+  Predicate.isObject(value.verification) &&
+  Predicate.hasProperty(value, "maybeAuditProbe") &&
+  Option.isOption(value.maybeAuditProbe) &&
+  Predicate.hasProperty(value, "begin") &&
+  Predicate.isFunction(value.begin);
+
+const isProbeDescriptor = (value: unknown): value is DeviceSignInProbeDescriptor =>
+  Predicate.isObject(value) &&
+  Predicate.hasProperty(value, "system") &&
+  typeof value.system === "string" &&
+  Predicate.hasProperty(value, "name") &&
+  typeof value.name === "string" &&
+  Predicate.hasProperty(value, "methods") &&
+  Array.isArray(value.methods) &&
+  value.methods.every(isProbeMethod);
+
+/** Reads the non-enumerable `defineDeviceSignIn` probe metadata attached to a built `deviceSignIn` module's `start` export. */
+export function readDeviceSignInProbe(moduleExports: Readonly<Record<string, unknown>>): Option.Option<DeviceSignInProbeDescriptor> {
+  const maybeStart = Record.get(moduleExports, "start");
+  if (Option.isNone(maybeStart) || (!Predicate.isObject(maybeStart.value) && !Predicate.isFunction(maybeStart.value))) return Option.none();
+  const descriptor: unknown = Reflect.get(maybeStart.value, DEVICE_SIGN_IN_PROBE_SYMBOL);
+  return isProbeDescriptor(descriptor) ? Option.some(descriptor) : Option.none();
 }
 
 const sameRequested = (a: ReadonlyArray<ResourceTypeRef>, b: ReadonlyArray<ResourceTypeRef>): boolean =>
@@ -542,23 +654,55 @@ function approvedOriginsOf(verification: DeviceVerification): Option.Option<Read
 
 const isApproved = (url: string, approved: ReadonlySet<string>): boolean => Option.exists(httpsUrlOf(url), ({ origin }) => approved.has(origin));
 
-function validGrant(grant: DeviceCodeGrant, verification: DeviceVerification): boolean {
+/**
+ * Validates a `DeviceCodeGrant` against its `DeviceVerification` policy. Shared by `defineDeviceSignIn`'s runtime
+ * `start` action and `jive-connector cicd audit`'s sign-in initiation probe so both enforce the exact same rules.
+ */
+export function validateDeviceCodeGrant(grant: DeviceCodeGrant, verification: DeviceVerification): DeviceCodeGrantValidation {
   const maybeApproved = approvedOriginsOf(verification);
-  if (Option.isNone(maybeApproved)) return false;
+  if (Option.isNone(maybeApproved)) {
+    return { valid: false, reason: "DeviceVerification configuration has no valid HTTPS approved origins (or its default URL is outside them)" };
+  }
   const { maybeVerificationUrl, maybeVerificationUrlComplete } = grant;
   // A page under any other name, or that is no Option, is one nothing below reads.
-  if (!Option.isOption(maybeVerificationUrl) || !Option.isOption(maybeVerificationUrlComplete)) return false;
-  if (Predicate.hasProperty(grant, "verificationUrl") || Predicate.hasProperty(grant, "verificationUrlComplete")) return false;
-  if (Option.isNone(maybeVerificationUrl) && Option.isNone(defaultUrlOf(verification))) return false;
-  if (
-    grant.deviceCode.length === 0 ||
-    (grant.userCode.length === 0 && Option.isNone(maybeVerificationUrlComplete)) ||
-    !Number.isSafeInteger(grant.intervalMs) ||
-    grant.intervalMs < 1000 ||
-    !Number.isSafeInteger(grant.expiresAt) ||
-    grant.expiresAt <= Date.now()
-  ) {
-    return false;
+  if (!Option.isOption(maybeVerificationUrl) || !Option.isOption(maybeVerificationUrlComplete)) {
+    return { valid: false, reason: "grant verification URLs must be Effect Options (maybeVerificationUrl / maybeVerificationUrlComplete)" };
   }
-  return Arr.getSomes([maybeVerificationUrl, maybeVerificationUrlComplete]).every((url) => isApproved(url, maybeApproved.value));
+  if (Predicate.hasProperty(grant, "verificationUrl") || Predicate.hasProperty(grant, "verificationUrlComplete")) {
+    return { valid: false, reason: "grant must not use legacy verificationUrl / verificationUrlComplete keys" };
+  }
+  const maybeResolvedUrl = Option.orElse(maybeVerificationUrl, () => defaultUrlOf(verification));
+  if (Option.isNone(maybeResolvedUrl)) {
+    return { valid: false, reason: "grant returned no verificationUrl and DeviceVerification declares no default URL" };
+  }
+  if (grant.deviceCode.length === 0) {
+    return { valid: false, reason: "grant returned an empty deviceCode" };
+  }
+  if (grant.userCode.length === 0 && Option.isNone(maybeVerificationUrlComplete)) {
+    return { valid: false, reason: "grant returned neither a userCode nor a maybeVerificationUrlComplete" };
+  }
+  if (!Number.isSafeInteger(grant.intervalMs) || grant.intervalMs < 1000) {
+    return { valid: false, reason: `grant intervalMs must be an integer >= 1000 (got ${String(grant.intervalMs)})` };
+  }
+  if (!Number.isSafeInteger(grant.expiresAt) || grant.expiresAt <= Date.now()) {
+    return { valid: false, reason: `grant expiresAt must be an integer in the future (got ${String(grant.expiresAt)})` };
+  }
+  const approvedList = [...maybeApproved.value].join(", ");
+  if (Option.isSome(maybeVerificationUrl) && !isApproved(maybeVerificationUrl.value, maybeApproved.value)) {
+    return {
+      valid: false,
+      reason: `grant verificationUrl "${maybeVerificationUrl.value}" is not an HTTPS URL without credentials on an approved origin (${approvedList})`,
+    };
+  }
+  if (Option.isSome(maybeVerificationUrlComplete) && !isApproved(maybeVerificationUrlComplete.value, maybeApproved.value)) {
+    return {
+      valid: false,
+      reason: `grant verificationUrlComplete "${maybeVerificationUrlComplete.value}" is not an HTTPS URL without credentials on an approved origin (${approvedList})`,
+    };
+  }
+  return {
+    valid: true,
+    verificationUrl: maybeResolvedUrl.value,
+    maybeVerificationUrlComplete,
+  };
 }

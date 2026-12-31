@@ -1,7 +1,6 @@
-import { makeCicdCommandFactory, type CicdCommandFactory } from "jive-abstract-library";
-import type { ResourceModules } from "../modules";
+import { makeCicdCommandFactory } from "jive-abstract-library";
 import { layerLive } from "./layer";
 
-export function makeResourceCicdCommandFactory(abstraction: string): CicdCommandFactory<ResourceModules> {
+export function makeResourceCicdCommandFactory(abstraction: string) {
   return makeCicdCommandFactory(layerLive, { abstraction });
 }

@@ -82,7 +82,14 @@ export interface ConformanceExpiryFlow {
   readonly reconnect: () => Promise<string>;
 }
 
-export interface ConformanceAccountKind extends Readonly<Pick<Infer<typeof connectionRequestArgs>, "method">> {
+export interface ConformanceSecretLeakCheck {
+  /** Configures the loopback provider fake to return a reply containing one of `spec.secrets()`. */
+  readonly triggerLeak: () => Promise<void>;
+  /** Restores the loopback provider fake after verifying the connector refused the leaking reply. */
+  readonly restore: () => Promise<void>;
+}
+
+export interface ConformanceAccountKindBase extends Readonly<Pick<Infer<typeof connectionRequestArgs>, "method">> {
   /** Distinct label such as `"organization"`, `"personal"`, or `"team"`. */
   readonly kind: string;
   readonly organization: string;
@@ -105,6 +112,16 @@ export interface ConformanceAccountKind extends Readonly<Pick<Infer<typeof conne
   readonly maybeVerifyDisconnected: Option.Option<() => Promise<void>>;
 }
 
+type OutOfReachCall = (input: { readonly connection: string; readonly organization: string; readonly holder: string }) => Promise<unknown>;
+
+/**
+ * Account kind verified by `runConnectorConformance`. Additional reach-enforcement (`maybeOutOfReachCall`) and runtime
+ * secret-leak refusal (`maybeSecretLeakCheck`) hooks may be supplied alongside the base fields.
+ */
+export type ConformanceAccountKind = ConformanceAccountKindBase &
+  (Readonly<Record<never, never>> | { readonly maybeOutOfReachCall: Option.Option<OutOfReachCall> }) &
+  (Readonly<Record<never, never>> | { readonly maybeSecretLeakCheck: Option.Option<ConformanceSecretLeakCheck> });
+
 export interface ConnectorConformanceSpec {
   readonly backend: ConformanceBackend;
   /** Current number of external HTTP requests observed by the loopback provider server. */
@@ -119,6 +136,31 @@ export interface ConnectorConformanceReport {
   readonly resourceTypesCount: number;
   readonly schemaProviders: ReadonlyArray<string>;
   readonly verifiedAccountKinds: ReadonlyArray<string>;
+}
+
+export interface DeclaredSchemaResource {
+  readonly provider: string;
+  readonly resourceType: string;
+  readonly label: string;
+}
+
+export interface SchemaRequestCheckReport {
+  readonly schemaProviders: ReadonlyArray<string>;
+  readonly declaredResources: ReadonlyArray<DeclaredSchemaResource>;
+  readonly resourceTypesCount: number;
+}
+
+/** Minimal test-runner interface (satisfied directly by `{ describe, test }` from `"bun:test"`). */
+export interface ConformanceTestRunner {
+  readonly describe: (name: string, fn: () => void) => void;
+  readonly test: (name: string, fn: () => Promise<void>) => void;
+}
+
+export interface DefineConnectorConformanceTestsInput {
+  readonly name: string;
+  readonly runner: ConformanceTestRunner;
+  readonly setup: () => Promise<ConnectorConformanceSpec> | ConnectorConformanceSpec;
+  readonly maybeTeardown: Option.Option<() => Promise<void> | void>;
 }
 
 const TypeSchema = Schema.Struct({
@@ -137,10 +179,34 @@ const SchemaProvider = Schema.Struct({
   provider: Schema.NonEmptyString,
   resourceTypes: Schema.Array(SchemaResourceType),
 });
+const ReadyRequestAnswer = Schema.Struct({
+  status: Schema.Literal("ready"),
+  request: Schema.Struct({
+    scopes: Schema.Array(Schema.String),
+    parameters: Schema.Record(Schema.String, Schema.String),
+  }),
+  warning: Schema.NonEmptyString,
+});
 const AccountSummary = Schema.Struct({
-  connection: Schema.String,
+  connection: Schema.NonEmptyString,
+  account: Schema.Struct({
+    id: Schema.NonEmptyString,
+    name: Schema.NonEmptyString,
+  }),
   method: Schema.OptionFromOptionalKey(Schema.String),
+  resources: Schema.Array(
+    Schema.Struct({
+      provider: Schema.NonEmptyString,
+      resourceType: Schema.NonEmptyString,
+    }),
+  ),
   status: Schema.Struct({ _tag: Schema.String }),
+  setup: Schema.Array(
+    Schema.Struct({
+      step: Schema.NonEmptyString,
+      completedAt: Schema.OptionFromOptionalKey(Schema.Number),
+    }),
+  ),
 });
 const RefusedAnswer = Schema.Struct({ status: Schema.Literal("refused") });
 
@@ -170,18 +236,24 @@ const checkNoSecrets = (step: string, secrets: ReadonlyArray<string>, value: unk
   return Effect.void;
 };
 
-/**
- * Runs the standardized end-to-end connector conformance contract against a real Convex component and loopback HTTP fake:
- * schema/types discovery, multi-account-kind connect/status/read, zero-HTTP gate isolation, secret non-leakage,
- * optional setup steps, sign-in expiry vs transient errors, and disconnect.
- */
-export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.Effect<ConnectorConformanceReport, ConformanceFailure> {
-  return Effect.gen(function* () {
-    const { backend } = spec;
-    if (spec.accountKinds.length === 0) {
-      return yield* fail("accountKinds", "connector conformance requires at least one declared account kind");
-    }
+const methodArg = (maybeMethod: Option.Option<string>): Args => Option.match(maybeMethod, { onNone: () => ({}), onSome: (method) => ({ method }) });
 
+const sameOptionString = Option.makeEquivalence<string>((a, b) => a === b);
+const sameResourceRef = (a: ResourceTypeRef, b: ResourceTypeRef): boolean => a.provider === b.provider && a.resourceType === b.resourceType;
+
+/**
+ * Inspects `connection:schema` and `connection:types`, then verifies `connection:request` for:
+ * - empty selection, unknown resource type, and duplicate resource type (all refused);
+ * - every declared `{ provider, resourceType }` individually;
+ * - all declared `{ provider, resourceType }` combined (when more than one is declared).
+ */
+export function runConnectorSchemaRequestChecks(input: {
+  readonly backend: ConformanceBackend;
+  readonly secrets: () => ReadonlyArray<string>;
+  readonly methods: ReadonlyArray<Option.Option<string>>;
+}): Effect.Effect<SchemaRequestCheckReport, ConformanceFailure> {
+  return Effect.gen(function* () {
+    const { backend } = input;
     const rawSchema = yield* runBackend("discovery:schema", () => backend.query(queryRef("connection:schema"), {}));
     const maybeSchema = Schema.decodeUnknownOption(Schema.Array(SchemaProvider))(rawSchema);
     if (Option.isNone(maybeSchema) || maybeSchema.value.length === 0) {
@@ -191,18 +263,127 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
       return yield* fail("discovery:schema", "every provider in connection:schema must expose at least one resource type");
     }
     const schemaProviders = maybeSchema.value.map(({ provider }) => provider);
-    const resourceTypesCount = maybeSchema.value.reduce((count, { resourceTypes }) => count + resourceTypes.length, 0);
+    const declaredResources: Array<DeclaredSchemaResource> = maybeSchema.value.flatMap(({ provider, resourceTypes }) =>
+      resourceTypes.map(({ name, label }) => ({ provider, resourceType: name, label })),
+    );
+    const resourceTypesCount = declaredResources.length;
 
     const rawTypes = yield* runBackend("discovery:types", () => backend.query(queryRef("connection:types"), {}));
     const maybeTypes = Schema.decodeUnknownOption(Schema.Array(TypeSchema))(rawTypes);
     if (Option.isNone(maybeTypes) || maybeTypes.value.length !== resourceTypesCount) {
       return yield* fail("discovery:types", "connection:types must match connection:schema resource types");
     }
+    for (const declared of declaredResources) {
+      if (!maybeTypes.value.some((entry) => entry.provider === declared.provider && entry.type === declared.resourceType)) {
+        return yield* fail(
+          "discovery:types",
+          `connection:types is missing declared resource type ${declared.provider}:${declared.resourceType} from connection:schema`,
+        );
+      }
+    }
 
     const emptyRequest = yield* runBackend("discovery:request:empty", () => backend.query(queryRef("connection:request"), { requested: [] }));
     if (!Schema.is(RefusedAnswer)(emptyRequest)) {
       return yield* fail("discovery:request:empty", "connection:request must refuse an empty resource selection");
     }
+
+    const firstDeclared = Option.getOrThrow(Arr.head(declaredResources));
+    const unknownRequest = yield* runBackend("discovery:request:unknown", () =>
+      backend.query(queryRef("connection:request"), {
+        requested: [{ provider: firstDeclared.provider, resourceType: "__jive_conformance_unknown__" }],
+      }),
+    );
+    if (!Schema.is(RefusedAnswer)(unknownRequest)) {
+      return yield* fail("discovery:request:unknown", "connection:request must refuse an undeclared resource type");
+    }
+
+    const duplicateRequest = yield* runBackend("discovery:request:duplicate", () =>
+      backend.query(queryRef("connection:request"), {
+        requested: [
+          { provider: firstDeclared.provider, resourceType: firstDeclared.resourceType },
+          { provider: firstDeclared.provider, resourceType: firstDeclared.resourceType },
+        ],
+      }),
+    );
+    if (!Schema.is(RefusedAnswer)(duplicateRequest)) {
+      return yield* fail("discovery:request:duplicate", "connection:request must refuse duplicate resource types");
+    }
+
+    const distinctMethods: Array<Option.Option<string>> = [];
+    for (const maybeMethod of input.methods) {
+      if (!distinctMethods.some((maybeExisting) => sameOptionString(maybeExisting, maybeMethod))) {
+        distinctMethods.push(maybeMethod);
+      }
+    }
+    const methodsToCheck: ReadonlyArray<Option.Option<string>> = distinctMethods.length > 0 ? distinctMethods : [Option.none()];
+    for (const maybeMethod of methodsToCheck) {
+      const methodSuffix = Option.match(maybeMethod, { onNone: () => "", onSome: (method) => `:${method}` });
+      for (const declared of declaredResources) {
+        const step = `discovery:request${methodSuffix}:${declared.provider}:${declared.resourceType}`;
+        const reply = yield* runBackend(step, () =>
+          backend.query(queryRef("connection:request"), {
+            requested: [{ provider: declared.provider, resourceType: declared.resourceType }],
+            ...methodArg(maybeMethod),
+          }),
+        );
+        if (!Schema.is(ReadyRequestAnswer)(reply)) {
+          return yield* fail(
+            step,
+            `connection:request for ${declared.provider}:${declared.resourceType} must return ready with a non-empty warning, got ${JSON.stringify(reply)}`,
+          );
+        }
+        yield* checkNoSecrets(step, input.secrets(), reply);
+      }
+
+      if (declaredResources.length > 1) {
+        const step = `discovery:request${methodSuffix}:all`;
+        const reply = yield* runBackend(step, () =>
+          backend.query(queryRef("connection:request"), {
+            requested: declaredResources.map(({ provider, resourceType }) => ({ provider, resourceType })),
+            ...methodArg(maybeMethod),
+          }),
+        );
+        if (!Schema.is(ReadyRequestAnswer)(reply)) {
+          return yield* fail(
+            step,
+            `connection:request for all declared resource types must return ready with a non-empty warning, got ${JSON.stringify(reply)}`,
+          );
+        }
+        yield* checkNoSecrets(step, input.secrets(), reply);
+      }
+    }
+
+    return { schemaProviders, declaredResources, resourceTypesCount };
+  });
+}
+
+/**
+ * Runs the standardized end-to-end connector conformance contract against a real Convex component and loopback HTTP fake:
+ * schema/types discovery, `connection:request` for every declared resource type individually + combined + `replacing`
+ * diff warnings, multi-account-kind connect/status/`forOrganization`/read, zero-HTTP gate & reach isolation, secret
+ * non-leakage (including optional `secretsOf` runtime leak refusal), optional setup steps, sign-in expiry vs transient
+ * errors, and disconnect.
+ */
+export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.Effect<ConnectorConformanceReport, ConformanceFailure> {
+  return Effect.gen(function* () {
+    const { backend } = spec;
+    if (spec.accountKinds.length === 0) {
+      return yield* fail("accountKinds", "connector conformance requires at least one declared account kind");
+    }
+
+    const distinctMethods: Array<Option.Option<string>> = [];
+    for (const accountKind of spec.accountKinds) {
+      const maybeMethod = Option.fromUndefinedOr(accountKind.method);
+      if (!distinctMethods.some((maybeExisting) => sameOptionString(maybeExisting, maybeMethod))) {
+        distinctMethods.push(maybeMethod);
+      }
+    }
+
+    const { schemaProviders, declaredResources, resourceTypesCount } = yield* runConnectorSchemaRequestChecks({
+      backend,
+      secrets: spec.secrets,
+      methods: distinctMethods,
+    });
 
     const verifiedAccountKinds: Array<string> = [];
 
@@ -212,19 +393,13 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
       const preview = yield* runBackend(`${prefix}:request`, () =>
         backend.query(queryRef("connection:request"), {
           requested: [...accountKind.requested],
-          ...Option.match(maybeMethod, { onNone: () => ({}), onSome: (method) => ({ method }) }),
+          ...methodArg(maybeMethod),
         }),
       );
-      if (
-        !Schema.is(
-          Schema.Struct({
-            status: Schema.Literal("ready"),
-            warning: Schema.NonEmptyString,
-          }),
-        )(preview)
-      ) {
+      if (!Schema.is(ReadyRequestAnswer)(preview)) {
         return yield* fail(`${prefix}:request`, "connection:request must return status ready and a non-empty warning");
       }
+      yield* checkNoSecrets(`${prefix}:request`, spec.secrets(), preview);
 
       const connection = yield* runBackend(`${prefix}:connect`, () => accountKind.connect());
       if (connection === "") return yield* fail(`${prefix}:connect`, "connect returned an empty connection ID");
@@ -259,12 +434,110 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
           const maybeEntry = Arr.findFirst(maybeAccounts.value, (entry) => entry.connection === connection);
           if (Option.isNone(maybeEntry)) return yield* fail(stepName, `connection ${connection} was not listed by connection:forOrganization`);
           if (Option.isSome(maybeMethod) && !Option.contains(maybeEntry.value.method, maybeMethod.value)) {
-            return yield* fail(stepName, `connection ${connection} did not report method ${maybeMethod.value}`);
+            return yield* fail(`${prefix}:method`, `connection ${connection} did not report method ${maybeMethod.value}`);
+          }
+          for (const requestedResource of accountKind.requested) {
+            if (!maybeEntry.value.resources.some((enabled) => sameResourceRef(enabled, requestedResource))) {
+              return yield* fail(
+                stepName,
+                `connection:forOrganization did not list enabled resource ${requestedResource.provider}:${requestedResource.resourceType}`,
+              );
+            }
           }
           return maybeEntry.value;
         });
 
-      if (Option.isSome(maybeMethod)) yield* accountEntryOf(`${prefix}:method`);
+      const initialAccount = yield* accountEntryOf(`${prefix}:forOrganization`);
+      const hasIncompleteSetup = initialAccount.setup.some((step) => Option.isNone(step.completedAt));
+      const expectedInitialStatus = hasIncompleteSetup ? "SetupIncomplete" : "Connected";
+      if (initialAccount.status._tag !== expectedInitialStatus) {
+        return yield* fail(`${prefix}:forOrganization`, `expected ${expectedInitialStatus} status matching setup steps, got ${initialAccount.status._tag}`);
+      }
+
+      const otherOrgAccounts = yield* runBackend(`${prefix}:forOrganization:otherOrg`, () =>
+        backend.query(queryRef("connection:forOrganization"), {
+          organization: accountKind.otherOrganization,
+        }),
+      );
+      yield* checkNoSecrets(`${prefix}:forOrganization:otherOrg`, spec.secrets(), otherOrgAccounts);
+      const maybeOtherAccounts = Schema.decodeUnknownOption(Schema.Array(AccountSummary))(otherOrgAccounts);
+      if (Option.isNone(maybeOtherAccounts) || maybeOtherAccounts.value.some((entry) => entry.connection === connection)) {
+        return yield* fail(`${prefix}:forOrganization:otherOrg`, `connection ${connection} leaked into another organization's account list`);
+      }
+
+      // Verify `replacing` diff warnings: same selection has no loss warning, cross-org replacing is refused, and
+      // omitting an enabled resource type warns naming every dropped resource type's label from `connection:schema`.
+      const replaceSame = yield* runBackend(`${prefix}:request:replacingSame`, () =>
+        backend.query(queryRef("connection:request"), {
+          requested: [...accountKind.requested],
+          replacing: { connection, organization: accountKind.organization },
+          ...methodArg(maybeMethod),
+        }),
+      );
+      if (!Schema.is(ReadyRequestAnswer)(replaceSame)) {
+        return yield* fail(`${prefix}:request:replacingSame`, `replacing with the same resources must return ready, got ${JSON.stringify(replaceSame)}`);
+      }
+      if (replaceSame.warning.includes("lose access to")) {
+        return yield* fail(`${prefix}:request:replacingSame`, `replacing with the same resources must not warn about losing access: ${replaceSame.warning}`);
+      }
+      yield* checkNoSecrets(`${prefix}:request:replacingSame`, spec.secrets(), replaceSame);
+
+      const replaceCrossOrg = yield* runBackend(`${prefix}:request:replacingCrossOrg`, () =>
+        backend.query(queryRef("connection:request"), {
+          requested: [...accountKind.requested],
+          replacing: { connection, organization: accountKind.otherOrganization },
+          ...methodArg(maybeMethod),
+        }),
+      );
+      if (!Schema.is(RefusedAnswer)(replaceCrossOrg)) {
+        return yield* fail(`${prefix}:request:replacingCrossOrg`, "connection:request replacing another organization's connection must be refused");
+      }
+
+      if (declaredResources.length > 1) {
+        const enabledResources = initialAccount.resources;
+        const replacementSelection: ReadonlyArray<ResourceTypeRef> =
+          enabledResources.length > 1
+            ? [Option.getOrThrow(Arr.head(enabledResources))]
+            : Option.match(
+                Arr.findFirst(declaredResources, (declared) => !enabledResources.some((enabled) => sameResourceRef(enabled, declared))),
+                {
+                  onNone: () => [],
+                  onSome: (other) => [{ provider: other.provider, resourceType: other.resourceType }],
+                },
+              );
+        if (replacementSelection.length > 0) {
+          const droppedLabels = declaredResources
+            .filter(
+              (declared) =>
+                enabledResources.some((enabled) => sameResourceRef(enabled, declared)) && !replacementSelection.some((kept) => sameResourceRef(kept, declared)),
+            )
+            .map(({ label }) => label);
+          if (droppedLabels.length > 0) {
+            const replaceDropped = yield* runBackend(`${prefix}:request:replacingDropped`, () =>
+              backend.query(queryRef("connection:request"), {
+                requested: [...replacementSelection],
+                replacing: { connection, organization: accountKind.organization },
+                ...methodArg(maybeMethod),
+              }),
+            );
+            if (!Schema.is(ReadyRequestAnswer)(replaceDropped)) {
+              return yield* fail(
+                `${prefix}:request:replacingDropped`,
+                `replacing with a narrowed selection must return ready, got ${JSON.stringify(replaceDropped)}`,
+              );
+            }
+            for (const label of droppedLabels) {
+              if (!replaceDropped.warning.includes(label)) {
+                return yield* fail(
+                  `${prefix}:request:replacingDropped`,
+                  `replacing warning "${replaceDropped.warning}" did not name dropped resource type label "${label}"`,
+                );
+              }
+            }
+            yield* checkNoSecrets(`${prefix}:request:replacingDropped`, spec.secrets(), replaceDropped);
+          }
+        }
+      }
 
       if (Option.isSome(accountKind.maybeSetupStep)) {
         const setup = accountKind.maybeSetupStep.value;
@@ -359,6 +632,25 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
         return yield* fail(`${prefix}:gate:crossOrg`, "cross-org caller reached the external provider HTTP boundary");
       }
 
+      const maybeOutOfReach = "maybeOutOfReachCall" in accountKind ? accountKind.maybeOutOfReachCall : Option.none<OutOfReachCall>();
+      if (Option.isSome(maybeOutOfReach)) {
+        const callOutOfReach = maybeOutOfReach.value;
+        const beforeOutOfReach = spec.httpCallCount();
+        const outOfReach = yield* runBackend(`${prefix}:gate:outOfReach`, () =>
+          callOutOfReach({
+            connection,
+            organization: accountKind.organization,
+            holder: accountKind.holder,
+          }),
+        );
+        if (!Schema.is(RefusedAnswer)(outOfReach)) {
+          return yield* fail(`${prefix}:gate:outOfReach`, `expected out-of-reach caller to be refused, got ${JSON.stringify(outOfReach)}`);
+        }
+        if (spec.httpCallCount() !== beforeOutOfReach) {
+          return yield* fail(`${prefix}:gate:outOfReach`, "out-of-reach caller reached the external provider HTTP boundary");
+        }
+      }
+
       // Authorized resource flow through real HTTP loopback.
       const authorizedReply = yield* runBackend(`${prefix}:authorizedCall`, () =>
         accountKind.verifyAuthorizedCall({
@@ -369,18 +661,43 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
       );
       yield* checkNoSecrets(`${prefix}:authorizedCall`, spec.secrets(), authorizedReply);
 
-      if (Option.isSome(accountKind.maybeExpiryFlow)) {
-        const expiry = accountKind.maybeExpiryFlow.value;
-        for (const nonExpiry of expiry.nonExpiryErrors) {
-          yield* runBackend(`${prefix}:nonExpiry:${nonExpiry.name}:trigger`, () => nonExpiry.trigger());
-          const failedReply = yield* runBackend(`${prefix}:nonExpiry:${nonExpiry.name}:call`, () =>
+      const maybeSecretLeakCheck = "maybeSecretLeakCheck" in accountKind ? accountKind.maybeSecretLeakCheck : Option.none<ConformanceSecretLeakCheck>();
+      if (Option.isSome(maybeSecretLeakCheck)) {
+        const leakCheck = maybeSecretLeakCheck.value;
+        yield* runBackend(`${prefix}:secretLeak:trigger`, () => leakCheck.triggerLeak());
+        const leakedReply = yield* Effect.ensuring(
+          runBackend(`${prefix}:secretLeak:call`, () =>
             accountKind.callProtectedResource({
               connection,
               organization: accountKind.organization,
               holder: accountKind.holder,
             }),
+          ),
+          Effect.ignore(runBackend(`${prefix}:secretLeak:restore`, () => leakCheck.restore())),
+        );
+        if (!Schema.is(RefusedAnswer)(leakedReply)) {
+          return yield* fail(
+            `${prefix}:secretLeak`,
+            `expected connector secretsOf gate to refuse a reply containing a secret, got ${JSON.stringify(leakedReply)}`,
           );
-          yield* runBackend(`${prefix}:nonExpiry:${nonExpiry.name}:restore`, () => nonExpiry.restore());
+        }
+        yield* checkNoSecrets(`${prefix}:secretLeak`, spec.secrets(), leakedReply);
+      }
+
+      if (Option.isSome(accountKind.maybeExpiryFlow)) {
+        const expiry = accountKind.maybeExpiryFlow.value;
+        for (const nonExpiry of expiry.nonExpiryErrors) {
+          yield* runBackend(`${prefix}:nonExpiry:${nonExpiry.name}:trigger`, () => nonExpiry.trigger());
+          const failedReply = yield* Effect.ensuring(
+            runBackend(`${prefix}:nonExpiry:${nonExpiry.name}:call`, () =>
+              accountKind.callProtectedResource({
+                connection,
+                organization: accountKind.organization,
+                holder: accountKind.holder,
+              }),
+            ),
+            Effect.ignore(runBackend(`${prefix}:nonExpiry:${nonExpiry.name}:restore`, () => nonExpiry.restore())),
+          );
           yield* checkNoSecrets(`${prefix}:nonExpiry:${nonExpiry.name}`, spec.secrets(), failedReply);
           const afterTransient = yield* accountEntryOf(`${prefix}:nonExpiry:${nonExpiry.name}:status`);
           if (afterTransient.status._tag === "SignInExpired") {
@@ -389,12 +706,15 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
         }
 
         yield* runBackend(`${prefix}:expiry:trigger`, () => expiry.triggerExpiry());
-        const expiredReply = yield* runBackend(`${prefix}:expiry:call`, () =>
-          accountKind.callProtectedResource({
-            connection,
-            organization: accountKind.organization,
-            holder: accountKind.holder,
-          }),
+        const expiredReply = yield* Effect.ensuring(
+          runBackend(`${prefix}:expiry:call`, () =>
+            accountKind.callProtectedResource({
+              connection,
+              organization: accountKind.organization,
+              holder: accountKind.holder,
+            }),
+          ),
+          Effect.ignore(runBackend(`${prefix}:expiry:restore`, () => expiry.restoreAfterExpiry())),
         );
         yield* checkNoSecrets(`${prefix}:expiry:call`, spec.secrets(), expiredReply);
         const afterExpiry = yield* accountEntryOf(`${prefix}:expiry:status`);
@@ -402,7 +722,6 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
           return yield* fail(`${prefix}:expiry:status`, `expected SignInExpired after auth rejection, got ${afterExpiry.status._tag}`);
         }
 
-        yield* runBackend(`${prefix}:expiry:restore`, () => expiry.restoreAfterExpiry());
         yield* runBackend(`${prefix}:expiry:reconnect`, () => expiry.reconnect());
         const afterReconnect = yield* accountEntryOf(`${prefix}:expiry:reconnectedStatus`);
         if (afterReconnect.status._tag === "SignInExpired") {
@@ -441,5 +760,46 @@ export function runConnectorConformance(spec: ConnectorConformanceSpec): Effect.
       schemaProviders,
       verifiedAccountKinds,
     };
+  });
+}
+
+/**
+ * Registers reusable connector conformance tests in a connector's test suite (`{ describe, test }` from `"bun:test"`).
+ * Automatically inspects `connection:schema` and tests every declared `{ provider, resourceType }` (individually,
+ * combined, empty, invalid, and `replacing` diff warnings) alongside full account lifecycle, reach/grant isolation,
+ * `signInExpired` handling, and `secretsOf` leak rejection.
+ */
+export function defineConnectorConformanceTests(input: DefineConnectorConformanceTestsInput): void {
+  const { maybeTeardown } = input;
+  const withSpec = async (run: (spec: ConnectorConformanceSpec) => Promise<void>): Promise<void> => {
+    const spec = await input.setup();
+    try {
+      await run(spec);
+    } finally {
+      if (Option.isSome(maybeTeardown)) {
+        await maybeTeardown.value();
+      }
+    }
+  };
+
+  input.runner.describe(input.name, () => {
+    input.runner.test("discovers connection:schema and validates connection:request for every declared resource type", async () => {
+      await withSpec(async (spec) => {
+        const methods = spec.accountKinds.map((kind) => Option.fromUndefinedOr(kind.method));
+        await Effect.runPromise(
+          runConnectorSchemaRequestChecks({
+            backend: spec.backend,
+            secrets: spec.secrets,
+            methods,
+          }),
+        );
+      });
+    });
+
+    input.runner.test("enforces replacing warnings, account metadata, reach, grants, expiry, secret rejection, and disconnect", async () => {
+      await withSpec(async (spec) => {
+        await Effect.runPromise(runConnectorConformance(spec));
+      });
+    });
   });
 }

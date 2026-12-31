@@ -1,12 +1,14 @@
 import { Effect, FileSystem, Formatter, Option, Record, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
-import { resolve } from "node:path";
-import { AUDIT_APP_DIR, EXAMPLE_APP_DIR, OUTDIR, PACKAGE_OUTDIR } from "../../common/constants";
+import { join } from "node:path";
+import { EXAMPLE_APP_DIR, OUTDIR, PACKAGE_OUTDIR } from "../../common/constants";
 import type { PackageJson } from "../../public/manifest";
 import { resourceModules } from "../index";
 import type { IExampleApp } from "./interface";
 
 const TARBALL = "audit-package.tgz";
+const LEGACY_AUDIT_APP_DIR = `${OUTDIR}/audit-app`;
+const LEGACY_TARBALL_PATH = `${OUTDIR}/${TARBALL}`;
 
 export class ExampleAppImpl
   extends implementing(resourceModules.ExampleApp).uses(FileSystem.FileSystem, resourceModules.Process, resourceModules.ConvexCli)
@@ -27,49 +29,65 @@ export class ExampleAppImpl
       return yield* Effect.fail(`${EXAMPLE_APP_DIR}/convex.config.ts is missing: it is the app that installs this resource with app.use`);
     }
 
-    yield* this.dependencies.Process.run({
-      command: "bun",
-      args: ["pm", "pack", "--quiet", "--filename", resolve(OUTDIR, TARBALL)],
-      cwd: PACKAGE_OUTDIR,
-      env: {},
-      purpose: "pack the built package",
-    });
+    // Remove any legacy audit artifacts previously left inside dist/ so build artifacts stay minimal.
+    yield* fsOp(fs.remove(LEGACY_AUDIT_APP_DIR, { recursive: true, force: true }));
+    yield* fsOp(fs.remove(LEGACY_TARBALL_PATH, { recursive: true, force: true }));
 
-    yield* fsOp(fs.remove(AUDIT_APP_DIR, { recursive: true, force: true }));
-    yield* fsOp(fs.makeDirectory(AUDIT_APP_DIR, { recursive: true }));
-    yield* fsOp(fs.copy(EXAMPLE_APP_DIR, `${AUDIT_APP_DIR}/convex`));
-    yield* fsOp(fs.remove(`${AUDIT_APP_DIR}/convex/_generated`, { recursive: true, force: true }));
+    const processDep = this.dependencies.Process;
+    const convexCliDep = this.dependencies.ConvexCli;
 
-    const devDependency = (name: string) => Option.flatMap(packageJson.devDependencies, Record.get(name));
-    const maybeTypescript = devDependency("typescript");
-    yield* fsOp(
-      fs.writeFileString(
-        `${AUDIT_APP_DIR}/package.json`,
-        `${Formatter.formatJson(
-          {
-            name: "audit-app",
-            private: true,
-            type: "module",
-            dependencies: {
-              convex: Option.getOrElse(devDependency("convex"), () => "*"),
-              [packageJson.name]: `file:../${TARBALL}`,
-            },
-            ...Option.match(maybeTypescript, { onNone: () => ({}), onSome: (range) => ({ devDependencies: { typescript: range } }) }),
-          },
-          { space: 2 },
-        )}\n`,
-      ),
+    yield* Effect.acquireUseRelease(
+      fsOp(fs.makeTempDirectory({ prefix: "jive-connector-audit-app-" })),
+      (tempRoot) =>
+        Effect.gen(function* () {
+          const tarballPath = join(tempRoot, TARBALL);
+          const auditAppDir = join(tempRoot, "app");
+
+          yield* processDep.run({
+            command: "bun",
+            args: ["pm", "pack", "--quiet", "--filename", tarballPath],
+            cwd: PACKAGE_OUTDIR,
+            env: {},
+            purpose: "pack the built package",
+          });
+
+          yield* fsOp(fs.makeDirectory(auditAppDir, { recursive: true }));
+          yield* fsOp(fs.copy(EXAMPLE_APP_DIR, join(auditAppDir, "convex")));
+          yield* fsOp(fs.remove(join(auditAppDir, "convex", "_generated"), { recursive: true, force: true }));
+
+          const devDependency = (name: string) => Option.flatMap(packageJson.devDependencies, Record.get(name));
+          const maybeTypescript = devDependency("typescript");
+          yield* fsOp(
+            fs.writeFileString(
+              join(auditAppDir, "package.json"),
+              `${Formatter.formatJson(
+                {
+                  name: "audit-app",
+                  private: true,
+                  type: "module",
+                  dependencies: {
+                    convex: Option.getOrElse(devDependency("convex"), () => "*"),
+                    [packageJson.name]: `file:../${TARBALL}`,
+                  },
+                  ...Option.match(maybeTypescript, { onNone: () => ({}), onSome: (range) => ({ devDependencies: { typescript: range } }) }),
+                },
+                { space: 2 },
+              )}\n`,
+            ),
+          );
+
+          yield* Effect.log(`Installing the built ${packageJson.name} into an ephemeral copy of ${EXAMPLE_APP_DIR}`);
+          yield* processDep.run({
+            command: "bun",
+            args: ["install"],
+            cwd: auditAppDir,
+            env: {},
+            purpose: "install the built package into the audit app",
+          });
+          yield* convexCliDep.pushApp(auditAppDir);
+          yield* Effect.log(`The built ${packageJson.name} installs into ${EXAMPLE_APP_DIR} and pushes to a Convex backend`);
+        }),
+      (tempRoot) => Effect.ignore(fs.remove(tempRoot, { recursive: true, force: true })),
     );
-
-    yield* Effect.log(`Installing the built ${packageJson.name} into ${AUDIT_APP_DIR}, a copy of ${EXAMPLE_APP_DIR}`);
-    yield* this.dependencies.Process.run({
-      command: "bun",
-      args: ["install"],
-      cwd: AUDIT_APP_DIR,
-      env: {},
-      purpose: "install the built package into the audit app",
-    });
-    yield* this.dependencies.ConvexCli.pushApp(AUDIT_APP_DIR);
-    yield* Effect.log(`The built ${packageJson.name} installs into ${EXAMPLE_APP_DIR} and pushes to a Convex backend`);
   }
 }

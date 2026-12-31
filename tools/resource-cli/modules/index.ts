@@ -8,6 +8,7 @@ import type { IPackage } from "./package/interface";
 import type { IProcess } from "./process/interface";
 import type { IRelease } from "./release/interface";
 import type { IScaffold } from "./scaffold/interface";
+import type { ISignInProbe } from "./sign-in-probe/interface";
 import type { ITypeScript } from "./typescript/interface";
 
 export enum ResourceModules {
@@ -21,6 +22,7 @@ export enum ResourceModules {
   ExampleApp = "ExampleApp",
   Release = "Release",
   Scaffold = "Scaffold",
+  SignInProbe = "SignInProbe",
 }
 
 export const resourceModules = interfaces<
@@ -36,5 +38,6 @@ export const resourceModules = interfaces<
     ExampleApp: IExampleApp;
     Release: IRelease;
     Scaffold: IScaffold;
+    SignInProbe: ISignInProbe;
   }
 >(ResourceModules);
