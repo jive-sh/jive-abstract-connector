@@ -1680,7 +1680,8 @@ function buildConnector<
   const hasResolveFor = (resourceTypeName: string): boolean => {
     const resources: Readonly<Record<string, unknown>> = system.resources;
     const maybeEntry = Record.get(resources, resourceTypeName);
-    return Option.exists(maybeEntry, (entry) => Predicate.isObject(entry) && Predicate.hasProperty(entry, "resolve") && Predicate.isFunction(entry.resolve));
+    if (Option.isNone(maybeEntry) || !Predicate.isObject(maybeEntry.value)) return false;
+    return Predicate.hasProperty(maybeEntry.value, "resolve") && Predicate.isFunction(maybeEntry.value.resolve);
   };
 
   /** The standard functions every resource type has, and the type's own operations by name. */
@@ -1915,13 +1916,14 @@ function buildConnector<
             { connection: args.connection, organization: args.organization, checks: [{ resourceType: name, reach }] },
             `list of ${type.module}`,
             (systemCall) => systemFunction("list")({ parent, ...systemCall }),
-            (listed, reached) => ({
+            (listed, reached) => {
+              const withinReach = ({ id }: { readonly id: string }) => Option.exists(idOf(type.id, id), (parsed) => reachIncludes(reached, parsed.reach));
               // The reach is read from each resource's id, so nothing is shown of an answer that isn't a list of resources with ids.
-              answer: areIdentified(listed)
-                ? { status: "listed", resources: listed.filter(({ id }) => Option.exists(idOf(type.id, id), (parsed) => reachIncludes(reached, parsed.reach))) }
-                : NOT_AN_ANSWER,
-              validator: listedOf(type.resource),
-            }),
+              return {
+                answer: areIdentified(listed) ? { status: "listed", resources: listed.filter(withinReach) } : NOT_AN_ANSWER,
+                validator: listedOf(type.resource),
+              };
+            },
           );
         },
       }),
@@ -1929,18 +1931,22 @@ function buildConnector<
         args: { ...common, id: v.string(), changes: type.changes },
         returns: v.union(ensured, missing),
         // A change that renames or moves the resource needs the reach for what it becomes, too.
-        handler: (ctx, args) =>
-          onId(ctx, args, "update", { atParent: false }, { changes: args.changes }, v.union(ensured, missing), (parsed) => {
+        handler: (ctx, args) => {
+          const onRename = (parsed: ParsedId) => {
             const maybeAfter = type.idAfterChanges(parsed, args.changes);
             if (maybeAfter === "unchanged") return nothingElse();
             return Option.map(safe(type.id, maybeAfter), (renamed) => [onResource(name, renamed)]);
-          }),
+          };
+          return onId(ctx, args, "update", { atParent: false }, { changes: args.changes }, v.union(ensured, missing), onRename);
+        },
       }),
       remove: action({
         args: { ...common, id: v.string() },
         returns: v.union(v.object({ status: v.literal("removed") }), missing, personNeeded, refused),
-        handler: (ctx, args) =>
-          onId(ctx, args, "remove", { atParent: false }, {}, v.union(v.object({ status: v.literal("removed") }), missing, personNeeded), nothingElse),
+        handler: (ctx, args) => {
+          const result = v.union(v.object({ status: v.literal("removed") }), missing, personNeeded);
+          return onId(ctx, args, "remove", { atParent: false }, {}, result, nothingElse);
+        },
       }),
       resolve: action({
         args: resolveArgs.fields,
