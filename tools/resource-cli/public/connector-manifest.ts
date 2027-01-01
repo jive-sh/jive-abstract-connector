@@ -1,6 +1,15 @@
 import { Array as Arr, Option, Predicate, Record, Result, Schema, pipe } from "effect";
-import { CANONICAL_TYPE_PATTERN, sitePageUrl, validateWebhookIngressDescriptor, WebhookIngressDescriptorSchema } from "jive-abstract-connector";
-import { CLIENT_ENTRYPOINT, COMPONENT_CONFIG_FILE } from "../common/constants";
+import {
+  CANONICAL_TYPE_PATTERN,
+  checkPolledEventsAgainstConnector,
+  PolledEventsSchema,
+  PollingConnectorSchema,
+  sitePageUrl,
+  validatePolledEvents,
+  validateWebhookIngressDescriptor,
+  WebhookIngressDescriptorSchema,
+} from "jive-abstract-connector";
+import { CLIENT_ENTRYPOINT, COMPONENT_CONFIG_FILE, CONNECTOR_FILE } from "../common/constants";
 
 /**
  * What a connector's published manifest declares about installing it, under `jive.connector`. The build reads it from
@@ -29,6 +38,8 @@ export const ConnectorManifestSchema = Schema.Struct({
   environment: Schema.Array(VariableName),
   /** Optional validated secret-free webhook ingress contract declared by the connector's identity. */
   webhookIngress: Schema.optionalKey(WebhookIngressDescriptorSchema),
+  /** Optional events the connector delivers only when asked (`events.poll`), as its identity declares them. */
+  polledEvents: Schema.optionalKey(PolledEventsSchema),
 });
 export type ConnectorManifest = typeof ConnectorManifestSchema.Type;
 
@@ -101,6 +112,7 @@ const BaseConnectorIdentitySchema = Schema.Struct({
 export const ConnectorIdentitySchema = Schema.Struct({
   ...BaseConnectorIdentitySchema.fields,
   webhookIngress: Schema.optionalKey(WebhookIngressDescriptorSchema),
+  polledEvents: Schema.optionalKey(PolledEventsSchema),
 });
 
 /**
@@ -163,6 +175,12 @@ export const connectorManifestOf = (input: {
           ),
         )
       : Option.none();
+    const maybeRawPolledEvents = Predicate.isObject(identityValue)
+      ? Option.flatMap(Record.get(identityValue, "polledEvents"), Option.fromUndefinedOr)
+      : Option.none();
+    const maybePolledEvents = Option.isSome(maybeRawPolledEvents)
+      ? Option.some(yield* Result.mapError(validatePolledEvents(maybeRawPolledEvents.value), (reason) => `Invalid polledEvents on ${identity}: ${reason}`))
+      : Option.none();
     const analysis = yield* analysisOf(input.component);
     const declared = pipe(
       analysis.envVars,
@@ -174,10 +192,30 @@ export const connectorManifestOf = (input: {
       component: analysis.name,
       environment: declared,
       ...Option.match(maybeWebhookIngress, { onNone: () => ({}), onSome: (webhookIngress) => ({ webhookIngress }) }),
+      ...Option.match(maybePolledEvents, { onNone: () => ({}), onSome: (polledEvents) => ({ polledEvents }) }),
     };
     return yield* Result.mapError(
       Schema.decodeUnknownResult(ConnectorManifestSchema)(candidate),
       () =>
         `The identity's export (${identity}), the component's name (${analysis.name}) and its environment variables (${declared.join(", ")}) must be names an organization can import and mount`,
     );
+  });
+
+/**
+ * Whether the manifest's `polledEvents` fit the connector, from the exports of its built `connector.ts`
+ * (`connectorExports`): every entry names a provider, resource type and event the connector has, and a non-empty list
+ * comes with a system that implements `pollEvents`. Fails naming the entry. A manifest without entries needs no connector.
+ */
+export const checkPolledEventsOf = (input: {
+  readonly manifest: ConnectorManifest;
+  readonly connectorExports: Readonly<Record<string, unknown>>;
+}): Result.Result<void, string> =>
+  Result.gen(function* () {
+    const polledEvents = Option.getOrElse(Option.fromUndefinedOr(input.manifest.polledEvents), () => []);
+    if (polledEvents.length === 0) return;
+    const connector = yield* Result.mapError(
+      Schema.decodeUnknownResult(PollingConnectorSchema)(input.connectorExports["connector"]),
+      () => `${input.manifest.identity} declares polledEvents, but ${CONNECTOR_FILE} exports no connector made by defineConnector to check them against`,
+    );
+    yield* checkPolledEventsAgainstConnector({ ...connector, polledEvents });
   });

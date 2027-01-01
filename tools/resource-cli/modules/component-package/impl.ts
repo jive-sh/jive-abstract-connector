@@ -50,6 +50,8 @@ function emitTsconfig(): string {
 /** Where the build emits the main entry and the component's config, which it loads to read `jive.connector`. */
 const BUILT_ENTRY = `${PACKAGE_OUTDIR}/dist/client/index.js`;
 const BUILT_COMPONENT_CONFIG = `${PACKAGE_OUTDIR}/dist/component/convex.config.js`;
+/** The built connector, loaded only to check the identity's `polledEvents` against. */
+const BUILT_CONNECTOR = `${PACKAGE_OUTDIR}/dist/component/connector.js`;
 
 export class ComponentPackageImpl
   extends implementing(resourceModules.ComponentPackage).uses(
@@ -89,7 +91,11 @@ export class ComponentPackageImpl
     }
 
     const version = releaseVersion(packageJson.version, LOCAL_ENVIRONMENT, "");
-    const connector = yield* this.dependencies.ConnectorManifest.read({ entry: BUILT_ENTRY, componentConfig: BUILT_COMPONENT_CONFIG });
+    const connector = yield* this.dependencies.ConnectorManifest.read({
+      entry: BUILT_ENTRY,
+      componentConfig: BUILT_COMPONENT_CONFIG,
+      connector: BUILT_CONNECTOR,
+    });
     const manifest = publishedManifestOf({ packageJson, version, rootFiles, hasConnect, connector });
     yield* this.fsOp(fs.writeFileString(`${PACKAGE_OUTDIR}/package.json`, `${Formatter.formatJson(manifest, { space: 2 })}\n`));
     yield* Effect.log(`Built ${packageJson.name}@${version}: identity ${connector.identity}, component ${connector.component}`);
@@ -132,7 +138,7 @@ export class ComponentPackageImpl
       Effect.mapError((error) => `${manifestPath} has invalid jive.${CONNECTOR_MANIFEST_KEY}: ${error.message}`),
     );
     if ((yield* this.exists(BUILT_ENTRY)) && (yield* this.exists(BUILT_COMPONENT_CONFIG))) {
-      yield* this.dependencies.ConnectorManifest.read({ entry: BUILT_ENTRY, componentConfig: BUILT_COMPONENT_CONFIG });
+      yield* this.dependencies.ConnectorManifest.read({ entry: BUILT_ENTRY, componentConfig: BUILT_COMPONENT_CONFIG, connector: BUILT_CONNECTOR });
     }
     yield* Effect.log(`${manifestPath} jive.${CONNECTOR_MANIFEST_KEY} manifest is valid`);
   }

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { v } from "convex/values";
 import { Array as Arr, Effect, Option, Record, Result, Schema } from "effect";
 import {
@@ -12,7 +12,9 @@ import {
 import { action, CONNECTION_KEY, ORGANIZATION, query, startBackend } from "../../testing/backend";
 import { failure, untyped } from "../../testing/sample/system";
 import { defineConnector } from "./connector";
-import { signInExpired, type SystemError, type SystemPollEventsResult, type SystemWebhookResult } from "./system";
+import { checkPolledEventsAgainstConnector, PollingConnectorSchema } from "./polled-events";
+import { signInExpired, type PolledResource, type SystemError, type SystemPollEventsResult, type SystemWebhookResult } from "./system";
+import { connectionTables } from "./tables";
 
 const repoId = segmentedId({
   parts: [
@@ -64,10 +66,34 @@ const gitEventsProvider = defineResourceProvider({
         },
       },
     }),
+    // A second type, which no connection here enables.
+    tag: defineResourceType({
+      module: "tags",
+      label: "Tags",
+      description: "Tags of a repository",
+      spec: v.object({ organization: v.string(), name: v.string() }),
+      resource: v.object({ id: v.string(), name: v.string() }),
+      changes: v.object({}),
+      parent: v.object({ organization: v.string() }),
+      id: repoId,
+      createdIn: {
+        id: repoId,
+        readId: ({ organization, name }) => repoId.fromParts({ organization, name }),
+        write: (spec, { parts }) => ({ ...spec, organization: parts.organization, name: parts.name }),
+      },
+      listedIn: "everything",
+      idAfterChanges: () => "unchanged",
+      permissions: ["read"],
+      requires: { create: "read", get: "read", list: "read", update: "read", remove: "read" },
+      operations: {},
+    }),
   },
 });
 
 const REPO_REF = { provider: "git-host", resourceType: "repository" };
+/** Repositories a poll asks about, in the reach ("acme") every connection here has. */
+const APP = { ...REPO_REF, instance: "acme/app" };
+const SITE = { ...REPO_REF, instance: "acme/site" };
 
 async function hmacSha256Hex(secret: string, body: string): Promise<string> {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -95,10 +121,17 @@ type ReceiveHandler = {
   }) => Effect.Effect<SystemWebhookResult, SystemError>;
 };
 type PollHandler = {
-  readonly pollEvents: (input: { readonly token: string; readonly maybeCursor: Option.Option<string> }) => Effect.Effect<SystemPollEventsResult, SystemError>;
+  readonly pollEvents: (input: {
+    readonly token: string;
+    readonly maybeInstances: Option.Option<ReadonlyArray<PolledResource>>;
+    readonly maybeCursor: Option.Option<string>;
+  }) => Effect.Effect<SystemPollEventsResult, SystemError>;
 };
 
-function makeEventConnector(handlers: Record<never, never> | ReceiveHandler | PollHandler | (ReceiveHandler & PollHandler)) {
+function makeEventConnector(
+  handlers: Record<never, never> | ReceiveHandler | PollHandler | (ReceiveHandler & PollHandler),
+  options: { readonly resolvesRepositories: boolean } = { resolvesRepositories: false },
+) {
   return defineConnector({
     providers: [gitEventsProvider],
     system: {
@@ -120,6 +153,14 @@ function makeEventConnector(handlers: Record<never, never> | ReceiveHandler | Po
       issue: () => Effect.succeed({ status: "unavailable", reason: "none" }),
       resources: {
         repository: {
+          create: ({ spec }) => Effect.succeed({ status: "ready", resource: { id: `${spec.organization}/${spec.name}`, name: spec.name } }),
+          get: ({ id }) => Effect.succeed({ status: "found", resource: { id, name: id } }),
+          list: () => Effect.succeed([]),
+          update: ({ id }) => Effect.succeed({ status: "ready", resource: { id, name: id } }),
+          remove: () => Effect.succeed({ status: "removed" as const }),
+          ...(options.resolvesRepositories ? { resolve: () => Effect.succeed({ status: "resolved" as const, immutableId: "R_kgDOapp" }) } : {}),
+        },
+        tag: {
           create: ({ spec }) => Effect.succeed({ status: "ready", resource: { id: `${spec.organization}/${spec.name}`, name: spec.name } }),
           get: ({ id }) => Effect.succeed({ status: "found", resource: { id, name: id } }),
           list: () => Effect.succeed([]),
@@ -374,6 +415,25 @@ describe("defineConnector events.receive", () => {
   });
 });
 
+describe("a connector's polledEvents", () => {
+  test("are checked against the connector defineConnector builds: its providers' events and whether its system polls", () => {
+    const push = { provider: "git-host", resourceType: "repository", eventType: "push" };
+    const polledEvents = [push];
+    const polling = Schema.decodeUnknownSync(PollingConnectorSchema)(
+      makeEventConnector({ pollEvents: () => Effect.succeed({ status: "polled", events: [], maybeNextCursor: Option.none() }) }),
+    );
+    expect(polling.pollsEvents).toBe(true);
+    expect(checkPolledEventsAgainstConnector({ ...polling, polledEvents })).toEqual(Result.void);
+    expect(checkPolledEventsAgainstConnector({ ...polling, polledEvents: [{ ...push, eventType: "release" }] })).toEqual(
+      Result.fail('polledEvents names git-host.repository release, but "git-host.repository" declares no event "release"'),
+    );
+
+    const notPolling = Schema.decodeUnknownSync(PollingConnectorSchema)(makeEventConnector({}));
+    expect(notPolling.pollsEvents).toBe(false);
+    expect(Result.isFailure(checkPolledEventsAgainstConnector({ ...notPolling, polledEvents }))).toBe(true);
+  });
+});
+
 describe("defineConnector events.poll", () => {
   test("opens the connection credential, forwards maybeCursor, validates events, and encodes nextCursor", async () => {
     const seenCalls: Array<{ readonly token: string; readonly cursor: string }> = [];
@@ -417,6 +477,7 @@ describe("defineConnector events.poll", () => {
       await t.action(action("events:poll"), {
         connection: connected.connection,
         organization: "other-org",
+        instances: [APP],
       }),
     ).toEqual({ status: "refused", reason: "the connection doesn't exist" });
     expect(seenCalls).toEqual([]);
@@ -424,6 +485,7 @@ describe("defineConnector events.poll", () => {
     const firstPage = await t.action(action("events:poll"), {
       connection: connected.connection,
       organization: ORGANIZATION,
+      instances: [APP],
     });
     expect(firstPage).toEqual({
       status: "polled",
@@ -445,6 +507,7 @@ describe("defineConnector events.poll", () => {
     const secondPage = await t.action(action("events:poll"), {
       connection: connected.connection,
       organization: ORGANIZATION,
+      instances: [APP],
       cursor: "cursor-2",
     });
     expect(secondPage).toMatchObject({
@@ -460,7 +523,9 @@ describe("defineConnector events.poll", () => {
 
   test("rejects undeclared events, invalid payloads, secret leaks, and marks sign-in expired on SignInExpired", async () => {
     const tokenSecret = "ghp_poll_secret_xyz";
-    let mode: "undeclared" | "badPayload" | "leakPayload" | "leakCursor" | "leakError" | "expired" = "undeclared";
+    let mode: "undeclared" | "badPayload" | "leakPayload" | "leakCursor" | "leakError" | "leakThrow" | "expired" = "undeclared";
+    // Whatever the component or Effect writes to the console while polling, with every failure below.
+    const consoleSpies = (["log", "info", "warn", "error", "debug"] as const).map((method) => spyOn(console, method));
 
     const connector = makeEventConnector({
       pollEvents: () => {
@@ -525,6 +590,9 @@ describe("defineConnector events.poll", () => {
         if (mode === "leakError") {
           return Effect.fail(failure(`poll failed with ${tokenSecret}`));
         }
+        if (mode === "leakThrow") {
+          throw new Error(`poll threw with ${tokenSecret}`);
+        }
         return Effect.fail(signInExpired);
       },
     });
@@ -542,7 +610,7 @@ describe("defineConnector events.poll", () => {
       }),
     );
 
-    const poll = () => t.action(action("events:poll"), { connection: connected.connection, organization: ORGANIZATION });
+    const poll = () => t.action(action("events:poll"), { connection: connected.connection, organization: ORGANIZATION, instances: [SITE] });
 
     mode = "undeclared";
     expect(await poll()).toEqual({ status: "refused", reason: 'undeclared event "unknown.event" on "git-host.repository"' });
@@ -550,11 +618,13 @@ describe("defineConnector events.poll", () => {
     mode = "badPayload";
     expect(await poll()).toEqual({ status: "refused", reason: 'invalid payload for event "push" on "git-host.repository"' });
 
-    for (const leakMode of ["leakPayload", "leakCursor", "leakError"] as const) {
+    for (const leakMode of ["leakPayload", "leakCursor", "leakError", "leakThrow"] as const) {
       mode = leakMode;
       const result = await poll();
       expect(result).toMatchObject({ status: "refused" });
       expect(JSON.stringify(result)).not.toContain(tokenSecret);
+      // A failed poll answers no position, so the caller keeps the one it had.
+      expect(result).not.toHaveProperty("nextCursor");
     }
 
     mode = "expired";
@@ -566,6 +636,10 @@ describe("defineConnector events.poll", () => {
       await t.query(query("connection:forOrganization"), { organization: "org" }),
     );
     expect(Option.map(Arr.head(accounts), (account) => account.status._tag)).toEqual(Option.some("SignInExpired"));
+    for (const spy of consoleSpies) {
+      expect(Bun.inspect(spy.mock.calls)).not.toContain(tokenSecret);
+      spy.mockRestore();
+    }
   });
 
   test("refuses cleanly when pollEvents is omitted or returns a malformed cursor", async () => {
@@ -582,7 +656,7 @@ describe("defineConnector events.poll", () => {
         requested: [REPO_REF],
       }),
     );
-    expect(await t1.action(action("events:poll"), { connection: c1.connection, organization: ORGANIZATION })).toEqual({
+    expect(await t1.action(action("events:poll"), { connection: c1.connection, organization: ORGANIZATION, instances: [APP] })).toEqual({
       status: "refused",
       reason: "github does not support event polling",
     });
@@ -602,9 +676,126 @@ describe("defineConnector events.poll", () => {
         requested: [REPO_REF],
       }),
     );
-    expect(await t2.action(action("events:poll"), { connection: c2.connection, organization: ORGANIZATION })).toEqual({
+    expect(await t2.action(action("events:poll"), { connection: c2.connection, organization: ORGANIZATION, instances: [APP] })).toEqual({
       status: "refused",
       reason: "polling events gave an answer that can't be returned",
     });
+  });
+});
+
+describe("events.poll instances", () => {
+  const pushTo = (instance: string, eventId: string): ResourceEvent => ({
+    provider: "git-host",
+    resourceType: "repository",
+    instance,
+    eventType: "push",
+    eventId,
+    occurredAt: 1000,
+    payload: { ref: "refs/heads/main", headSha: "abc123" },
+  });
+
+  /** A connector whose `pollEvents` records what it was given and answers `events` with the next cursor `cursor-2`. */
+  const startPolling = async (events: ReadonlyArray<ResourceEvent>, options = { resolvesRepositories: false }) => {
+    const seen: Array<{ readonly maybeInstances: Option.Option<ReadonlyArray<PolledResource>>; readonly maybeCursor: Option.Option<string> }> = [];
+    const pollEvents: PollHandler["pollEvents"] = (input) => {
+      seen.push({ maybeInstances: input.maybeInstances, maybeCursor: input.maybeCursor });
+      return Effect.succeed({ status: "polled", events, maybeNextCursor: Option.some("cursor-2") });
+    };
+    const connector = makeEventConnector({ pollEvents }, options);
+    const t = startBackend({
+      "/convex/connection.ts": async () => connector.connection,
+      "/convex/events.ts": async () => connector.events,
+    });
+    const { connection } = Schema.decodeUnknownSync(Schema.Struct({ status: Schema.Literal("connected"), connection: Schema.String }))(
+      await t.action(action("connection:connect"), { organization: ORGANIZATION, reach: ["acme"], blob: "ghp_instances_token", requested: [REPO_REF] }),
+    );
+    const poll = (args: Readonly<Record<string, unknown>>) => t.action(action("events:poll"), { connection, organization: ORGANIZATION, ...args });
+    return { t, seen, poll };
+  };
+
+  test.each([
+    { name: "an empty list", instances: [], says: "events are polled for at least one resource, or instances is left out" },
+    {
+      name: "more than 100 instances",
+      instances: Arr.makeBy(101, (index) => ({ ...APP, instance: `acme/app-${index}` })),
+      says: "events are polled for at most 100 resources at once",
+    },
+    { name: "a resource type the connection doesn't enable", instances: [APP, { ...APP, resourceType: "tag" }], says: "Tags isn't enabled on this connection" },
+    { name: "an opaque id", instances: [{ ...APP, instance: "R_kgDOapp" }], says: "that is no repository id" },
+    { name: "an instance twice", instances: [APP, SITE, APP], says: 'the repository "acme/app" is polled more than once' },
+    {
+      name: "an instance twice, written another way",
+      instances: [APP, { ...APP, instance: "Acme/App" }],
+      says: 'the repository "acme/app" is polled more than once',
+    },
+    {
+      name: "a resource type the connector doesn't have",
+      instances: [{ provider: "git-host", resourceType: "issue", instance: "acme/1" }],
+      says: 'github provides no resource type "issue" of "git-host"',
+    },
+    {
+      name: "a provider the connector doesn't have",
+      instances: [{ ...APP, provider: "docs" }],
+      says: 'github provides no resource type "repository" of "docs"',
+    },
+    { name: "an instance that is no id", instances: [{ ...APP, instance: "acme" }], says: "that is no repository id" },
+    { name: "every instance", instances: [{ ...APP, instance: "*" }], says: "events are polled for named resources, never every one" },
+    { name: "a later instance outside the reach", instances: [APP, SITE, { ...APP, instance: "other/app" }], says: 'the connection doesn\'t reach "other"' },
+  ])("refuses $name before the connector runs", async ({ instances, says }) => {
+    const { seen, poll } = await startPolling([]);
+    expect(await poll({ instances })).toEqual({ status: "refused", reason: says });
+    expect(seen).toEqual([]);
+  });
+
+  test("only the organization that owns the connection can poll it, whatever it asks about", async () => {
+    const { seen, poll } = await startPolling([pushTo("acme/app", "e1")]);
+    expect(await poll({ organization: "other-org", instances: [APP] })).toEqual({ status: "refused", reason: "the connection doesn't exist" });
+    expect(seen).toEqual([]);
+  });
+
+  test("gives the system each asked resource, parsed, and drops an event of one it wasn't asked about", async () => {
+    const { seen, poll } = await startPolling([pushTo("Acme/App", "e1"), pushTo("acme/site", "e2"), pushTo("acme/docs", "e3"), pushTo("other/app", "e4")]);
+    const answer = await poll({ instances: [APP, SITE] });
+    expect(answer).toEqual({
+      status: "polled",
+      events: [pushTo("acme/app", "e1"), pushTo("acme/site", "e2")],
+      nextCursor: "cursor-2",
+      hasMore: false,
+    });
+    expect(seen.map(({ maybeInstances }) => maybeInstances)).toEqual([
+      Option.some([
+        { provider: "git-host", resourceType: "repository", id: "acme/app", parts: { organization: "acme", name: "app" } },
+        { provider: "git-host", resourceType: "repository", id: "acme/site", parts: { organization: "acme", name: "site" } },
+      ]),
+    ]);
+  });
+
+  test("the caller alone keeps the position: the component stores none and asks from the cursor it is given", async () => {
+    const { t, seen, poll } = await startPolling([pushTo("acme/app", "e1")]);
+    expect(await poll({ instances: [APP] })).toMatchObject({ status: "polled", nextCursor: "cursor-2" });
+    expect(await poll({ instances: [APP] })).toMatchObject({ status: "polled", nextCursor: "cursor-2" });
+    expect(await poll({ instances: [APP], cursor: "cursor-2" })).toMatchObject({ status: "polled" });
+    expect(seen.map(({ maybeCursor }) => maybeCursor)).toEqual([Option.none(), Option.none(), Option.some("cursor-2")]);
+    for (const table of Record.keys(connectionTables)) {
+      const rows = await t.run((ctx) => ctx.db.query(table).take(256));
+      expect(JSON.stringify(rows)).not.toContain("cursor-2");
+    }
+  });
+
+  test("without instances, polls as before: the system is asked about no resources and every event goes back", async () => {
+    const events = [pushTo("acme/app", "e1"), pushTo("acme/docs", "e2")];
+    const { seen, poll } = await startPolling(events);
+    expect(await poll({})).toEqual({ status: "polled", events, nextCursor: "cursor-2", hasMore: false });
+    expect(seen.map(({ maybeInstances }) => maybeInstances)).toEqual([Option.none()]);
+  });
+
+  test("refuses an opaque immutable id even for a type that implements resolve, and the caller keeps its position", async () => {
+    const { seen, poll } = await startPolling([pushTo("acme/app", "e1")], { resolvesRepositories: true });
+    // Events carry ids as the type writes them, so a poll for an opaque id would drop every event and move the position past them.
+    expect(await poll({ instances: [{ ...APP, instance: "R_kgDOapp" }], cursor: "cursor-1" })).toEqual({
+      status: "refused",
+      reason: "that is no repository id",
+    });
+    expect(seen).toEqual([]);
   });
 });

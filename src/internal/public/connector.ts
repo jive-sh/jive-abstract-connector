@@ -90,6 +90,7 @@ import type {
   ConnectorDataModel,
   ConnectorSystem,
   LocalConnectorSystem,
+  PolledResource,
   SystemCall,
   SystemCredential,
   SystemCtx,
@@ -227,6 +228,8 @@ const answeredOnWire = (answer: unknown): unknown => encodeAnswer(Option.fromUnd
 const REACH_EVERYTHING = "*";
 /** Wildcard target refused by `issue`, since a job credential is made for one resource. */
 const EVERY_INSTANCE = "*";
+/** The most resources one `events.poll` may ask about. */
+const MOST_POLLED_INSTANCES = 100;
 
 const NO_CONNECTION = "the connection doesn't exist";
 const NOTHING_REQUESTED = "a sign-in requests at least one resource type";
@@ -2052,6 +2055,52 @@ function buildConnector<
     return validated;
   };
 
+  /**
+   * What `events.poll` is asked about: none when the caller names no resources, as before `instances`. Otherwise each
+   * resource, its id parsed and written as its type writes it, and the resource type and reach the gate checks for each.
+   * Refused when the list is empty or longer than `MOST_POLLED_INSTANCES`, when one is of no provider and resource type the
+   * connector has or is no id of its type, and when one is asked twice. An opaque immutable id is refused even where the
+   * type implements `resolve`: an event names its resource as its type writes it, so none could ever match one.
+   */
+  const polledResourcesOf = (
+    maybeAsked: Option.Option<NonNullable<Infer<typeof pollEventsArgs>["instances"]>>,
+  ): { readonly maybeInstances: Option.Option<ReadonlyArray<PolledResource>>; readonly checks: ReadonlyArray<AccessCheck> } | Refused => {
+    if (Option.isNone(maybeAsked)) return { maybeInstances: Option.none(), checks: [] };
+    const asked = maybeAsked.value;
+    if (asked.length === 0) return refusedBecause("events are polled for at least one resource, or instances is left out");
+    if (asked.length > MOST_POLLED_INSTANCES) return refusedBecause(`events are polled for at most ${MOST_POLLED_INSTANCES} resources at once`);
+    const instances: Array<PolledResource> = [];
+    const checks: Array<AccessCheck> = [];
+    for (const { provider, resourceType, instance } of asked) {
+      const maybeType = Option.fromUndefinedOr(typeByProviderAndName.get(`${provider}\0${resourceType}`));
+      if (Option.isNone(maybeType)) return refusedBecause(`${system.system} provides no resource type "${resourceType}" of "${provider}"`);
+      if (instance === EVERY_INSTANCE) return refusedBecause("events are polled for named resources, never every one");
+      const maybeParsed = idOf(maybeType.value.id, instance);
+      if (Option.isNone(maybeParsed)) return badId(resourceType);
+      const { id, parts, reach } = maybeParsed.value;
+      if (instances.some((seen) => seen.provider === provider && seen.resourceType === resourceType && seen.id === id)) {
+        return refusedBecause(`the ${resourceType} "${id}" is polled more than once`);
+      }
+      instances.push({ provider, resourceType, id, parts });
+      checks.push({ resourceType, reach });
+    }
+    return { maybeInstances: Option.some(instances), checks };
+  };
+
+  /**
+   * Whether an answered event may go back to a caller that named `instances`: it is of one of them, parsed as its type
+   * writes it, and within the connection's `reach`. Every event may when none were named.
+   */
+  const isOfAskedInstance = (event: ResourceEvent, maybeInstances: Option.Option<ReadonlyArray<PolledResource>>, reach: ReadonlyArray<string>): boolean => {
+    if (Option.isNone(maybeInstances)) return true;
+    const isAsked = maybeInstances.value.some(
+      (asked) => asked.provider === event.provider && asked.resourceType === event.resourceType && asked.id === event.instance,
+    );
+    const maybeType = Option.fromUndefinedOr(typeByProviderAndName.get(`${event.provider}\0${event.resourceType}`));
+    const maybeParsed = Option.flatMap(maybeType, (type) => idOf(type.id, event.instance));
+    return isAsked && Option.exists(maybeParsed, (parsed) => reachIncludes(reach, parsed.reach));
+  };
+
   /** Optional inbound event functions (`events.receive` and `events.poll`), schema-validated and secret-scrubbed. */
   const eventFunctions = {
     receive: action({
@@ -2117,7 +2166,10 @@ function buildConnector<
       handler: async (ctx, args) => {
         const maybeCursor = Option.fromUndefinedOr(args.cursor);
         const doing = "polling events";
-        const finishPoll = (result: unknown, secrets: ReadonlyArray<string>): Infer<typeof pollEventsResult> => {
+        const asked = polledResourcesOf(Option.fromUndefinedOr(args.instances));
+        if (isRefused(asked)) return asked;
+        const { maybeInstances, checks } = asked;
+        const finishPoll = (result: unknown, secrets: ReadonlyArray<string>, reach: ReadonlyArray<string>): Infer<typeof pollEventsResult> => {
           try {
             if (isRefused(result)) return answered(doing, refused, secrets, refusedBecause(result.reason));
             if (
@@ -2146,7 +2198,8 @@ function buildConnector<
             if (isRefused(validated)) return answered(doing, refused, secrets, validated);
             return answered(doing, pollEventsResult, secrets, {
               status: "polled",
-              events: validated,
+              // As `list` drops what is outside the reach: a service may answer for more than was asked, and the cursor still moves past it.
+              events: validated.filter((event) => isOfAskedInstance(event, maybeInstances, reach)),
               ...encodeNextCursor({ nextCursor: maybeNextCursor.value }),
               hasMore: maybeHasMore.value,
             });
@@ -2158,12 +2211,12 @@ function buildConnector<
         if (isLocalSystem(system)) {
           const maybeLocalPoll = Predicate.hasProperty(system, "pollEvents") ? Option.fromUndefinedOr(system.pollEvents) : Option.none();
           if (Option.isNone(maybeLocalPoll)) return refusedBecause(`${system.system} does not support event polling`);
-          const stored = await storedOf(ctx, { connection: args.connection, organization: args.organization });
+          const stored = await storedOf(ctx, { connection: args.connection, organization: args.organization, checks: [...checks] });
           if (isRefused(stored)) return stored;
-          const pollInput = { ctx, connection: args.connection, organization: args.organization, reach: stored.reach, maybeCursor };
+          const pollInput = { ctx, connection: args.connection, organization: args.organization, reach: stored.reach, maybeInstances, maybeCursor };
           const ran = await runSystem(doing, inItsWords(doing, []), () => maybeLocalPoll.value(pollInput));
           if (!ran.ok) return ran.refusal;
-          return finishPoll(ran.value, []);
+          return finishPoll(ran.value, [], stored.reach);
         }
 
         const maybeExternalPoll = Predicate.hasProperty(system, "pollEvents") ? Option.fromUndefinedOr(system.pollEvents) : Option.none();
@@ -2171,17 +2224,17 @@ function buildConnector<
         const current = await openCurrent({
           ctx,
           connection: args.connection,
-          read: () => storedOf(ctx, { connection: args.connection, organization: args.organization }),
+          read: () => storedOf(ctx, { connection: args.connection, organization: args.organization, checks: [...checks] }),
         });
         if (isRefused(current)) return current;
         const {
           allowed,
           opened: { token, secrets },
         } = current;
-        const pollInput = { token, ctx, connection: args.connection, organization: args.organization, reach: allowed.reach, maybeCursor };
+        const pollInput = { token, ctx, connection: args.connection, organization: args.organization, reach: allowed.reach, maybeInstances, maybeCursor };
         const ran = await runSystem(doing, inItsWords(doing, secrets), () => maybeExternalPoll.value(pollInput));
         if (!ran.ok) return await refusalOf(ctx, args.connection, allowed.connection, ran);
-        return finishPoll(ran.value, secrets);
+        return finishPoll(ran.value, secrets, allowed.reach);
       },
     }),
   };
@@ -2189,6 +2242,8 @@ function buildConnector<
   return {
     /** The providers the connector implements: what the build checks the component's functions against. */
     providers,
+    /** Whether the system implements `pollEvents`: what the build checks the identity's `polledEvents` against. */
+    pollsEvents: Predicate.hasProperty(system, "pollEvents") && Option.isSome(Option.fromUndefinedOr(system.pollEvents)),
     /** What the system is asked for to cover `requested`, as `connection.request` answers it; for a connector's own sign-in code. */
     request,
     maintainStoredResource,

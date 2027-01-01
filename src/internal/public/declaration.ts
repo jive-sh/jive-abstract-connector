@@ -1,5 +1,6 @@
 import { Option, Schema } from "effect";
 import { sitePageUrl } from "./passkey-site";
+import type { OptionalPolledEventsField } from "./polled-events";
 import type { OptionalWebhookIngressField } from "./webhook-ingress";
 
 /** Maximum accepted length in characters for a single connect input value (16 KiB, enough for RSA PEM private keys). */
@@ -221,7 +222,8 @@ export type ConnectorIdentity = Flat<
     readonly reach: ConnectorReach;
     /** The sites (WebAuthn relying party ids) the organization's passkey may sign for when this connector asks; [] for none. */
     readonly passkeySites: ReadonlyArray<string>;
-  } & typeof OptionalWebhookIngressField.Type
+  } & typeof OptionalWebhookIngressField.Type &
+    typeof OptionalPolledEventsField.Type
 >;
 
 /** The server takes category from the mounted provider's kind. Connector packages do not declare it again. */

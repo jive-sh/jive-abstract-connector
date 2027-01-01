@@ -215,10 +215,21 @@ export const webhookReceiveResult = v.union(
   refused,
 );
 
-/** Arguments for `events.poll` (pull-based event polling using an organization's connection). */
+/** One resource `events.poll` is asked about: an instance of one of the connector's resource types. */
+export const polledInstance = v.object({
+  provider: v.string(),
+  resourceType: v.string(),
+  instance: v.string(),
+});
+
+/**
+ * Arguments for `events.poll` (pull-based event polling using an organization's connection): optionally the resources to ask
+ * about (1 to 100, each once, all within the connection's reach), and the position the caller kept from the last answer.
+ */
 export const pollEventsArgs = v.object({
   connection,
   organization: v.string(),
+  instances: v.optional(v.array(polledInstance)),
   cursor: v.optional(v.string()),
 });
 

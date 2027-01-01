@@ -266,6 +266,30 @@ describe("the jive.connector block, from a built connector's modules", () => {
       expect(Result.isFailure(read) && read.failure).toStartWith("Invalid webhookIngress on githubIdentity:");
     }
   });
+
+  test("writes polledEvents only when the identity declares them, and names a malformed or repeated entry", () => {
+    const polledEvents = [{ provider: "git-host", resourceType: "pullRequest", eventType: "comment.reacted" }];
+    const withPolled = { ...githubIdentity, polledEvents };
+    expect(Schema.is(ConnectorIdentitySchema)(withPolled)).toBe(true);
+    expect(connectorManifestOf({ entry: { githubIdentity: withPolled }, component })).toEqual(
+      Result.succeed({
+        identity: "githubIdentity",
+        component: "github",
+        environment: ["CONNECTION_KEY", "REQUIRE_ACCOUNT_ACTIVATION", "GITHUB_API_URL"],
+        polledEvents,
+      }),
+    );
+    // Without the field, the block has no polledEvents key at all, exactly as before.
+    expect(Result.map(connectorManifestOf({ entry: { githubIdentity }, component }), (manifest) => Object.keys(manifest))).toEqual(
+      Result.succeed(["identity", "component", "environment"]),
+    );
+
+    const twice = connectorManifestOf({ entry: { githubIdentity: { ...githubIdentity, polledEvents: [...polledEvents, ...polledEvents] } }, component });
+    expect(Result.isFailure(twice) && twice.failure).toStartWith("Invalid polledEvents on githubIdentity:");
+    expect(Result.isFailure(twice) && twice.failure).toContain("polledEvents lists git-host.pullRequest comment.reacted twice");
+    const malformed = connectorManifestOf({ entry: { githubIdentity: { ...githubIdentity, polledEvents: [{ provider: "git-host" }] } }, component });
+    expect(Result.isFailure(malformed) && malformed.failure).toStartWith("Invalid polledEvents on githubIdentity:");
+  });
 });
 
 describe("reading the built files", () => {
@@ -273,8 +297,11 @@ describe("reading the built files", () => {
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(join(scratch, "connector-manifest-"));
   afterAll(() => rmSync(root, { recursive: true, force: true }));
+  const componentConfig = join(root, "dist/component/convex.config.js");
+  /** Loaded only for an identity that lists polledEvents: the first test never writes it. */
+  const connector = join(root, "dist/component/connector.js");
 
-  const read = (input: { readonly entry: string; readonly componentConfig: string }) =>
+  const read = (input: { readonly entry: string; readonly componentConfig: string; readonly connector: string }) =>
     Effect.runPromise(
       pipe(
         Effect.gen(function* () {
@@ -303,15 +330,80 @@ describe("reading the built files", () => {
         "",
       ].join("\n"),
     );
-    expect(await read({ entry: join(root, "dist/client/index.js"), componentConfig: join(root, "dist/component/convex.config.js") })).toEqual(
+    expect(await read({ entry: join(root, "dist/client/index.js"), componentConfig, connector })).toEqual(
       Result.succeed({ identity: "sampleIdentity", component: "sample", environment: ["CONNECTION_KEY", "SAMPLE_API_URL"] }),
     );
   });
 
   test("refuses a main entry the build didn't emit", async () => {
     const missing = join(root, "dist/missing/index.js");
-    const refused = await read({ entry: missing, componentConfig: join(root, "dist/component/convex.config.js") });
+    const refused = await read({ entry: missing, componentConfig, connector });
     expect(Result.isFailure(refused) && refused.failure).toStartWith(`${missing} couldn't be loaded`);
+  });
+
+  describe("an identity's polledEvents", () => {
+    const reacted = { provider: "git-host", resourceType: "pullRequest", eventType: "comment.reacted" };
+    const connectorPolling = (pollsEvents: boolean) =>
+      `export const connector = { providers: [{ kind: "git-host", resourceTypes: { pullRequest: { events: { "comment.reacted": {} } } } }], pollsEvents: ${pollsEvents} };\n`;
+    /** Builds one connector's files in a folder of its own, since a module once imported is never loaded again. */
+    const readBuilt = (name: string, input: { readonly polledEvents: ReadonlyArray<typeof reacted>; readonly connectorModule: string }) => {
+      const dir = join(root, "polled", name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, "index.js"),
+        `export const sampleIdentity = { system: "sample", name: "Sample", signIn: { _tag: "NotOffered" }, reach: "account", passkeySites: [], polledEvents: ${JSON.stringify(input.polledEvents)} };\n`,
+      );
+      writeFileSync(join(dir, "convex.config.js"), `import { defineComponent } from "convex/server";\nexport default defineComponent("sample");\n`);
+      writeFileSync(join(dir, "connector.js"), input.connectorModule);
+      return read({ entry: join(dir, "index.js"), componentConfig: join(dir, "convex.config.js"), connector: join(dir, "connector.js") });
+    };
+
+    test("are written into jive.connector when the connector's providers have them and its system polls", async () => {
+      expect(await readBuilt("fits", { polledEvents: [reacted], connectorModule: connectorPolling(true) })).toEqual(
+        Result.succeed({ identity: "sampleIdentity", component: "sample", environment: [], polledEvents: [reacted] }),
+      );
+    });
+
+    test("an empty list needs no connector module", async () => {
+      expect(await readBuilt("empty", { polledEvents: [], connectorModule: `throw new Error("the connector module was loaded");\n` })).toEqual(
+        Result.succeed({ identity: "sampleIdentity", component: "sample", environment: [], polledEvents: [] }),
+      );
+    });
+
+    test.each([
+      {
+        name: "an event the resource type doesn't declare",
+        polledEvents: [{ ...reacted, eventType: "merged" }],
+        connectorModule: connectorPolling(true),
+        says: 'polledEvents names git-host.pullRequest merged, but "git-host.pullRequest" declares no event "merged"',
+      },
+      {
+        name: "a provider the connector doesn't have",
+        polledEvents: [{ ...reacted, provider: "docs" }],
+        connectorModule: connectorPolling(true),
+        says: 'polledEvents names docs.pullRequest comment.reacted, but the connector has no provider "docs"',
+      },
+      {
+        name: "a connector whose system has no pollEvents",
+        polledEvents: [reacted],
+        connectorModule: connectorPolling(false),
+        says: "polledEvents lists git-host.pullRequest comment.reacted, but the connector's system has no pollEvents to ask for it",
+      },
+      {
+        name: "a connector module with no connector",
+        polledEvents: [reacted],
+        connectorModule: "export const other = 1;\n",
+        says: "sampleIdentity declares polledEvents, but src/component/connector.ts exports no connector made by defineConnector to check them against",
+      },
+    ])("fail the build for $name, naming the entry", async ({ name, polledEvents, connectorModule, says }) => {
+      expect(await readBuilt(name.replaceAll(" ", "-"), { polledEvents, connectorModule })).toEqual(Result.fail(says));
+    });
+
+    test("fail the build for an entry listed twice, naming it", async () => {
+      const refused = await readBuilt("twice", { polledEvents: [reacted, reacted], connectorModule: connectorPolling(true) });
+      expect(Result.isFailure(refused) && refused.failure).toStartWith("Invalid polledEvents on sampleIdentity:");
+      expect(Result.isFailure(refused) && refused.failure).toContain("polledEvents lists git-host.pullRequest comment.reacted twice");
+    });
   });
 });
 
@@ -343,6 +435,13 @@ describe("the published manifest", () => {
     const connector = { identity: "sampleIdentity", component: "sample", environment: ["CONNECTION_KEY"], webhookIngress };
     const manifest = publishedManifestOf({ packageJson, version: "0.1.0-local", rootFiles: [], hasConnect: false, connector });
     expect(manifest).toMatchObject({ jive: { connector: { identity: "sampleIdentity", webhookIngress } } });
+  });
+
+  test("emits jive.connector.polledEvents into the published manifest when present", () => {
+    const polledEvents = [{ provider: "docs", resourceType: "document", eventType: "comment.created" }];
+    const connector = { identity: "sampleIdentity", component: "sample", environment: ["CONNECTION_KEY"], polledEvents };
+    const manifest = publishedManifestOf({ packageJson, version: "0.1.0-local", rootFiles: [], hasConnect: false, connector });
+    expect(manifest).toMatchObject({ jive: { connector: { identity: "sampleIdentity", polledEvents } } });
   });
 
   test.each([

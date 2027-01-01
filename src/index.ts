@@ -69,6 +69,17 @@ export {
   type WebhookIngressDescriptor,
 } from "./internal/public/webhook-ingress";
 export {
+  checkPolledEventsAgainstConnector,
+  polledEventName,
+  PolledEventSchema,
+  PolledEventsSchema,
+  PollingConnectorSchema,
+  validatePolledEvents,
+  type PolledEvent,
+  type PolledEvents,
+  type PollingConnector,
+} from "./internal/public/polled-events";
+export {
   ArgumentNameSchema,
   connected,
   connection,
@@ -181,6 +192,7 @@ export {
   connectionIssueArgs,
   connectionRequestArgs,
   issueGrant,
+  polledInstance,
   pollEventsArgs,
   pollEventsResult,
   providerSchema,
@@ -244,6 +256,7 @@ export {
   type OrganizationPasskeySetupStep,
   type OrganizationSshKeyAutomation,
   type OrganizationSshKeySetupStep,
+  type PolledResource,
   type SetupStep,
   type SignInExpired,
   type SystemCall,
