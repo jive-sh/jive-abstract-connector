@@ -88,6 +88,8 @@ describe("jive-abstract-resource-provider's compatibility and re-exports", () =>
     expect("grant" in connectorPackage).toBe(false);
     expect(connectorPackage.resolveArgs.kind).toBe("object");
     expect(connectorPackage.resolveResult.kind).toBe("union");
+    expect(connectorPackage.enableResourcesArgs.kind).toBe("object");
+    expect(connectorPackage.enableResourcesResult.kind).toBe("union");
     expect(connectorPackage.reachIncludes(["*"], "acme")).toBe(true);
     expect(connectorPackage.reachIncludes(["Acme"], "acme")).toBe(true);
     expect(connectorPackage.reachIncludes(["acme"], "other")).toBe(false);

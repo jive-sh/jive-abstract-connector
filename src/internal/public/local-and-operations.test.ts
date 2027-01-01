@@ -522,6 +522,38 @@ describe("org-local connector (auth: none) with mutation and query operations", 
       }),
     ).toEqual({ status: "refused", reason: "Pools isn't enabled on this connection" });
 
+    // 3b. Org-local connection.enableResources enables `pool` via CAS without CONNECTION_KEY or coversOf, and unblocks linkedPool!
+    const maybePreviousKey = Option.fromUndefinedOr(process.env["CONNECTION_KEY"]);
+    delete process.env["CONNECTION_KEY"];
+    try {
+      expect(await t.action(action("connection:enableResources"), { connection: conn, organization: "other-org", resources: [POOL_REF] })).toEqual({
+        status: "missing",
+      });
+      expect(await t.action(action("connection:enableResources"), { connection: conn, organization: ORGANIZATION, resources: [POOL_REF] })).toEqual({
+        status: "enabled",
+        resources: [POOL_REF, TASK_REF],
+        added: [POOL_REF],
+      });
+      expect(await t.action(action("connection:enableResources"), { connection: conn, organization: ORGANIZATION, resources: [POOL_REF] })).toEqual({
+        status: "enabled",
+        resources: [POOL_REF, TASK_REF],
+        added: [],
+      });
+      expect(
+        await t.mutation(mutation("tasks:claim"), {
+          connection: conn,
+          organization: ORGANIZATION,
+          id: "default/t1",
+          worker: "w1",
+          linkedPool: "default",
+        }),
+      ).toEqual({ claimed: true, worker: "w1" });
+      reached.length = 0;
+    } finally {
+      if (Option.isSome(maybePreviousKey)) process.env["CONNECTION_KEY"] = maybePreviousKey.value;
+      else delete process.env["CONNECTION_KEY"];
+    }
+
     // 4. Unsafe/invalid IDs are refused on mutation and query before reaching handler.
     expect(await t.mutation(mutation("tasks:claim"), { connection: conn, organization: ORGANIZATION, id: "default/../bad", worker: "w1" })).toEqual({
       status: "refused",

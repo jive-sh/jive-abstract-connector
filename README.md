@@ -138,6 +138,9 @@ export const store: typeof connector.connection.store = connector.connection.sto
 export const ofOrganization: typeof connector.connection.ofOrganization = connector.connection.ofOrganization;
 export const disconnect: typeof connector.connection.disconnect = connector.connection.disconnect;
 export const sealedOf: typeof connector.connection.sealedOf = connector.connection.sealedOf;
+export const enableResources: typeof connector.connection.enableResources = connector.connection.enableResources;
+export const inspectForEnable: typeof connector.connection.inspectForEnable = connector.connection.inspectForEnable;
+export const applyEnabledResources: typeof connector.connection.applyEnabledResources = connector.connection.applyEnabledResources;
 // src/component/repositories.ts
 export const { create, get, list, update, remove, resolve, archiveLink } = connector.resourceType("repository");
 // src/component/schema.ts
@@ -409,6 +412,31 @@ that system's old fixed sign-in, as declared by `system.legacyResources`. When m
 same server, the installing app passes the sealed credential and the types it already covers to
 `connection.importSealed`. The destination re-seals the credential for its own system without exchanging it again.
 
+### Enabling covered resources without re-auth (`coversOf` & `connection.enableResources`)
+
+When a connector adds a new resource type whose required scopes or permissions are already granted by an existing
+connection's credential, the organization can enable it without an interactive OAuth round-trip via
+`connection.enableResources({ connection, organization, resources })`.
+
+External-auth connectors opt in by implementing the optional pure `ConnectorSystem.coversOf({ blob, maybeMethod })` hook
+(matching `refresh({ blob })`), which inspects the decrypted `blob` locally with zero network calls and returns the
+`ReadonlyArray<ResourceTypeRef>` strictly covered by the credential's already-granted scopes or permissions.
+
+`connection.enableResources` enforces:
+- **Fail closed**: returns `{ status: "reauthRequired", missing, request, warning }` when `coversOf` is omitted, when
+  `signInExpired` is `true`, when any requested resource type is uncovered, or when `credentialFor` parameters differ
+  between the current and merged resource sets.
+- **All-or-nothing atomicity**: never partially enables a subset of requested resource types.
+- **TOCTOU / CAS guard**: patches `connections.resources` via `applyEnabledResources` only while the connection still
+  belongs to `organization` and still holds the exact `sealed` blob inspected (`was === found.sealed`), preventing races
+  against a concurrent narrower reconnect.
+- **Owner-only shared isolation**: returns `{ status: "missing" }` for nonexistent or unrelated organizations and
+  refuses non-owner tenants on shared connections.
+- **Secret hygiene**: runs `coversOf` inside a secret-scrubbed boundary so exceptions or malformed replies can never leak
+  the credential blob or token secrets.
+- **Org-local connectors (`auth: "none"`)**: enable newly requested resource types directly via CAS without `coversOf`
+  or `CONNECTION_KEY`.
+
 ### The gate
 
 The installing organization server authenticates callers, enforces authorization policy in organization code, and
@@ -495,6 +523,11 @@ as "connection.schema does not have the contract's kind, arguments or return typ
 2. Run `bun run codegen`, and commit what it changes in `src/component/_generated`.
 3. Run `bun run jive:cicd:build`, then `bun run jive:cicd:audit`. The audit needs the build, since the example app imports the
    connector by its package name.
+
+For 0.36.0, exporting `enableResources` (along with its internal helpers `inspectForEnable` and `applyEnabledResources`)
+from `src/component/connection.ts` is optional on `ConnectorConnectionApi` for backwards compatibility and recommended
+for connectors that implement `ConnectorSystem.coversOf` (or org-local connectors) so newly added resource types covered
+by existing grants can be enabled without OAuth re-auth. Re-run `bun run codegen` after exporting `enableResources`.
 
 For 0.35.0, authorization moves to the installing organization server: drop `allow` and `authorized` from
 `src/component/connection.ts`, export `clearGrants` and `sealedOf` as shown in [A connector](#a-connector), export

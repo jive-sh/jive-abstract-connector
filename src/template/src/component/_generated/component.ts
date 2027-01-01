@@ -84,6 +84,32 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         | { reason: string; status: "refused" },
         Name
       >;
+      enableResources: FunctionReference<
+        "action",
+        "internal",
+        {
+          connection: string;
+          organization: string;
+          resources: Array<{ provider: string; resourceType: string }>;
+        },
+        | {
+            added: Array<{ provider: string; resourceType: string }>;
+            resources: Array<{ provider: string; resourceType: string }>;
+            status: "enabled";
+          }
+        | {
+            missing: Array<{ provider: string; resourceType: string }>;
+            request: {
+              parameters: Record<string, string>;
+              scopes: Array<string>;
+            };
+            status: "reauthRequired";
+            warning: string;
+          }
+        | { status: "missing" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
       exportSealed: FunctionReference<
         "query",
         "internal",
