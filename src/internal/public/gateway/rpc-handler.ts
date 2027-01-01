@@ -76,8 +76,11 @@ export async function readBoundedRequestBody(request: Request, maxBodyBytes: num
       if (Option.isNone(maybeChunk)) {
         continue;
       }
-      const chunk = maybeChunk.value;
-      totalBytes += chunk.byteLength;
+      const rawChunk: unknown = maybeChunk.value;
+      if (!(rawChunk instanceof Uint8Array)) {
+        continue;
+      }
+      totalBytes += rawChunk.byteLength;
       if (totalBytes > maxBodyBytes) {
         try {
           await reader.cancel();
@@ -86,7 +89,7 @@ export async function readBoundedRequestBody(request: Request, maxBodyBytes: num
         }
         return { status: "too_large" };
       }
-      chunks.push(chunk);
+      chunks.push(rawChunk);
     }
   } finally {
     reader.releaseLock();
@@ -273,8 +276,8 @@ const isJsonContentType = (headers: Headers): boolean => {
   if (Option.isNone(maybeContentType)) {
     return false;
   }
-  const mediaType = Option.getOrElse(Option.fromUndefinedOr(maybeContentType.value.split(";")[0]), () => "").trim().toLowerCase();
-  return mediaType === "application/json";
+  const rawMediaType = Option.getOrElse(Option.fromUndefinedOr(maybeContentType.value.split(";")[0]), () => "");
+  return rawMediaType.trim().toLowerCase() === "application/json";
 };
 
 const deltaBelongsToOrganization = (delta: ConnectionProjectionDelta, organizationUuid: string): boolean =>

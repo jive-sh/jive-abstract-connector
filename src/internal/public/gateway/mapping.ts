@@ -1,4 +1,4 @@
-import { Option, Predicate, Schema } from "effect";
+import { Option, Schema } from "effect";
 import { WEBHOOK_CONNECTOR_SLUG_PATTERN } from "../webhook-ingress";
 import { GATEWAY_KEY_ID_PATTERN, GATEWAY_UUID_PATTERN } from "./auth";
 
@@ -170,7 +170,7 @@ const decodeOrganizationCallbackRow = Schema.decodeUnknownSync(OrganizationCallb
 
 const toBooleanFlag = (value: boolean | 0 | 1): boolean => value === true || value === 1;
 
-const isRowAbsent = (row: unknown): boolean => Predicate.isNull(row) || Predicate.isUndefined(row);
+const isRowAbsent = (row: unknown): boolean => Option.isNone(Option.fromNullishOr(row));
 
 /** Creates a Cloudflare D1-backed `GatewayMappingStore` using strictly parameterized SQL queries. */
 export function createD1GatewayMappingStore(db: SqlDatabase): GatewayMappingStore {
