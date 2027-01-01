@@ -830,7 +830,7 @@ describe("a resource picker setup step", () => {
       exchange: ({ blob }) =>
         Effect.succeed({
           credential: blob === "expiring" ? ending(sampleToken, Date.now() + 10_000) : lasting(blob),
-          account: { id: `acct-${blob}`, name: "Alice" },
+          account: { id: blob === sampleSecondToken ? "acct-2" : "acct-1", name: "Alice" },
           covers: [DOCUMENTS],
         }),
       end: () => Effect.void,
@@ -979,7 +979,7 @@ describe("a resource picker setup step", () => {
     expect(beforeAccounts).toEqual([
       {
         connection: connectionId,
-        account: { id: "acct-expiring", name: "Alice" },
+        account: { id: "acct-1", name: "Alice" },
         method: "google-oauth",
         connectedBy: "user_alice",
         expiresAt: expect.any(Number),
@@ -1066,7 +1066,7 @@ describe("a resource picker setup step", () => {
     expect(startCalls).toBe(1);
 
     // connectedBy survived token refresh (reseal) and is preserved across exportSealed / importSealed.
-    expect((await on.stored()).connectedBy).toBe("user_alice");
+    expect(Option.fromUndefinedOr((await on.stored()).connectedBy)).toEqual(Option.some("user_alice"));
     const exported = await t.query(query("connection:exportSealed"), { connection: connectionId, organization: ORGANIZATION });
     expect(exported).toMatchObject({ connectedBy: "user_alice", reach: [] });
     expect(
@@ -1076,7 +1076,7 @@ describe("a resource picker setup step", () => {
         method: "google-oauth",
       }),
     ).toMatchObject({ status: "connected", connection: connectionId });
-    expect((await on.stored()).connectedBy).toBe("user_alice");
+    expect(Option.fromUndefinedOr((await on.stored()).connectedBy)).toEqual(Option.some("user_alice"));
 
     // Rejects IDs that fail the target resource type's ID format.
     expect(

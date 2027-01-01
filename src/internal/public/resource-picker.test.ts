@@ -226,7 +226,7 @@ describe("ResourcePickerSessionDescriptorSchema", () => {
     { name: "control char in accessToken", candidate: { pickerUrl: "https://docs.google.com/picker", accessToken: "tok\nen", allowedKinds: [], maxItems: 10 } },
     { name: "blank appId", candidate: { pickerUrl: "https://docs.google.com/picker", appId: "", allowedKinds: [], maxItems: 10 } },
     { name: "blank developerKey", candidate: { pickerUrl: "https://docs.google.com/picker", developerKey: "   ", allowedKinds: [], maxItems: 10 } },
-    { name: "control char in developerKey", candidate: { pickerUrl: "https://docs.google.com/picker", developerKey: "key\n1", allowedKinds: [], maxItems: 10 } },
+    { name: "newline in developerKey", candidate: { pickerUrl: "https://docs.google.com/picker", developerKey: "key\n1", allowedKinds: [], maxItems: 10 } },
     { name: "blank allowedKinds item", candidate: { pickerUrl: "https://docs.google.com/picker", allowedKinds: [""], maxItems: 10 } },
     { name: "control char in allowedKinds item", candidate: { pickerUrl: "https://docs.google.com/picker", allowedKinds: ["doc\x00"], maxItems: 10 } },
   ])("rejects $name", ({ candidate }) => {
