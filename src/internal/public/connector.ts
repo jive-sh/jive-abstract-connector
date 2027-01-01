@@ -525,6 +525,11 @@ function buildConnector<
       onNone: () => true,
       onSome: ({ ignoresCase }) => ignoresCase,
     });
+  const reachOf = (format: AnyIdFormat, parsed: ParsedId): string =>
+    Option.match(getSegmentedIdMetadata(format), {
+      onNone: () => parsed.reach,
+      onSome: (meta) => (meta.ignoresCase ? parsed.reach : Option.getOrElse(Record.get(parsed.parts, meta.reach), () => parsed.reach)),
+    });
   const ignoresCaseForType = (resourceType: string): boolean => Option.match(typeNamed(resourceType), { onNone: () => true, onSome: typeIgnoresCase });
   const anyTypeCaseSensitive = [...types.values()].some((type) => !typeIgnoresCase(type));
   const hasResourcePickerFor = (maybeMethod: Option.Option<string>): boolean => {
@@ -599,7 +604,7 @@ function buildConnector<
   const serves = (found: StoredConnection, reach: ReadonlyArray<string>, { resourceType, id }: Infer<typeof storedTarget>): boolean =>
     enables(found, resourceType) &&
     Option.exists(typeNamed(resourceType), (type) =>
-      Option.exists(idOf(type.id, id), (parsed) => parsed.id === id && reachIncludes(reach, parsed.reach, typeIgnoresCase(type))),
+      Option.exists(idOf(type.id, id), (parsed) => parsed.id === id && reachIncludes(reach, reachOf(type.id, parsed), typeIgnoresCase(type))),
     );
 
   /** Resolves an optional `method` argument against declared connection options, or refuses naming valid option IDs. */
@@ -1579,7 +1584,11 @@ function buildConnector<
         const maybeParsed = idOf(maybeType.value.id, instance);
         if (Option.isNone(maybeParsed)) return badId(resourceType);
         const parsed = maybeParsed.value;
-        const asked: AccessRequest = { connection: args.connection, organization: args.organization, checks: [{ resourceType, reach: parsed.reach }] };
+        const asked: AccessRequest = {
+          connection: args.connection,
+          organization: args.organization,
+          checks: [{ resourceType, reach: reachOf(maybeType.value.id, parsed) }],
+        };
         if (isLocalSystem(system)) {
           const allowed = await storedOf(ctx, { connection: asked.connection, organization: asked.organization, checks: [...asked.checks] });
           if (isRefused(allowed)) return allowed;
@@ -1856,7 +1865,7 @@ function buildConnector<
         for (const item of ran.value.picked) {
           const maybeParsed = idOf(targetType.id, item.id);
           if (Option.isNone(maybeParsed)) return badId(declared.resourceType);
-          reachPicks.push({ ...item, id: maybeParsed.value.reach });
+          reachPicks.push({ ...item, id: reachOf(targetType.id, maybeParsed.value) });
         }
         const checkedAdded = canonicalPickedReach(reachPicks, { maxItems, ignoresCase });
         if (Result.isFailure(checkedAdded)) return refusedBecause(checkedAdded.failure);
@@ -1961,7 +1970,11 @@ function buildConnector<
     const foundResult = v.object({ status: v.literal("found"), resource: type.resource });
     const ensured = ensuredOf(type.resource);
 
-    const onResource = (resourceType: string, parsed: ParsedId): AccessCheck => ({ resourceType, reach: parsed.reach });
+    const onResourceWith = (resourceType: string, format: AnyIdFormat, parsed: ParsedId): AccessCheck => ({ resourceType, reach: reachOf(format, parsed) });
+    const onResource = (resourceType: string, parsed: ParsedId): AccessCheck => ({
+      resourceType,
+      reach: Option.match(typeNamed(resourceType), { onNone: () => parsed.reach, onSome: (found) => reachOf(found.id, parsed) }),
+    });
     /** The connection and organization a call acts under. */
     type Named = { readonly connection: Connection; readonly organization: string };
     type ResolvedTarget = { readonly kind: "parsed"; readonly parsed: ParsedId } | { readonly kind: "opaque"; readonly id: string };
@@ -1971,8 +1984,8 @@ function buildConnector<
       if (!atParent && hasResolve && isSafeOpaqueId(rawId)) return Option.some({ kind: "opaque", id: rawId });
       return Option.none();
     };
-    const accessCheckOf = (resourceType: string, target: ResolvedTarget): AccessCheck =>
-      target.kind === "parsed" ? onResource(resourceType, target.parsed) : { resourceType };
+    const accessCheckOf = (resourceType: string, target: ResolvedTarget, atParent: boolean): AccessCheck =>
+      target.kind === "parsed" ? onResourceWith(resourceType, atParent ? type.createdIn.id : type.id, target.parsed) : { resourceType };
     const idFieldsOf = (target: ResolvedTarget): { readonly id: string; readonly parts: Readonly<Record<string, string>> } =>
       target.kind === "parsed" ? { id: target.parsed.id, parts: target.parsed.parts } : { id: target.id, parts: {} };
     const ignoresCase = typeIgnoresCase(type);
@@ -1983,9 +1996,11 @@ function buildConnector<
       if (answer.status !== expectedStatus || !Predicate.hasProperty(answer, "resource")) return Option.none();
       const { resource } = answer;
       if (!Predicate.isObject(resource) || !Predicate.hasProperty(resource, "id") || typeof resource.id !== "string") return Option.none();
-      return Option.flatMap(idOf(type.id, resource.id), (parsed) =>
-        reachIncludes(reached, parsed.reach, ignoresCase) ? Option.none() : Option.some(refusedBecause(`the connection doesn't reach "${parsed.reach}"`)),
-      );
+      return Option.flatMap(idOf(type.id, resource.id), (parsed) => {
+        const targetReach = reachOf(type.id, parsed);
+        if (reachIncludes(reached, targetReach, ignoresCase)) return Option.none();
+        return Option.some(refusedBecause(`the connection doesn't reach "${targetReach}"`));
+      });
     };
     const wireAnswer = (functionName: string, answer: unknown): unknown => {
       if (functionName === "create" || functionName === "update") return ensuredOnWire(answer);
@@ -2027,7 +2042,7 @@ function buildConnector<
       const target = maybeTarget.value;
       const maybeAlso = target.kind === "parsed" ? alsoOn(target.parsed) : Option.some<ReadonlyArray<AccessCheck>>([]);
       if (Option.isNone(maybeAlso)) return badId(name);
-      const checks = [accessCheckOf(name, target), ...maybeAlso.value];
+      const checks = [accessCheckOf(name, target, atParent), ...maybeAlso.value];
       return await call(ctx, args, functionName, checks, { ...given, ...idFieldsOf(target) }, validator);
     };
     const nothingElse = () => Option.some([]);
@@ -2038,7 +2053,7 @@ function buildConnector<
       if (listedIn === "everything") return Option.some({ parent: asked, reach: REACH_EVERYTHING });
       return Option.flatMap(safe(listedIn.id, listedIn.readId(asked)), (place) => {
         const parent: unknown = listedIn.write(asked, place);
-        return samePlace(place, listedIn.readId(parent)) ? Option.some({ parent, reach: place.reach }) : Option.none();
+        return samePlace(place, listedIn.readId(parent)) ? Option.some({ parent, reach: reachOf(listedIn.id, place) }) : Option.none();
       });
     };
 
@@ -2076,7 +2091,7 @@ function buildConnector<
       const maybeTarget = parseTargetId(atParent, args.id);
       if (Option.isNone(maybeTarget)) return badId(name);
       const target = maybeTarget.value;
-      const checks = [accessCheckOf(name, target), ...otherIds];
+      const checks = [accessCheckOf(name, target, atParent), ...otherIds];
       return { ...idFieldsOf(target), given, checks };
     };
 
@@ -2158,7 +2173,7 @@ function buildConnector<
           const parsed = maybeParsed.value;
           const spec: unknown = type.createdIn.write(args.spec, parsed);
           if (!samePlace(parsed, type.createdIn.readId(spec))) return badId(name);
-          return await call(ctx, args, "create", [onResource(name, parsed)], { spec }, ensured);
+          return await call(ctx, args, "create", [onResourceWith(name, type.createdIn.id, parsed)], { spec }, ensured);
         },
       }),
       get: action({
@@ -2178,7 +2193,7 @@ function buildConnector<
           const runList = (systemCall: SystemCall<Token> | SystemLocalCall) => systemFunction("list")({ parent, ...systemCall });
           const finishList = (listed: unknown, reached: ReadonlyArray<string>) => {
             const withinReach = ({ id }: { readonly id: string }) =>
-              Option.exists(idOf(type.id, id), (parsed) => reachIncludes(reached, parsed.reach, ignoresCase));
+              Option.exists(idOf(type.id, id), (parsed) => reachIncludes(reached, reachOf(type.id, parsed), ignoresCase));
             // The reach is read from each resource's id, so nothing is shown of an answer that isn't a list of resources with ids.
             return {
               answer: areIdentified(listed) ? { status: "listed", resources: listed.filter(withinReach) } : NOT_AN_ANSWER,
