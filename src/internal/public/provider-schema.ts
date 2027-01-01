@@ -41,6 +41,8 @@ import type {
   ConfirmResourcePickerArgs,
   connectedAccount,
   PollSetupStepArgs,
+  RemovePickedResourcesAnswer,
+  RemovePickedResourcesArgs,
   setupStepAnswer,
   SetupStepFlowAnswer,
   StartResourcePickerAnswer,
@@ -367,18 +369,21 @@ type OptionalSetupStepsApi<Name extends ComponentPath> = Schema.Struct<{
   readonly confirmResourcePicker: Schema.optionalKey<
     Schema.declare<FunctionReference<"action", "internal", ConfirmResourcePickerArgs, ConfirmResourcePickerAnswer, Name>>
   >;
+  readonly removePickedResources: Schema.optionalKey<
+    Schema.declare<FunctionReference<"mutation", "internal", RemovePickedResourcesArgs, RemovePickedResourcesAnswer, Name>>
+  >;
 }>["Type"];
 
 /**
  * `ConnectionApi` (from `jive-abstract-resource-provider`) as this abstract's connectors implement it: `clearGrants`,
  * to drain legacy rows from the deprecated `grants` table in bounded batches; `schema`, the read-only query for dynamic
  * CLI and app discovery, which takes no arguments, as `types` does; `options`, the read-only query returning declared
- * connection options; optional `setupSteps`, returning declared setup step descriptors; optional `startResourcePicker`
- * and `confirmResourcePicker`, running vendor resource-picker setup steps; `request`, accepting an optional `method`
- * option ID; `issue`, scoped by `{ connection, organization, grant, job }` without connector-side grants;
- * `forOrganization` with each account's status and setup steps; and the functions the organization's server completes a
- * step and gives its passkey signer with. Each uses `Infer` of its validator so the function reference matches what
- * `convex codegen` emits in `_generated/component.ts`.
+ * connection options; optional `setupSteps`, returning declared setup step descriptors; optional `startResourcePicker`,
+ * `confirmResourcePicker`, and `removePickedResources`, running vendor resource-picker setup steps and explicit reach
+ * removal; `request`, accepting an optional `method` option ID; `issue`, scoped by `{ connection, organization, grant,
+ * job }` without connector-side grants; `forOrganization` with each account's status and setup steps; and the functions
+ * the organization's server completes a step and gives its passkey signer with. Each uses `Infer` of its validator so
+ * the function reference matches what `convex codegen` emits in `_generated/component.ts`.
  */
 export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> = Omit<
   ConnectionApi<Name>,

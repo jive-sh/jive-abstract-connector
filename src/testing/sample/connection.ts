@@ -28,6 +28,7 @@ export const {
   recordSetupStep,
   startResourcePicker,
   confirmResourcePicker,
+  removePickedResources,
   addPickedReach,
   configurePasskeySigner,
   passkeySignerOf,

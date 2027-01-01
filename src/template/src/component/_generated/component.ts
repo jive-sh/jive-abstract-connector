@@ -326,6 +326,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         | { reason: string; status: "refused" },
         Name
       >;
+      removePickedResources: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          connection: string;
+          ids: Array<string>;
+          organization: string;
+          step: string;
+        },
+        | { reach: Array<string>; status: "removed" }
+        | { status: "missing" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
       request: FunctionReference<
         "query",
         "internal",

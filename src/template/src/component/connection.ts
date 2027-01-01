@@ -25,6 +25,7 @@ export const startSetupStep: typeof connector.connection.startSetupStep = connec
 export const pollSetupStep: typeof connector.connection.pollSetupStep = connector.connection.pollSetupStep;
 export const startResourcePicker: typeof connector.connection.startResourcePicker = connector.connection.startResourcePicker;
 export const confirmResourcePicker: typeof connector.connection.confirmResourcePicker = connector.connection.confirmResourcePicker;
+export const removePickedResources: typeof connector.connection.removePickedResources = connector.connection.removePickedResources;
 export const connect: typeof connector.connection.connect = connector.connection.connect;
 export const request: typeof connector.connection.request = connector.connection.request;
 export const importSealed: typeof connector.connection.importSealed = connector.connection.importSealed;

@@ -331,6 +331,17 @@
    }
   },
   {
+   "step": "declares connection:removePickedResources",
+   "value": {
+    "kind": [
+     "isMutation",
+     "isPublic"
+    ],
+    "args": "{\"type\":\"object\",\"value\":{\"connection\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"step\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"ids\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"string\"}},\"optional\":false}}}",
+    "returns": "{\"type\":\"union\",\"value\":[{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"removed\"},\"optional\":false},\"reach\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"string\"}},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"missing\"},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"refused\"},\"optional\":false},\"reason\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}]}"
+   }
+  },
+  {
    "step": "declares connection:addPickedReach",
    "value": {
     "kind": [

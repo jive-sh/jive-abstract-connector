@@ -166,6 +166,24 @@ const pickerConfirmed = v.object({
 export const confirmResourcePickerAnswer = v.union(pickerConfirmed, missing, refused);
 export type ConfirmResourcePickerAnswer = Infer<typeof confirmResourcePickerAnswer>;
 
+/** Arguments for `connection.removePickedResources`. */
+export const removePickedResourcesArgs = v.object({
+  connection,
+  organization: v.string(),
+  step: v.string(),
+  ids: v.array(v.string()),
+});
+export type RemovePickedResourcesArgs = Infer<typeof removePickedResourcesArgs>;
+
+const pickerRemoved = v.object({
+  status: v.literal("removed"),
+  reach: v.array(v.string()),
+});
+
+/** Answer returned by `connection.removePickedResources`. */
+export const removePickedResourcesAnswer = v.union(pickerRemoved, missing, refused);
+export type RemovePickedResourcesAnswer = Infer<typeof removePickedResourcesAnswer>;
+
 /** The organization server's signing function, as a function handle, and the connector's own key to it (passkeys.ts); null before it gave them. */
 export const passkeySigner = v.union(v.object({ signer: v.string(), key: v.string() }), v.null());
 

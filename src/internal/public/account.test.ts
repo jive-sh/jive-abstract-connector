@@ -1154,7 +1154,11 @@ describe("a resource picker setup step", () => {
     expect(await t.action(action("documents:get"), { connection: connectionId, organization: ORGANIZATION, id: DOC_TWO })).toMatchObject({ status: "found" });
     expect(await t.action(action("documents:list"), { connection: connectionId, organization: ORGANIZATION, parent: {} })).toMatchObject({ status: "refused" });
 
-    // Connection without connectedBy is refused on connected-user-only steps (fail closed).
+    // Connection without connectedBy returns the distinct reconnect refusal on connected-user-only steps (fail closed).
+    const reconnectRequired = {
+      status: "refused",
+      reason: 'this connection has no recorded user; reconnect this account before running resource picker step "pickDocuments"',
+    };
     const legacyId = connectedIn(
       await t.action(action("connection:connect"), {
         organization: ORGANIZATION,
@@ -1171,7 +1175,16 @@ describe("a resource picker setup step", () => {
         step: "pickDocuments",
         actor: "user_alice",
       }),
-    ).toEqual(onlyConnectedUser);
+    ).toEqual(reconnectRequired);
+    expect(
+      await t.action(action("connection:confirmResourcePicker"), {
+        connection: legacyId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        picked: [{ id: DOC_ONE, label: "Q1 Roadmap" }],
+        actor: "user_alice",
+      }),
+    ).toEqual(reconnectRequired);
 
     // Case-sensitivity helper behavior check.
     expect(reachIncludes([DOC_UPPER], DOC_LOWER, false)).toBe(false);
@@ -1260,5 +1273,192 @@ describe("a resource picker setup step", () => {
       }),
     ).toMatchObject({ status: "refused", reason: expect.stringContaining("sign in again") });
     expect(await statusOf(connectionId)).toEqual(EXPIRED);
+  });
+
+  test("refuses wildcard reach on picker-backed methods while allowing it on non-picker methods, and removes picked resources cleanly", async () => {
+    const getCalls: Array<string> = [];
+    const pickerStep: ResourcePickerSetupStep<string> = {
+      _tag: "ResourcePicker",
+      step: "pickDocuments",
+      resourceType: "document",
+      label: "Choose Google Docs",
+      instructions: "Select the Google Docs this connection may reach.",
+      authorization: "connected-user-only",
+      methods: ["google-oauth"],
+      startPicker: () => Effect.succeed(defaultSession),
+      confirmPicked: ({ picked }) => Effect.succeed(picked),
+    };
+
+    const driveConnector = makeDriveConnector({ setupSteps: [pickerStep], getCalls });
+    use(
+      startBackend({
+        "/convex/connection.ts": async () => driveConnector.connection,
+        "/convex/documents.ts": async () => driveConnector.resourceType("document"),
+      }),
+    );
+
+    const wildcardRefused = {
+      status: "refused",
+      reason: 'connections using a resource picker cannot use wildcard "*" reach; start with an empty reach []',
+    };
+
+    // Picker-backed method refuses wildcard "*" reach on connect and connectShared.
+    expect(
+      await t.action(action("connection:connect"), {
+        organization: ORGANIZATION,
+        reach: ["*"],
+        blob: sampleToken,
+        requested: [DOCUMENTS],
+        method: "google-oauth",
+        connectedBy: "user_alice",
+      }),
+    ).toEqual(wildcardRefused);
+    expect(
+      await t.action(action("connection:connectShared"), {
+        owner: "owner",
+        uses: [{ organization: ORGANIZATION, reach: ["*"] }],
+        blob: sampleToken,
+        requested: [DOCUMENTS],
+        method: "google-oauth",
+        connectedBy: "user_alice",
+      }),
+    ).toEqual(wildcardRefused);
+
+    // Non-picker method still accepts wildcard "*" reach and serves documents.
+    const serviceId = connectedIn(
+      await t.action(action("connection:connect"), {
+        organization: ORGANIZATION,
+        reach: ["*"],
+        blob: sampleSecondToken,
+        requested: [DOCUMENTS],
+        method: "service-account",
+      }),
+    ).connection;
+    expect(await t.action(action("documents:get"), { connection: serviceId, organization: ORGANIZATION, id: DOC_ONE })).toMatchObject({ status: "found" });
+
+    // Picker-backed method also refuses wildcard "*" reach on importSealed.
+    const exportedService = await t.query(query("connection:exportSealed"), { connection: serviceId, organization: ORGANIZATION });
+    expect(
+      await t.action(action("connection:importSealed"), {
+        ...importable(exportedService),
+        fromSystem: "google-drive",
+        method: "google-oauth",
+      }),
+    ).toEqual(wildcardRefused);
+
+    // Connect picker-backed account with empty reach [] and pick DOC_ONE, DOC_UPPER, DOC_TWO.
+    const connectionId = connectedIn(
+      await t.action(action("connection:connect"), {
+        organization: ORGANIZATION,
+        reach: [],
+        blob: sampleToken,
+        requested: [DOCUMENTS],
+        method: "google-oauth",
+        connectedBy: "user_alice",
+      }),
+    ).connection;
+    expect(
+      await t.action(action("connection:confirmResourcePicker"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        picked: [
+          { id: DOC_ONE, label: "Doc One" },
+          { id: DOC_UPPER, label: "Upper Doc" },
+          { id: DOC_TWO, label: "Doc Two" },
+        ],
+        actor: "user_alice",
+      }),
+    ).toMatchObject({ status: "confirmed", reach: [DOC_ONE, DOC_UPPER, DOC_TWO] });
+    expect(await statusOf(connectionId)).toEqual(CONNECTED);
+    expect(await setupOf(connectionId)).toMatchObject({ _tag: "ResourcePicker", pickedCount: 3, completedAt: expect.any(Number) });
+
+    // Remove one picked doc while keeping others.
+    expect(
+      await t.mutation(mutation("connection:removePickedResources"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        ids: [DOC_TWO],
+      }),
+    ).toEqual({ status: "removed", reach: [DOC_ONE, DOC_UPPER] });
+    expect(await statusOf(connectionId)).toEqual(CONNECTED);
+    expect(await setupOf(connectionId)).toMatchObject({ _tag: "ResourcePicker", pickedCount: 2, completedAt: expect.any(Number) });
+    expect(await t.action(action("documents:get"), { connection: connectionId, organization: ORGANIZATION, id: DOC_TWO })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("doesn't reach"),
+    });
+    expect(await t.action(action("documents:get"), { connection: connectionId, organization: ORGANIZATION, id: DOC_ONE })).toMatchObject({ status: "found" });
+
+    // Refuses removing "*", empty ids, inapplicable method, unknown step, and returns missing for another organization.
+    expect(
+      await t.mutation(mutation("connection:removePickedResources"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        ids: ["*"],
+      }),
+    ).toMatchObject({ status: "refused" });
+    expect(
+      await t.mutation(mutation("connection:removePickedResources"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        ids: [],
+      }),
+    ).toMatchObject({ status: "refused" });
+    expect(
+      await t.mutation(mutation("connection:removePickedResources"), {
+        connection: serviceId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        ids: [DOC_ONE],
+      }),
+    ).toEqual({ status: "refused", reason: 'the setup step "pickDocuments" does not apply to this connection' });
+    expect(
+      await t.mutation(mutation("connection:removePickedResources"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "unknown",
+        ids: [DOC_ONE],
+      }),
+    ).toEqual({ status: "refused", reason: 'google-drive has no setup step "unknown"' });
+    expect(
+      await t.mutation(mutation("connection:removePickedResources"), {
+        connection: connectionId,
+        organization: "other-org",
+        step: "pickDocuments",
+        ids: [DOC_ONE],
+      }),
+    ).toEqual({ status: "missing" });
+
+    // Preserves case-sensitivity: removing "abc" does not remove "ABC".
+    expect(
+      await t.mutation(mutation("connection:removePickedResources"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        ids: [DOC_LOWER],
+      }),
+    ).toEqual({ status: "removed", reach: [DOC_ONE, DOC_UPPER] });
+    expect(await t.action(action("documents:get"), { connection: connectionId, organization: ORGANIZATION, id: DOC_UPPER })).toMatchObject({ status: "found" });
+
+    // Removing the last picked docs transitions status back to SetupIncomplete with pickedCount: 0 and no completedAt.
+    expect(
+      await t.mutation(mutation("connection:removePickedResources"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        ids: [DOC_ONE, DOC_UPPER],
+      }),
+    ).toEqual({ status: "removed", reach: [] });
+    expect(await statusOf(connectionId)).toEqual({ _tag: "SetupIncomplete", missing: ["pickDocuments"] });
+    const afterEmptySetup = await setupOf(connectionId);
+    expect(afterEmptySetup).toMatchObject({ _tag: "ResourcePicker", pickedCount: 0 });
+    expect("completedAt" in afterEmptySetup).toBe(false);
+    expect(await t.action(action("documents:get"), { connection: connectionId, organization: ORGANIZATION, id: DOC_ONE })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("doesn't reach"),
+    });
   });
 });

@@ -54,6 +54,8 @@ import {
   connectedAccount,
   passkeySigner,
   pollSetupStepArgs,
+  removePickedResourcesAnswer,
+  removePickedResourcesArgs,
   setupStepAnswer,
   setupStepFlowAnswer,
   setupStepFlowOutcome,
@@ -94,6 +96,7 @@ import {
   encodeResourcePickerSessionDescriptor,
   MAX_PICKED_RESOURCES,
   mergePickedReach,
+  removePickedReach,
   resourcePickerSetupStepDescriptor,
   runResourcePickerConfirm,
   runResourcePickerStart,
@@ -259,6 +262,7 @@ const EVERY_INSTANCE = "*";
 const NO_CONNECTION = "the connection doesn't exist";
 const NOTHING_REQUESTED = "a sign-in requests at least one resource type";
 const ACCOUNT_ADMISSION_CLOSED = "additional accounts are unavailable until activated for this organization";
+const PICKER_WILDCARD_REACH = 'connections using a resource picker cannot use wildcard "*" reach; start with an empty reach []';
 
 const SEALING_REASONS: Readonly<Record<SealingFailure, string>> = {
   keyUnusable: "CONNECTION_KEY isn't a usable key on this component",
@@ -289,15 +293,20 @@ const isSafeOpaqueId = (id: string): boolean => {
   return !/\s/.test(id);
 };
 
-/** The reach as stored, or none when it isn't one: "*" alone, names, or empty when `allowEmpty` is true. */
+/** The reach as stored, or none when it isn't one: "*" alone (when `allowWildcard`), names, or empty (when `allowEmpty`). */
 const parsedReach = (
   reach: ReadonlyArray<string>,
-  options: { readonly allowEmpty: boolean; readonly ignoresCase: boolean } = { allowEmpty: false, ignoresCase: true },
+  options: { readonly allowEmpty: boolean; readonly allowWildcard: boolean; readonly ignoresCase: boolean } = {
+    allowEmpty: false,
+    allowWildcard: true,
+    ignoresCase: true,
+  },
 ): Option.Option<Array<string>> => {
   const parts = options.ignoresCase ? reach.map((part) => part.toLowerCase()) : [...reach];
   if (!options.allowEmpty && parts.length === 0) return Option.none();
   if (parts.some((part) => part === "" || part !== part.trim())) return Option.none();
-  return parts.includes(REACH_EVERYTHING) && parts.length > 1 ? Option.none() : Option.some(parts);
+  if (parts.includes(REACH_EVERYTHING) && (!options.allowWildcard || parts.length > 1)) return Option.none();
+  return Option.some(parts);
 };
 
 const isSameText = (a: string, b: string): boolean => a === b;
@@ -1201,15 +1210,13 @@ function buildConnector<
    * Reads a list of organizations a shared sign-in serves, or refuses it. One serves at most `MOST_ROWS`, so that the
    * organizations it serves can always be read whole and any of them taken off it.
    */
-  const usesOf = (asked: ReadonlyArray<ConnectionUse>, allowEmpty: boolean): Array<ConnectionUse> | Refused => {
+  const usesOf = (asked: ReadonlyArray<ConnectionUse>, pickerBacked: boolean): Array<ConnectionUse> | Refused => {
     if (asked.length > MOST_ROWS) return refusedBecause(`a sign-in serves at most ${MOST_ROWS} organizations`);
     const uses: ConnectionUse[] = [];
     const seen = new Set<string>();
     for (const use of asked) {
-      const maybeReach = Option.filter(
-        parsedReach(use.reach, { allowEmpty, ignoresCase: !anyTypeCaseSensitive }),
-        (reach) => !reach.includes(REACH_EVERYTHING),
-      );
+      const maybeReach = parsedReach(use.reach, { allowEmpty: pickerBacked, allowWildcard: false, ignoresCase: !anyTypeCaseSensitive });
+      if (pickerBacked && use.reach.includes(REACH_EVERYTHING)) return refusedBecause(PICKER_WILDCARD_REACH);
       if (!use.organization || seen.has(use.organization) || Option.isNone(maybeReach)) {
         return refusedBecause("the sign-in needs distinct organizations with a named reach");
       }
@@ -1283,9 +1290,12 @@ function buildConnector<
       args: connectionConnectArgs.fields,
       returns: v.union(connected, refused),
       handler: async (ctx, args) => {
-        const allowEmpty = hasResourcePickerFor(Option.fromUndefinedOr(args.method));
-        const maybeReach = parsedReach(args.reach, { allowEmpty, ignoresCase: !anyTypeCaseSensitive });
-        if (Option.isNone(maybeReach)) return refusedBecause("the connection's reach is empty or isn't a list of names");
+        const pickerBacked = hasResourcePickerFor(Option.fromUndefinedOr(args.method));
+        const maybeReach = parsedReach(args.reach, { allowEmpty: pickerBacked, allowWildcard: !pickerBacked, ignoresCase: !anyTypeCaseSensitive });
+        if (Option.isNone(maybeReach)) {
+          if (pickerBacked && args.reach.includes(REACH_EVERYTHING)) return refusedBecause(PICKER_WILDCARD_REACH);
+          return refusedBecause("the connection's reach is empty or isn't a list of names");
+        }
         return await connect(ctx, { ...args, reach: maybeReach.value, maybeUses: Option.none() });
       },
     }),
@@ -1294,8 +1304,8 @@ function buildConnector<
       args: { owner: v.string(), uses: v.array(connectionUse), ...Struct.pick(connectionConnectArgs.fields, ["blob", "requested", "method", "connectedBy"]) },
       returns: v.union(connected, refused),
       handler: async (ctx, args) => {
-        const allowEmpty = hasResourcePickerFor(Option.fromUndefinedOr(args.method));
-        const uses = usesOf(args.uses, allowEmpty);
+        const pickerBacked = hasResourcePickerFor(Option.fromUndefinedOr(args.method));
+        const uses = usesOf(args.uses, pickerBacked);
         if (isRefused(uses)) return uses;
         if (!args.owner) return refusedBecause("the sign-in needs an owner and at least one organization");
         return await connect(ctx, {
@@ -1647,14 +1657,19 @@ function buildConnector<
         if (isRefused(resources)) return resources;
         const checkedConnectedBy = normalizedConnectedBy(Option.fromUndefinedOr(args.connectedBy));
         if (Result.isFailure(checkedConnectedBy)) return checkedConnectedBy.failure;
-        const allowEmpty = hasResourcePickerFor(Option.fromUndefinedOr(args.method));
+        const pickerBacked = hasResourcePickerFor(Option.fromUndefinedOr(args.method));
         const maybeAsked = Option.fromUndefinedOr(args.uses);
-        const uses = Option.isSome(maybeAsked) ? usesOf(maybeAsked.value, allowEmpty) : [];
+        const uses = Option.isSome(maybeAsked) ? usesOf(maybeAsked.value, pickerBacked) : [];
         if (isRefused(uses)) return uses;
         const maybeUses = Option.map(maybeAsked, () => uses);
         // A shared sign-in has no reach of its own: each organization it serves has one.
-        const maybeReach = Option.isSome(maybeUses) ? Option.some([]) : parsedReach(args.reach, { allowEmpty, ignoresCase: !anyTypeCaseSensitive });
-        if (Option.isNone(maybeReach)) return refusedBecause("the connection's reach is empty or isn't a list of names");
+        const maybeReach = Option.isSome(maybeUses)
+          ? Option.some([])
+          : parsedReach(args.reach, { allowEmpty: pickerBacked, allowWildcard: !pickerBacked, ignoresCase: !anyTypeCaseSensitive });
+        if (Option.isNone(maybeReach)) {
+          if (pickerBacked && args.reach.includes(REACH_EVERYTHING)) return refusedBecause(PICKER_WILDCARD_REACH);
+          return refusedBecause("the connection's reach is empty or isn't a list of names");
+        }
         const opened = await openCredential(
           maybeConnectionKey(),
           { sealed: args.sealed, keyVersion: args.keyVersion },
@@ -1781,8 +1796,11 @@ function buildConnector<
         }
         if (declared.authorization === "connected-user-only") {
           const maybeConnectedBy = Option.fromUndefinedOr(account.connectedBy);
+          if (Option.isNone(maybeConnectedBy)) {
+            return refusedBecause(`this connection has no recorded user; reconnect this account before running resource picker step "${step}"`);
+          }
           const maybeActor = Option.filter(Option.fromUndefinedOr(args.actor), (value) => value.trim().length > 0);
-          if (Option.isNone(maybeConnectedBy) || Option.isNone(maybeActor) || maybeActor.value.trim() !== maybeConnectedBy.value) {
+          if (Option.isNone(maybeActor) || maybeActor.value.trim() !== maybeConnectedBy.value) {
             return refusedBecause(`only the user who connected this account may run resource picker step "${step}"`);
           }
         }
@@ -1836,8 +1854,11 @@ function buildConnector<
         }
         if (declared.authorization === "connected-user-only") {
           const maybeConnectedBy = Option.fromUndefinedOr(account.connectedBy);
+          if (Option.isNone(maybeConnectedBy)) {
+            return refusedBecause(`this connection has no recorded user; reconnect this account before running resource picker step "${step}"`);
+          }
           const maybeActor = Option.filter(Option.fromUndefinedOr(args.actor), (value) => value.trim().length > 0);
-          if (Option.isNone(maybeConnectedBy) || Option.isNone(maybeActor) || maybeActor.value.trim() !== maybeConnectedBy.value) {
+          if (Option.isNone(maybeActor) || maybeActor.value.trim() !== maybeConnectedBy.value) {
             return refusedBecause(`only the user who connected this account may run resource picker step "${step}"`);
           }
         }
@@ -1886,6 +1907,47 @@ function buildConnector<
           addedReach: [...checkedAdded.success],
           reach: updated.reach,
         };
+      },
+    }),
+    /**
+     * Explicitly removes specific picked resource IDs from a connection's narrowed `reach`. Strictly narrows access
+     * and never mints a browser token, so organization servers (after checking bindings) may invoke it for any
+     * authorized organization admin or the connected user.
+     */
+    removePickedResources: mutation({
+      args: removePickedResourcesArgs.fields,
+      returns: removePickedResourcesAnswer,
+      handler: async (ctx, { connection: connectionId, organization, step, ids }) => {
+        const maybeStep = stepNamed(step);
+        if (Option.isNone(maybeStep)) return refusedBecause(`${system.system} has no setup step "${step}"`);
+        if (maybeStep.value._tag !== "ResourcePicker") return refusedBecause(`the setup step "${step}" is not a resource picker step`);
+        const declared = maybeStep.value;
+        const maybeConnection = await connectionOf(ctx, connectionId, organization);
+        if (Option.isNone(maybeConnection)) return { status: "missing" as const };
+        const { found, reach: currentReach } = maybeConnection.value;
+        if (!setupStepAppliesToMethod(declared, methodOf(found))) {
+          return refusedBecause(`the setup step "${step}" does not apply to this connection`);
+        }
+        const maybeTargetType = typeNamed(declared.resourceType);
+        if (Option.isNone(maybeTargetType)) return refusedBecause(`${system.system} has no resource type "${declared.resourceType}"`);
+        const ignoresCase = typeIgnoresCase(maybeTargetType.value);
+        const removedResult = removePickedReach(currentReach, ids, { ignoresCase });
+        if (Result.isFailure(removedResult)) return refusedBecause(removedResult.failure);
+        const updatedReach = [...removedResult.success];
+        if (isShared(found)) {
+          const maybeUse = await useOfConnection(ctx, organization, found._id);
+          if (Option.isNone(maybeUse)) return { status: "missing" as const };
+          await ctx.db.patch(maybeUse.value._id, { reach: updatedReach });
+        } else {
+          await ctx.db.patch(found._id, { reach: updatedReach });
+        }
+        if (updatedReach.length === 0) {
+          const completed = await completedStepsOf(ctx, found._id, organization);
+          for (const done of completed) {
+            if (done.step === step) await ctx.db.delete(done._id);
+          }
+        }
+        return { status: "removed" as const, reach: updatedReach };
       },
     }),
     /** Atomically appends newly confirmed picker reach entries to a connection without ever removing prior picks. */
