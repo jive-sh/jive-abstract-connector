@@ -358,12 +358,22 @@ interface ReceiveWebhookHandler {
   readonly receiveWebhook: (input: SystemWebhookInput) => Effect.Effect<SystemWebhookResult, SystemError>;
 }
 
+/** A resource `events.poll` was asked about, its id parsed and written as its type writes it and within the connection's reach. */
+export interface PolledResource extends OnId {
+  readonly provider: string;
+  readonly resourceType: string;
+}
+
 interface PollEventsHandler<PollCall> {
   /**
-   * Optional inbound event poller invoked by `events.poll`. Polls the outside system starting from `maybeCursor` and
-   * returns normalized declared `ResourceEvent`s plus the next cursor.
+   * Optional inbound event poller invoked by `events.poll`. Polls the outside system, for the events of `maybeInstances`
+   * when the caller named resources, starting from `maybeCursor`, and returns normalized declared `ResourceEvent`s plus the
+   * next cursor. When resources were named, the component drops an event of any other resource, so only the asked ones
+   * need be read.
    */
-  readonly pollEvents: (input: PollCall & { readonly maybeCursor: Option.Option<string> }) => Effect.Effect<SystemPollEventsResult, SystemError>;
+  readonly pollEvents: (
+    input: PollCall & { readonly maybeInstances: Option.Option<ReadonlyArray<PolledResource>>; readonly maybeCursor: Option.Option<string> },
+  ) => Effect.Effect<SystemPollEventsResult, SystemError>;
 }
 
 /** Static optional-key helper using Effect `Schema.optionalKey` so `ConnectorSystem` stays an interface with optional handlers. */

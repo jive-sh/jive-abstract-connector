@@ -1,8 +1,8 @@
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { connectorManifestOf, type ConnectorManifest } from "../../public/connector-manifest";
+import { checkPolledEventsOf, connectorManifestOf, type ConnectorManifest } from "../../public/connector-manifest";
 import { resourceModules } from "../index";
 import type { IConnectorManifest } from "./interface";
 
@@ -14,9 +14,16 @@ const exportsOf = (path: string): Effect.Effect<Readonly<Record<string, unknown>
   });
 
 export class ConnectorManifestImpl extends implementing(resourceModules.ConnectorManifest) implements IConnectorManifest {
-  *read(input: { readonly entry: string; readonly componentConfig: string }): EffectGen<ConnectorManifest, string> {
+  *read(input: { readonly entry: string; readonly componentConfig: string; readonly connector: string }): EffectGen<ConnectorManifest, string> {
     const entry = yield* exportsOf(input.entry);
     const componentConfig = yield* exportsOf(input.componentConfig);
-    return yield* Effect.fromResult(connectorManifestOf({ entry, component: componentConfig["default"] }));
+    const manifest = yield* Effect.fromResult(connectorManifestOf({ entry, component: componentConfig["default"] }));
+    // Only a connector that declares polled events has its connector module loaded, so one without builds as before.
+    const polledEvents = Option.getOrElse(Option.fromUndefinedOr(manifest.polledEvents), () => []);
+    if (polledEvents.length > 0) {
+      const connectorExports = yield* exportsOf(input.connector);
+      yield* Effect.fromResult(checkPolledEventsOf({ manifest, connectorExports }));
+    }
+    return manifest;
   }
 }

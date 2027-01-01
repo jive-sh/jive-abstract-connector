@@ -183,6 +183,26 @@ connector must state them:
 | | `"repositoryOwner"` | A sign-in is limited to the owner of the organization's repositories, as GitHub's is. |
 | `passkeySites` | `["www.npmjs.com"]`, or `[]` | The sites the connector may ask the organization's passkey to sign for. It gets a signature for no other. |
 
+### Events the connector must be asked for (`polledEvents`)
+
+Some services send no webhook for an event: GitHub sends none for a reaction, and Google Docs none for a comment. A
+connector delivers such an event only when it is asked, through `events.poll`, and lists it on its identity, beside
+`webhookIngress`:
+
+```ts
+export const githubIdentity: ConnectorIdentity = {
+  // system, name, signIn, reach, passkeySites…
+  polledEvents: [{ provider: "git-host", resourceType: "pullRequest", eventType: "comment.reacted" }],
+};
+```
+
+An organization reads the list to know which of the events its workflows listen to it has to ask for, so it never asks
+for one that arrives by webhook. The build writes it into the published manifest as `jive.connector.polledEvents`, and
+fails, naming the entry, when an entry names a provider, resource type or event the connector's providers don't
+declare, when an entry is listed twice, or when the list isn't empty and the system has no `pollEvents`. To check the
+list, the build loads the `connector` that `src/component/connector.ts` exports. A connector that leaves the field out
+builds as before, and its manifest has no `polledEvents`.
+
 ### Account status
 
 `connection.forOrganization` gives each account a `status`:
@@ -433,6 +453,19 @@ A sign-in that replaces another ends the one before it (`previousNotEnded` says 
 is outside the reach. Only then is the credential opened, refreshed if it is about to end, and given to the system's code as `token`.
 `issue` refuses `*`: it makes a credential for one resource grant (`{ resourceType, instance, permission }`) whose type and
 permission the connector declares.
+
+`events.poll({ connection, organization, instances?, cursor? })` may name the resources to ask about in `instances`,
+each `{ provider, resourceType, instance }`. Left out, the poll asks about everything the connection reaches, as it did
+before `instances`. Named, the component refuses, before the system's code runs: an empty list or one of more than 100;
+a resource asked twice (in any spelling its id format reads as the same id); `*`; a resource of no provider and resource
+type the connector has, or of a type the connection doesn't enable; an `instance` that is no id of its type; and one
+outside the connection's reach, checked for every resource. An opaque immutable id is refused too, even for a type that
+implements `resolve`: an event names its resource as its type writes it, so none could match one. The system's
+`pollEvents` gets `maybeInstances`, each parsed as its type writes it (`{ provider, resourceType, id, parts }`), and the
+caller's `maybeCursor`. The component then drops every event of a resource that wasn't named or is outside the reach, as
+`list` drops what is outside the reach: a service may report events for the whole account, and the answer's `nextCursor`
+still moves past them. The component keeps no position: the caller stores `nextCursor` and passes it back, and a poll that
+fails answers a refusal, never a position, so the caller keeps the one it had.
 
 The component checks every response against its declared shape and refuses any response containing a secret from
 `secretsOf(token)` by default. A call to the system has 30 seconds. After a refresh the component repeats every check.

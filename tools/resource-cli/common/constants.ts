@@ -3,6 +3,8 @@ export const COMPONENT_DIR = "src/component";
 export const COMPONENT_CONFIG_FILE = `${COMPONENT_DIR}/convex.config.ts`;
 /** Written by `convex codegen --component-dir`, which needs a running backend, so it is committed like any source. */
 export const COMPONENT_GENERATED_DIR = `${COMPONENT_DIR}/_generated`;
+/** The connector's `defineConnector` result, exported as `connector`. */
+export const CONNECTOR_FILE = `${COMPONENT_DIR}/connector.ts`;
 /** Optional typed wrapper an installing app imports as the package's main entry. */
 export const CLIENT_ENTRYPOINT = "src/client/index.ts";
 /** A connector's connect code, which the Jive extension and app import: never part of the component. */
