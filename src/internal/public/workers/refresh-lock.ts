@@ -134,9 +134,10 @@ const jsonResponse = (body: unknown, status: number): Response =>
  */
 export function createDurableObjectRefreshLockHandler(storage: DurableObjectKeyValueStorage): DurableObjectRefreshLockHandler {
   let tail: Promise<void> = Promise.resolve();
+  const ignore = (): void => {};
   const serialized = <A>(task: () => Promise<A>): Promise<A> => {
     const run = tail.then(task, task);
-    tail = run.then(() => {}, () => {});
+    tail = run.then(ignore, ignore);
     return run;
   };
 

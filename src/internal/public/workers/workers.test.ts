@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { v } from "convex/values";
-import { Effect, Option, Predicate, Result, Schema } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
 import { isRefused, refusedBecause } from "../answers";
 import {
   bindingOf,
@@ -59,11 +59,10 @@ async function sealTestBlob(organization: string, token: string): Promise<{ read
   return sealed;
 }
 
-const toSqlBinding = (value: unknown) => {
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
-  if (Predicate.isNull(value)) return value;
-  throw new Error(`unsupported SQL bind parameter: ${typeof value}`);
-};
+const SqlBindingSchema = Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Null]);
+const decodeSqlBinding = Schema.decodeUnknownSync(SqlBindingSchema);
+
+const toSqlBinding = (value: unknown) => decodeSqlBinding(value);
 
 function createSqliteWorkerDb(): { readonly sqlite: Database; readonly db: WorkerSqlDatabase } {
   const sqlite = new Database(":memory:");
@@ -703,8 +702,14 @@ describe("createWorkerPasskeySignerClient", () => {
       },
       isConfigured: async (organization) => organization === TEST_ORG,
       fetch: async (url, init) => {
-        const headers = new Headers(init.headers);
-        const body = typeof init.body === "string" ? init.body : "";
+        const headers = Option.match(Option.fromUndefinedOr(init.headers), {
+          onNone: () => new Headers(),
+          onSome: (rawHeaders) => new Headers(rawHeaders),
+        });
+        const body = Option.match(Option.fromNullishOr(init.body), {
+          onNone: () => "",
+          onSome: (rawBody) => (typeof rawBody === "string" ? rawBody : ""),
+        });
         capturedRequests.push({ url, headers, body });
         return new Response(
           JSON.stringify({
@@ -740,9 +745,9 @@ describe("createWorkerPasskeySignerClient", () => {
     if (Option.isSome(maybeCaptured)) {
       const sent = maybeCaptured.value;
       expect(sent.url).toBe(`https://11111111-1111-4111-8111-111111111111.org.jive.sh${PASSKEY_SIGN_CALLBACK_PATH}`);
-      expect(sent.headers.get("x-jive-auth-version")).toBe("1");
-      expect(sent.headers.get("x-jive-signature")).toBe("sig-header-value");
-      expect(sent.headers.get("content-type")).toBe("application/json");
+      expect(Option.fromNullOr(sent.headers.get("x-jive-auth-version"))).toEqual(Option.some("1"));
+      expect(Option.fromNullOr(sent.headers.get("x-jive-signature"))).toEqual(Option.some("sig-header-value"));
+      expect(Option.fromNullOr(sent.headers.get("content-type"))).toEqual(Option.some("application/json"));
       const parsedBody: unknown = JSON.parse(sent.body);
       expectEqual(parsedBody, {
         version: PASSKEY_SIGN_PROTOCOL_VERSION,
@@ -769,7 +774,10 @@ describe("createWorkerPasskeySignerClient", () => {
       signRequest: () => ({ "X-Jive-Signature": "ok" }),
       isConfigured: () => true,
       fetch: async (_url, init) => {
-        capturedBody = typeof init.body === "string" ? init.body : "";
+        capturedBody = Option.match(Option.fromNullishOr(init.body), {
+          onNone: () => "",
+          onSome: (rawBody) => (typeof rawBody === "string" ? rawBody : ""),
+        });
         return new Response(
           JSON.stringify({
             status: "signed",

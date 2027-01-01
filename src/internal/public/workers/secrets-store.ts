@@ -20,16 +20,10 @@ type OptionalKeys<Fields extends object> = Schema.Struct<{
   readonly [Key in keyof Fields]: Schema.optionalKey<Schema.declare<Fields[Key]>>;
 }>["Type"];
 
-const WorkerSqlRunMetaSchema = Schema.Struct({
-  changes: Schema.optionalKey(Schema.Number),
-});
-
-const WorkerSqlRunResultSchema = Schema.Struct({
-  meta: Schema.optionalKey(WorkerSqlRunMetaSchema),
-});
+export interface WorkerSqlRunMeta extends OptionalKeys<{ readonly changes: number }> {}
 
 /** Minimal D1-compatible write result carrying the number of modified rows (`meta.changes`). */
-export type WorkerSqlRunResult = typeof WorkerSqlRunResultSchema.Type;
+export interface WorkerSqlRunResult extends OptionalKeys<{ readonly meta: WorkerSqlRunMeta }> {}
 
 /** Minimal D1-compatible multi-row query result. */
 export interface WorkerSqlAllResult {
@@ -155,8 +149,10 @@ const decodeRawConnectionRow = Schema.decodeUnknownOption(RawConnectionRowSchema
 const decodeRawConnectionUseRow = Schema.decodeUnknownOption(RawConnectionUseRowSchema);
 const decodeReachJson = Schema.decodeUnknownOption(ReachJsonSchema);
 const decodeResourcesJson = Schema.decodeUnknownOption(ResourcesJsonSchema);
-const encodeNullableNumber = Schema.encodeSync(Schema.OptionFromNullOr(Schema.Number));
-const encodeNullableString = Schema.encodeSync(Schema.OptionFromNullOr(Schema.String));
+const encodeNullableNumberRaw = Schema.encodeSync(Schema.OptionFromNullOr(Schema.Number));
+const encodeNullableStringRaw = Schema.encodeSync(Schema.OptionFromNullOr(Schema.String));
+const encodeNullableNumber = (maybeValue: Option.Option<number>): unknown => encodeNullableNumberRaw(maybeValue);
+const encodeNullableString = (maybeValue: Option.Option<string>): unknown => encodeNullableStringRaw(maybeValue);
 
 interface DecodedConnectionRow {
   readonly system: string;
@@ -196,15 +192,17 @@ function decodeConnectionRow(raw: unknown): Option.Option<DecodedConnectionRow> 
   });
 }
 
-/** Configuration for {@link createWorkerConnectionSecretsStore}. */
-export interface WorkerConnectionSecretsStoreOptions extends OptionalKeys<{
+export interface WorkerConnectionSecretsStoreOptionalOptions {
   /** Optional connector system name; when set, rows belonging to other systems are refused as missing. */
   readonly system: string;
   /** Resource types served by connections stored without `resources_json` (legacy connections). Defaults to `[]`. */
   readonly legacyResources: ReadonlyArray<ResourceTypeRef>;
   /** Optional validated provider catalog used for provider-qualified resource checks, human-readable labels, and target IDs. */
   readonly providers: ValidatedProviders;
-}> {
+}
+
+/** Configuration for {@link createWorkerConnectionSecretsStore}. */
+export interface WorkerConnectionSecretsStoreOptions extends OptionalKeys<WorkerConnectionSecretsStoreOptionalOptions> {
   readonly db: WorkerSqlDatabase;
 }
 
@@ -239,7 +237,8 @@ export function createWorkerConnectionSecretsStore(options: WorkerConnectionSecr
 
   return {
     readAllowed: async (query) => {
-      const rawRow = await db.prepare(SELECT_CONNECTION_SQL).bind(query.connection).first();
+      const selectStatement = db.prepare(SELECT_CONNECTION_SQL);
+      const rawRow = await selectStatement.bind(query.connection).first();
       const maybeDecoded = decodeConnectionRow(rawRow);
       if (Option.isNone(maybeDecoded)) return refusedBecause(NO_CONNECTION);
       const decoded = maybeDecoded.value;
@@ -251,7 +250,8 @@ export function createWorkerConnectionSecretsStore(options: WorkerConnectionSecr
       if (!decoded.record.shared) {
         maybePermittedReach = decoded.record.organization === query.organization ? Option.some(decoded.reach) : Option.none();
       } else {
-        const rawUse = await db.prepare(SELECT_CONNECTION_USE_SQL).bind(query.connection, query.organization).first();
+        const useStatement = db.prepare(SELECT_CONNECTION_USE_SQL);
+        const rawUse = await useStatement.bind(query.connection, query.organization).first();
         const maybeUseRow = decodeRawConnectionUseRow(rawUse);
         maybePermittedReach = Option.flatMap(maybeUseRow, (useRow) => decodeReachJson(useRow.reach_json));
       }
@@ -296,12 +296,14 @@ export function createWorkerConnectionSecretsStore(options: WorkerConnectionSecr
         .bind(input.sealed, input.keyVersion, encodeNullableNumber(input.maybeExpiresAt), input.refreshable ? 1 : 0, input.connection, input.was)
         .run();
       const maybeMeta = Option.fromUndefinedOr(result.meta);
-      const changes = Option.getOrElse(Option.flatMap(maybeMeta, (meta) => Option.fromUndefinedOr(meta.changes)), () => 0);
+      const maybeChanges = Option.flatMap(maybeMeta, (meta) => Option.fromUndefinedOr(meta.changes));
+      const changes = Option.getOrElse(maybeChanges, () => 0);
       return changes > 0 ? "kept" : "gone";
     },
 
     expireSignIn: async (input) => {
-      await db.prepare(EXPIRE_SIGN_IN_SQL).bind(input.connection, input.was).run();
+      const statement = db.prepare(EXPIRE_SIGN_IN_SQL);
+      await statement.bind(input.connection, input.was).run();
     },
   };
 }
@@ -358,6 +360,7 @@ export async function upsertConnectionUse(
   if (Option.isNone(maybeReach)) {
     return refusedBecause("the connection reach is invalid");
   }
-  await db.prepare(UPSERT_CONNECTION_USE_SQL).bind(connection, use.organization, JSON.stringify(maybeReach.value)).run();
+  const statement = db.prepare(UPSERT_CONNECTION_USE_SQL);
+  await statement.bind(connection, use.organization, JSON.stringify(maybeReach.value)).run();
   return { status: "stored" };
 }
