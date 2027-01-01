@@ -198,12 +198,9 @@ export function createDurableObjectRefreshLockHandler(storage: DurableObjectKeyV
 }
 
 function isRpcStub(stub: RefreshLockStub): stub is DurableObjectRefreshLockStub {
-  return (
-    Predicate.hasProperty(stub, "acquire") &&
-    typeof stub.acquire === "function" &&
-    Predicate.hasProperty(stub, "release") &&
-    typeof stub.release === "function"
-  );
+  const hasAcquire = Predicate.hasProperty(stub, "acquire") && typeof stub.acquire === "function";
+  const hasRelease = Predicate.hasProperty(stub, "release") && typeof stub.release === "function";
+  return hasAcquire && hasRelease;
 }
 
 /**

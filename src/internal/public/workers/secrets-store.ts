@@ -149,10 +149,7 @@ const decodeRawConnectionRow = Schema.decodeUnknownOption(RawConnectionRowSchema
 const decodeRawConnectionUseRow = Schema.decodeUnknownOption(RawConnectionUseRowSchema);
 const decodeReachJson = Schema.decodeUnknownOption(ReachJsonSchema);
 const decodeResourcesJson = Schema.decodeUnknownOption(ResourcesJsonSchema);
-const encodeNullableNumberRaw = Schema.encodeSync(Schema.OptionFromNullOr(Schema.Number));
-const encodeNullableStringRaw = Schema.encodeSync(Schema.OptionFromNullOr(Schema.String));
-const encodeNullableNumber = (maybeValue: Option.Option<number>): unknown => encodeNullableNumberRaw(maybeValue);
-const encodeNullableString = (maybeValue: Option.Option<string>): unknown => encodeNullableStringRaw(maybeValue);
+const encodeSqlNullable: (maybeValue: Option.Option<unknown>) => unknown = Schema.encodeSync(Schema.OptionFromNullOr(Schema.Unknown));
 
 interface DecodedConnectionRow {
   readonly system: string;
@@ -293,7 +290,7 @@ export function createWorkerConnectionSecretsStore(options: WorkerConnectionSecr
     reseal: async (input) => {
       const result = await db
         .prepare(RESEAL_CONNECTION_SQL)
-        .bind(input.sealed, input.keyVersion, encodeNullableNumber(input.maybeExpiresAt), input.refreshable ? 1 : 0, input.connection, input.was)
+        .bind(input.sealed, input.keyVersion, encodeSqlNullable(input.maybeExpiresAt), input.refreshable ? 1 : 0, input.connection, input.was)
         .run();
       const maybeMeta = Option.fromUndefinedOr(result.meta);
       const maybeChanges = Option.flatMap(maybeMeta, (meta) => Option.fromUndefinedOr(meta.changes));
@@ -334,15 +331,15 @@ export async function upsertSealedConnection(
       row.system,
       row.account.id,
       row.account.name,
-      encodeNullableString(row.maybeMethod),
+      encodeSqlNullable(row.maybeMethod),
       JSON.stringify(maybeReach.value),
       row.sealed,
       row.keyVersion,
-      encodeNullableNumber(row.maybeExpiresAt),
+      encodeSqlNullable(row.maybeExpiresAt),
       row.refreshable ? 1 : 0,
       row.shared ? 1 : 0,
       row.connectedAt,
-      encodeNullableString(maybeResourcesJson),
+      encodeSqlNullable(maybeResourcesJson),
       row.signInExpired ? 1 : 0,
       JSON.stringify(checkedMetadata.success),
     )

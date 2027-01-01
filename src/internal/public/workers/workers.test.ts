@@ -59,10 +59,13 @@ async function sealTestBlob(organization: string, token: string): Promise<{ read
   return sealed;
 }
 
-const SqlBindingSchema = Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Null]);
-const decodeSqlBinding = Schema.decodeUnknownSync(SqlBindingSchema);
+const SqlPrimitiveSchema = Schema.Union([Schema.String, Schema.Number, Schema.Boolean]);
+const SqlBindingsSchema = Schema.Array(Schema.OptionFromNullOr(SqlPrimitiveSchema));
+const decodeSqlPrimitive = Schema.decodeUnknownSync(SqlPrimitiveSchema);
+const encodeSqlBindings = Schema.encodeSync(SqlBindingsSchema);
 
-const toSqlBinding = (value: unknown) => decodeSqlBinding(value);
+const toSqlBindings = (values: ReadonlyArray<unknown>) =>
+  encodeSqlBindings(values.map((value) => Option.map(Option.fromNullOr(value), (nonNull) => decodeSqlPrimitive(nonNull))));
 
 function createSqliteWorkerDb(): { readonly sqlite: Database; readonly db: WorkerSqlDatabase } {
   const sqlite = new Database(":memory:");
@@ -72,15 +75,15 @@ function createSqliteWorkerDb(): { readonly sqlite: Database; readonly db: Worke
   const makeStatement = (sql: string, params: ReadonlyArray<unknown>): WorkerSqlStatement => ({
     bind: (...values) => makeStatement(sql, values),
     first: async () => {
-      const bound = params.map(toSqlBinding);
+      const bound = toSqlBindings(params);
       return sqlite.prepare(sql).get(...bound);
     },
     all: async () => {
-      const bound = params.map(toSqlBinding);
+      const bound = toSqlBindings(params);
       return { results: sqlite.prepare(sql).all(...bound) };
     },
     run: async () => {
-      const bound = params.map(toSqlBinding);
+      const bound = toSqlBindings(params);
       const outcome = sqlite.prepare(sql).run(...bound);
       return { meta: { changes: outcome.changes } };
     },
