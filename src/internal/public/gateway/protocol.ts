@@ -1,7 +1,7 @@
 import { Option, Schema } from "effect";
-import { CONNECTION_OPTION_ID_PATTERN } from "../public/declaration";
-import { passkeySiteUrl } from "../public/passkey-site";
-import { WEBHOOK_CONNECTOR_SLUG_PATTERN } from "../public/webhook-ingress";
+import { CONNECTION_OPTION_ID_PATTERN } from "../declaration";
+import { passkeySiteUrl } from "../passkey-site";
+import { WEBHOOK_CONNECTOR_SLUG_PATTERN } from "../webhook-ingress";
 import { GATEWAY_UUID_PATTERN } from "./auth";
 
 /**
