@@ -40,10 +40,20 @@ export const GATEWAY_CALLBACK_PROJECTION_SYNC_PATH = "/internal/connectors/proje
 const DECIMAL_NON_NEGATIVE_PATTERN = /^(?:0|[1-9][0-9]*)$/;
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
-export type BoundedBodyReadResult =
-  | { readonly status: "ok"; readonly bytes: Uint8Array }
-  | { readonly status: "too_large" }
-  | { readonly status: "invalid_content_length" };
+export interface BoundedBodyOk {
+  readonly status: "ok";
+  readonly bytes: Uint8Array;
+}
+
+export interface BoundedBodyTooLarge {
+  readonly status: "too_large";
+}
+
+export interface BoundedBodyInvalidContentLength {
+  readonly status: "invalid_content_length";
+}
+
+export type BoundedBodyReadResult = BoundedBodyOk | BoundedBodyTooLarge | BoundedBodyInvalidContentLength;
 
 /**
  * Reads a Web Fetch `Request` body up to `maxBodyBytes` without buffering unbounded input in memory.
@@ -110,22 +120,30 @@ export interface OrganizationCallbackDeliveryResult {
   readonly maybeError: Option.Option<string>;
 }
 
-export interface OrganizationCallbackClient {
-  deliverEvents(input: {
-    readonly target: OrganizationCallbackTarget;
-    readonly payload: GatewayEventsCallbackRequest;
-  }): Promise<OrganizationCallbackDeliveryResult>;
-  deliverProjectionSync(input: {
-    readonly target: OrganizationCallbackTarget;
-    readonly payload: GatewayProjectionSyncCallbackRequest;
-  }): Promise<OrganizationCallbackDeliveryResult>;
+export interface DeliverEventsInput {
+  readonly target: OrganizationCallbackTarget;
+  readonly payload: GatewayEventsCallbackRequest;
 }
 
-export type CallbackSigningKeyResolver = (input: {
+export interface DeliverProjectionSyncInput {
+  readonly target: OrganizationCallbackTarget;
+  readonly payload: GatewayProjectionSyncCallbackRequest;
+}
+
+export interface OrganizationCallbackClient {
+  deliverEvents(input: DeliverEventsInput): Promise<OrganizationCallbackDeliveryResult>;
+  deliverProjectionSync(input: DeliverProjectionSyncInput): Promise<OrganizationCallbackDeliveryResult>;
+}
+
+export interface ResolveCallbackSigningKeyInput {
   readonly organizationUuid: string;
   readonly callbackKeyId: string;
   readonly callbackSecretRef: string;
-}) => Promise<Option.Option<GatewaySigningKey>> | Option.Option<GatewaySigningKey>;
+}
+
+export type CallbackSigningKeyResult = Promise<Option.Option<GatewaySigningKey>> | Option.Option<GatewaySigningKey>;
+
+export type CallbackSigningKeyResolver = (input: ResolveCallbackSigningKeyInput) => CallbackSigningKeyResult;
 
 export interface SignedOrganizationCallbackFetchInit {
   readonly method: "POST";
@@ -164,7 +182,7 @@ export function createSignedOrganizationCallbackClient(deps: SignedOrganizationC
   const projectionSyncPath = Option.getOrElse(deps.maybeProjectionSyncPath, () => GATEWAY_CALLBACK_PROJECTION_SYNC_PATH);
   const nowMs = (): number => Option.match(deps.maybeNowMs, { onNone: () => Date.now(), onSome: (clock) => clock() });
 
-  const postSigned = async (target: OrganizationCallbackTarget, endpointPath: string, serializedBody: string): Promise<OrganizationCallbackDeliveryResult> => {
+  async function postSigned(target: OrganizationCallbackTarget, endpointPath: string, serializedBody: string): Promise<OrganizationCallbackDeliveryResult> {
     const maybeEndpointUrl = resolveCallbackEndpointUrl(target.callbackUrl, endpointPath);
     if (Option.isNone(maybeEndpointUrl)) {
       return { ok: false, status: 500, maybeError: Option.some("invalid_callback_url") };
@@ -204,7 +222,7 @@ export function createSignedOrganizationCallbackClient(deps: SignedOrganizationC
     } catch {
       return { ok: false, status: 502, maybeError: Option.some("callback_delivery_failed") };
     }
-  };
+  }
 
   return {
     deliverEvents: async ({ target, payload }) => {
@@ -245,7 +263,9 @@ const parseUrlPathname = (url: string): Option.Option<string> => {
   }
 };
 
-const parseUtf8JsonBody = (bytes: Uint8Array): { readonly ok: true; readonly value: unknown } | { readonly ok: false } => {
+type ParsedJsonBody = { readonly ok: true; readonly value: unknown } | { readonly ok: false };
+
+const parseUtf8JsonBody = (bytes: Uint8Array): ParsedJsonBody => {
   try {
     const bodyText = utf8Decoder.decode(bytes);
     return { ok: true, value: parseJsonUnknown(bodyText) };
@@ -280,8 +300,12 @@ const isJsonContentType = (headers: Headers): boolean => {
   return rawMediaType.trim().toLowerCase() === "application/json";
 };
 
-const deltaBelongsToOrganization = (delta: ConnectionProjectionDelta, organizationUuid: string): boolean =>
-  delta.kind === "upsert" ? delta.record.organization === organizationUuid : delta.organization === organizationUuid;
+const deltaBelongsToOrganization = (delta: ConnectionProjectionDelta, organizationUuid: string): boolean => {
+  if (delta.kind === "upsert") {
+    return delta.record.organization === organizationUuid;
+  }
+  return delta.organization === organizationUuid;
+};
 
 const maxDeltaSequence = (deltas: ReadonlyArray<ConnectionProjectionDelta>): number => {
   let head = 0;
