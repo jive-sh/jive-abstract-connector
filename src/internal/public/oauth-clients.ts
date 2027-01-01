@@ -41,38 +41,46 @@ const isValidOAuthRedirectPath = (value: string): boolean => {
 };
 
 const OAuthMethodSchema = Schema.String.check(
-  Schema.makeFilter((value) =>
-    isValidConnectionOptionId(value)
-      ? true
-      : `OAuth method ${JSON.stringify(value)} must be a lowercase slug matching ${CONNECTION_OPTION_ID_PATTERN.source}`,
-  ),
+  Schema.makeFilter((value) => {
+    if (isValidConnectionOptionId(value)) return true;
+    return `OAuth method ${JSON.stringify(value)} must be a lowercase slug matching ${CONNECTION_OPTION_ID_PATTERN.source}`;
+  }),
 );
 
 const OAuthLabelSchema = Schema.String.check(
-  Schema.makeFilter((value) => (value.trim().length > 0 && !CONTROL_CHARACTER.test(value) ? true : "OAuth declaration label must be a non-empty string")),
+  Schema.makeFilter((value) => {
+    if (value.trim().length > 0 && !CONTROL_CHARACTER.test(value)) return true;
+    return "OAuth declaration label must be a non-empty string";
+  }),
 );
 
 const OAuthRedirectPathSchema = Schema.String.check(
-  Schema.makeFilter((value) =>
-    isValidOAuthRedirectPath(value) ? true : `OAuth redirect path ${JSON.stringify(value)} must be a clean relative path starting with "/"`,
-  ),
+  Schema.makeFilter((value) => {
+    if (isValidOAuthRedirectPath(value)) return true;
+    return `OAuth redirect path ${JSON.stringify(value)} must be a clean relative path starting with "/"`;
+  }),
 );
 
 const OAuthRedirectPathsSchema = Schema.Array(OAuthRedirectPathSchema).check(
   Schema.makeFilter((paths) => {
     if (paths.length === 0) return "OAuth declaration redirectPaths must contain at least one path";
-    return new Set(paths).size === paths.length ? true : "OAuth declaration redirectPaths must not contain duplicates";
+    if (new Set(paths).size === paths.length) return true;
+    return "OAuth declaration redirectPaths must not contain duplicates";
   }),
 );
 
 const OAuthDocsUrlSchema = Schema.String.check(
-  Schema.makeFilter((value) =>
-    isValidHttpsDocsUrl(value) ? true : `OAuth docsUrl ${JSON.stringify(value)} must be a valid https:// URL without embedded credentials`,
-  ),
+  Schema.makeFilter((value) => {
+    if (isValidHttpsDocsUrl(value)) return true;
+    return `OAuth docsUrl ${JSON.stringify(value)} must be a valid https:// URL without embedded credentials`;
+  }),
 );
 
 const OAuthSetupInstructionsSchema = Schema.String.check(
-  Schema.makeFilter((value) => (value.trim().length > 0 ? true : "OAuth declaration setupInstructions must be a non-empty string")),
+  Schema.makeFilter((value) => {
+    if (value.trim().length > 0) return true;
+    return "OAuth declaration setupInstructions must be a non-empty string";
+  }),
 );
 
 /** Schema validating a connector's declared organization-owned OAuth client setup metadata. */
