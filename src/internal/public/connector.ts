@@ -1486,8 +1486,10 @@ function buildConnector<
           if (isRefused(allowed)) return allowed;
           return { status: "unavailable" as const, reason: `${system.system} is an org-local connector and issues no external job credentials` };
         }
-        const runIssue = (call: SystemCall<Token> | SystemLocalCall) => {
-          if (!Predicate.hasProperty(call, "token")) return Effect.fail({ _tag: "SystemFailure", message: "missing token", maybeCode: Option.none() });
+        const runIssue = (call: SystemCall<Token> | SystemLocalCall): Effect.Effect<SystemJobCredential, SystemError> => {
+          if (!Predicate.hasProperty(call, "token")) {
+            return Effect.fail({ _tag: "SystemFailure", message: "missing token", maybeCode: Option.none() });
+          }
           return system.issue({ ...call, grant: { resourceType, permission, instance: parsed.id }, job: args.job });
         };
         return await withToken(ctx, asked, "making the credential", runIssue, issuedOnWire);
