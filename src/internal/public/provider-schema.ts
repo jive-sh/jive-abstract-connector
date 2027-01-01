@@ -5,6 +5,7 @@ import {
   connection,
   credentialRequest,
   ensuredOf,
+  exportedConnection,
   getSegmentedIdMetadata,
   importedConnection,
   issued,
@@ -34,7 +35,18 @@ import {
   type SetupDefinition,
   type TypesOf,
 } from "jive-abstract-resource-provider";
-import type { completeSetupStepArgs, connectedAccount, PollSetupStepArgs, setupStepAnswer, SetupStepFlowAnswer, StartSetupStepArgs } from "./account";
+import type {
+  completeSetupStepArgs,
+  ConfirmResourcePickerAnswer,
+  ConfirmResourcePickerArgs,
+  connectedAccount,
+  PollSetupStepArgs,
+  setupStepAnswer,
+  SetupStepFlowAnswer,
+  StartResourcePickerAnswer,
+  StartResourcePickerArgs,
+  StartSetupStepArgs,
+} from "./account";
 import type { ConnectorConnectionOption } from "./declaration";
 import { setupStepAppliesToMethod, setupStepDescriptor, type SetupStepDescriptor } from "./setup-flow";
 import type { SetupStep } from "./system";
@@ -152,9 +164,19 @@ export const connectionConnectArgs = v.object({
   blob: v.string(),
   requested: v.array(resourceTypeRef),
   method: v.optional(v.string()),
+  connectedBy: v.optional(v.string()),
 });
 
-export const connectionImportArgs = v.object({ ...importedConnection.fields, method: v.optional(v.string()) });
+export const connectionImportArgs = v.object({
+  ...importedConnection.fields,
+  method: v.optional(v.string()),
+  connectedBy: v.optional(v.string()),
+});
+
+export const connectionExported = v.object({
+  ...exportedConnection.fields,
+  connectedBy: v.optional(v.string()),
+});
 
 /** Arguments for `connection.clearGrants` (drains legacy rows from the deprecated `grants` table in bounded batches). */
 export const clearGrantsArgs = v.object({
@@ -246,6 +268,17 @@ export function serializeSetupStepDescriptors<Token>(setupSteps: ReadonlyArray<S
         ...methodsField,
       };
     }
+    if (declared._tag === "ResourcePicker") {
+      return {
+        _tag: declared._tag,
+        step: declared.step,
+        resourceType: declared.resourceType,
+        label: declared.label,
+        instructions: declared.instructions,
+        authorization: declared.authorization,
+        ...methodsField,
+      };
+    }
     const maybeHost = Option.fromUndefinedOr(declared.host);
     const hasAutomate = Option.isSome(Option.fromUndefinedOr(declared.automate));
     return {
@@ -263,6 +296,17 @@ function cloneSetupStepDescriptor(step: SetupStepDescriptor): SetupStepDescripto
   const methodsField = Option.match(maybeMethods, { onNone: () => ({}), onSome: (methods) => ({ methods: [...methods] }) });
   if (step._tag === "OrganizationPasskey") {
     return { _tag: step._tag, step: step.step, rpId: step.rpId, ...methodsField };
+  }
+  if (step._tag === "ResourcePicker") {
+    return {
+      _tag: step._tag,
+      step: step.step,
+      resourceType: step.resourceType,
+      label: step.label,
+      instructions: step.instructions,
+      authorization: step.authorization,
+      ...methodsField,
+    };
   }
   return {
     _tag: step._tag,
@@ -317,24 +361,32 @@ type OptionalSetupStepsApi<Name extends ComponentPath> = Schema.Struct<{
   readonly setupSteps: Schema.optionalKey<
     Schema.declare<FunctionReference<"query", "internal", ConnectionApi<Name>["types"]["_args"], Array<SetupStepDescriptor>, Name>>
   >;
+  readonly startResourcePicker: Schema.optionalKey<
+    Schema.declare<FunctionReference<"action", "internal", StartResourcePickerArgs, StartResourcePickerAnswer, Name>>
+  >;
+  readonly confirmResourcePicker: Schema.optionalKey<
+    Schema.declare<FunctionReference<"action", "internal", ConfirmResourcePickerArgs, ConfirmResourcePickerAnswer, Name>>
+  >;
 }>["Type"];
 
 /**
  * `ConnectionApi` (from `jive-abstract-resource-provider`) as this abstract's connectors implement it: `clearGrants`,
  * to drain legacy rows from the deprecated `grants` table in bounded batches; `schema`, the read-only query for dynamic
  * CLI and app discovery, which takes no arguments, as `types` does; `options`, the read-only query returning declared
- * connection options; optional `setupSteps`, returning declared setup step descriptors; `request`, accepting an optional
- * `method` option ID; `issue`, scoped by `{ connection, organization, grant, job }` without connector-side grants;
+ * connection options; optional `setupSteps`, returning declared setup step descriptors; optional `startResourcePicker`
+ * and `confirmResourcePicker`, running vendor resource-picker setup steps; `request`, accepting an optional `method`
+ * option ID; `issue`, scoped by `{ connection, organization, grant, job }` without connector-side grants;
  * `forOrganization` with each account's status and setup steps; and the functions the organization's server completes a
  * step and gives its passkey signer with. Each uses `Infer` of its validator so the function reference matches what
  * `convex codegen` emits in `_generated/component.ts`.
  */
 export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> = Omit<
   ConnectionApi<Name>,
-  "allow" | "issue" | "connect" | "importSealed" | "forOrganization" | "offers" | "request"
+  "allow" | "issue" | "connect" | "exportSealed" | "importSealed" | "forOrganization" | "offers" | "request"
 > & {
   clearGrants: FunctionReference<"mutation", "internal", Infer<typeof clearGrantsArgs>, Infer<typeof clearGrantsResult>, Name>;
   connect: FunctionReference<"action", "internal", Infer<typeof connectionConnectArgs>, ConnectionApi<Name>["connect"]["_returnType"], Name>;
+  exportSealed: FunctionReference<"query", "internal", ConnectionApi<Name>["exportSealed"]["_args"], Infer<typeof connectionExported> | NothingAnswered, Name>;
   importSealed: FunctionReference<"action", "internal", Infer<typeof connectionImportArgs>, ConnectionApi<Name>["importSealed"]["_returnType"], Name>;
   issue: FunctionReference<
     "action",

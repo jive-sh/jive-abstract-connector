@@ -19,6 +19,39 @@ const CONTROL_CHARACTER = /\p{Cc}/u;
 /** Account-wide wildcard reach token that a narrowed picker selection must never produce. */
 const WILDCARD_REACH = "*";
 
+type OptionalKeys<Fields extends object> = Schema.Struct<{
+  readonly [Key in keyof Fields]: Schema.optionalKey<Schema.declare<Fields[Key]>>;
+}>["Type"];
+
+/** Who may start or confirm a resource-picker step (`"connected-user-only"` is required whenever a browser token is returned). */
+export const ResourcePickerAuthorizationSchema = Schema.Literals(["connected-user-only", "organization-admin"]);
+export type ResourcePickerAuthorization = typeof ResourcePickerAuthorizationSchema.Type;
+
+interface PickedReachOptionsFields {
+  /** Maximum number of resources allowed (defaults to `MAX_PICKED_RESOURCES`). */
+  readonly maxItems: number;
+  /** Whether resource IDs are compared case-insensitively (defaults to `false`, preserving exact case). */
+  readonly ignoresCase: boolean;
+}
+
+/** Options controlling limit and case-folding for picked-resource reach operations (`ignoresCase` defaults to `false`). */
+export type PickedReachOptions = OptionalKeys<PickedReachOptionsFields>;
+
+interface ResolvedPickedReachOptions {
+  readonly maxItems: number;
+  readonly ignoresCase: boolean;
+}
+
+const resolvePickedReachOptions = (options: number | PickedReachOptions): ResolvedPickedReachOptions => {
+  if (typeof options === "number") {
+    return { maxItems: options, ignoresCase: false };
+  }
+  return {
+    maxItems: Option.getOrElse(Option.fromUndefinedOr(options.maxItems), () => MAX_PICKED_RESOURCES),
+    ignoresCase: Option.getOrElse(Option.fromUndefinedOr(options.ignoresCase), () => false),
+  };
+};
+
 const isNonEmptyTrimmedNoControl = (value: string): boolean => value.length > 0 && value.trim() === value && !CONTROL_CHARACTER.test(value);
 
 const isValidHttpsUrl = (value: string): boolean => {
@@ -114,9 +147,10 @@ export const ResourcePickerSessionDescriptorSchema = Schema.Struct({
   pickerUrl: HttpsUrlSchema,
   maybeAccessToken: Schema.OptionFromOptionalKey(NonEmptyTrimmedNoControlSchema),
   maybeAppId: Schema.OptionFromOptionalKey(NonEmptyTrimmedNoControlSchema),
+  maybeDeveloperKey: Schema.OptionFromOptionalKey(NonEmptyTrimmedNoControlSchema),
   allowedKinds: Schema.Array(NonEmptyTrimmedNoControlSchema),
   maxItems: MaxPickedItemsSchema,
-}).pipe(Schema.encodeKeys({ maybeAccessToken: "accessToken", maybeAppId: "appId" }));
+}).pipe(Schema.encodeKeys({ maybeAccessToken: "accessToken", maybeAppId: "appId", maybeDeveloperKey: "developerKey" }));
 
 export type ResourcePickerSessionDescriptor = typeof ResourcePickerSessionDescriptorSchema.Type;
 export type EncodedResourcePickerSessionDescriptor = typeof ResourcePickerSessionDescriptorSchema.Encoded;
@@ -145,11 +179,20 @@ export interface ResourcePickerConfirmInput<Token> extends ResourcePickerStartIn
   readonly picked: ReadonlyArray<PickedResource>;
 }
 
+interface ResourcePickerStepOptional {
+  /** Connection option IDs (methods) this step applies to. When omitted, the step applies to all connection methods. */
+  readonly methods: ReadonlyArray<string>;
+  /** Maximum number of picked resources allowed on the connection (defaults to `MAX_PICKED_RESOURCES`). */
+  readonly maxItems: number;
+  /** Whether picked resource IDs are compared case-insensitively (defaults to `false`, preserving exact case). */
+  readonly ignoresCase: boolean;
+}
+
 /**
  * Declarative setup step for letting a person choose which vendor resources a connection may reach.
  * Runtime-neutral: carries no Convex-specific context so connectors on both Convex and Cloudflare Workers can share it.
  */
-export interface ResourcePickerStepDefinition<Token> {
+export interface ResourcePickerStepDefinition<Token> extends OptionalKeys<ResourcePickerStepOptional> {
   readonly _tag: "ResourcePicker";
   /** Unique setup step name in the connector (e.g. "pickDocuments"). */
   readonly step: string;
@@ -159,8 +202,8 @@ export interface ResourcePickerStepDefinition<Token> {
   readonly label: string;
   /** Plain-language instructions shown to the person before launching the picker. */
   readonly instructions: string;
-  /** Connection option IDs this step applies to; `Option.none()` applies to all methods. */
-  readonly maybeMethods: Option.Option<ReadonlyArray<string>>;
+  /** Who may start and confirm this picker step (`"connected-user-only"` is mandatory when returning a browser access token). */
+  readonly authorization: ResourcePickerAuthorization;
   /** Creates a public picker session descriptor without exposing the connection's master credential. */
   readonly startPicker: (input: ResourcePickerStartInput<Token>) => Effect.Effect<ResourcePickerSessionDescriptor, SystemError>;
   /** Verifies the person's picker selection against the vendor system and returns the confirmed resources. */
@@ -176,6 +219,7 @@ export interface ResourcePickerFlatSetupStepDescriptor {
   readonly description: string;
   readonly setupStep: string;
   readonly resourceType: string;
+  readonly authorization: ResourcePickerAuthorization;
 }
 
 const assertValidPickerMethods = (step: string, methods: ReadonlyArray<string>): void => {
@@ -203,12 +247,12 @@ const formatPickerDoneTitle = (label: string): string => {
 
 /**
  * Builds the flat setup step descriptor for a {@link ResourcePickerStepDefinition}, compatible with the flat setup flow
- * model in `setup-flow.ts`. Throws if any declared metadata field or optional `maybeMethods` list is invalid.
+ * model in `setup-flow.ts`. Throws if any declared metadata field or optional `methods` list is invalid.
  */
 export function resourcePickerSetupStepDescriptor<Token>(
-  definition: Pick<ResourcePickerStepDefinition<Token>, "_tag" | "step" | "resourceType" | "label" | "instructions" | "maybeMethods">,
+  definition: Pick<ResourcePickerStepDefinition<Token>, "_tag" | "step" | "resourceType" | "label" | "instructions" | "authorization" | "methods">,
 ): ResourcePickerFlatSetupStepDescriptor {
-  const { step, resourceType, label, instructions, maybeMethods } = definition;
+  const { step, resourceType, label, instructions, authorization } = definition;
   if (!isNonEmptyTrimmedNoControl(step)) {
     throw new Error(`resource picker step ${JSON.stringify(step)} must be a non-empty trimmed string without control characters`);
   }
@@ -222,6 +266,10 @@ export function resourcePickerSetupStepDescriptor<Token>(
   if (trimmedInstructions.length === 0) {
     throw new Error(`resource picker step "${step}" instructions must be a non-empty string`);
   }
+  if (!Schema.is(ResourcePickerAuthorizationSchema)(authorization)) {
+    throw new Error(`resource picker step "${step}" has invalid authorization ${JSON.stringify(authorization)}`);
+  }
+  const maybeMethods = Option.fromUndefinedOr(definition.methods);
   if (Option.isSome(maybeMethods)) {
     assertValidPickerMethods(step, maybeMethods.value);
   }
@@ -233,20 +281,22 @@ export function resourcePickerSetupStepDescriptor<Token>(
     description: trimmedInstructions,
     setupStep: step,
     resourceType,
+    authorization,
   };
 }
 
-/** Whether a resource-picker setup step applies to the given connection method. `Option.none()` applies to all methods. */
-export const resourcePickerStepAppliesToMethod = (
-  step: { readonly maybeMethods: Option.Option<ReadonlyArray<string>> },
-  maybeMethod: Option.Option<string>,
-): boolean =>
-  Option.match(step.maybeMethods, {
+interface OptionalMethodsOnly {
+  readonly methods: ReadonlyArray<string>;
+}
+
+/** Whether a resource-picker setup step applies to the given connection method. Omitted `methods` applies to all methods. */
+export const resourcePickerStepAppliesToMethod = (step: OptionalKeys<OptionalMethodsOnly>, maybeMethod: Option.Option<string>): boolean =>
+  Option.match(Option.fromUndefinedOr(step.methods), {
     onNone: () => true,
     onSome: (methods) => Option.exists(maybeMethod, (method) => methods.includes(method)),
   });
 
-const validateReachEntry = (id: string): Result.Result<string, string> => {
+const validateReachEntry = (id: string, ignoresCase: boolean): Result.Result<string, string> => {
   if (id.length === 0 || id.trim() !== id) {
     return Result.fail(`picked resource id ${JSON.stringify(id)} must be a non-empty trimmed string`);
   }
@@ -259,18 +309,21 @@ const validateReachEntry = (id: string): Result.Result<string, string> => {
   if (id === "." || id.includes("..")) {
     return Result.fail(`picked resource id ${JSON.stringify(id)} must not contain path traversal segments`);
   }
-  return Result.succeed(id.toLowerCase());
+  return Result.succeed(ignoresCase ? id.toLowerCase() : id);
 };
 
 /**
- * Validates a list of picked resources and returns their canonical, deduplicated, lowercased reach entries so the
- * person's picked resource IDs become the connection's exact `reach`. Rejects empty selections, `"*"` wildcard
- * escalation, control characters, path traversal segments, and selections larger than `maxItems`.
+ * Validates a list of picked resources and returns their canonical, deduplicated reach entries so the person's picked
+ * resource IDs become the connection's exact `reach`. Case-sensitive by default (`ignoresCase: false`, preserving exact
+ * vendor IDs like Google Drive IDs); pass `{ ignoresCase: true }` for case-insensitive ID formats. Rejects empty
+ * selections, `"*"` wildcard escalation, control characters, path traversal segments, and selections larger than
+ * `maxItems`.
  */
 export function canonicalPickedReach(
   picked: ReadonlyArray<PickedResource>,
-  maxItems: number = MAX_PICKED_RESOURCES,
+  options: number | PickedReachOptions = {},
 ): Result.Result<ReadonlyArray<string>, string> {
+  const { maxItems, ignoresCase } = resolvePickedReachOptions(options);
   const checkedLimit = validateMaxItems(maxItems);
   if (Result.isFailure(checkedLimit)) return Result.fail(checkedLimit.failure);
   if (picked.length === 0) return Result.fail("at least one resource must be selected");
@@ -280,7 +333,7 @@ export function canonicalPickedReach(
   const seen = new Set<string>();
   const reach: Array<string> = [];
   for (const resource of picked) {
-    const checkedId = validateReachEntry(resource.id);
+    const checkedId = validateReachEntry(resource.id, ignoresCase);
     if (Result.isFailure(checkedId)) return Result.fail(checkedId.failure);
     if (!seen.has(checkedId.success)) {
       seen.add(checkedId.success);
@@ -297,16 +350,18 @@ export type MergePickedReachMode = "replace" | "add";
  * Pure helper updating a connection's `reach` from newly picked resources:
  * - `"replace"` narrows or replaces the connection's reach with the canonicalized `nextPicked` entries (allowing removal
  *   of previously picked resources and narrowing away from wildcard `"*"`).
- * - `"add"` appends newly picked entries to `currentReach` without duplicates, rejecting wildcard `"*"` in either
- *   `currentReach` or `nextPicked` so picked reach can never escalate to account-wide access.
+ * - `"add"` appends newly picked entries to `currentReach` (including empty starting reach `[]`) without duplicates,
+ *   rejecting wildcard `"*"` in either `currentReach` or `nextPicked` so picked reach can never escalate to
+ *   account-wide access.
  */
 export function mergePickedReach(
   currentReach: ReadonlyArray<string>,
   nextPicked: ReadonlyArray<PickedResource>,
   mode: MergePickedReachMode,
-  maxItems: number = MAX_PICKED_RESOURCES,
+  options: number | PickedReachOptions = {},
 ): Result.Result<ReadonlyArray<string>, string> {
-  const checkedNext = canonicalPickedReach(nextPicked, maxItems);
+  const { maxItems, ignoresCase } = resolvePickedReachOptions(options);
+  const checkedNext = canonicalPickedReach(nextPicked, { maxItems, ignoresCase });
   if (Result.isFailure(checkedNext)) return Result.fail(checkedNext.failure);
   if (mode === "replace") return Result.succeed(checkedNext.success);
 
@@ -316,7 +371,7 @@ export function mergePickedReach(
     if (entry.includes(WILDCARD_REACH)) {
       return Result.fail('cannot add picked resources to wildcard "*" reach; use "replace" mode to narrow reach');
     }
-    const checkedCurrent = validateReachEntry(entry);
+    const checkedCurrent = validateReachEntry(entry, ignoresCase);
     if (Result.isFailure(checkedCurrent)) return Result.fail(checkedCurrent.failure);
     if (!seen.has(checkedCurrent.success)) {
       seen.add(checkedCurrent.success);
@@ -335,6 +390,42 @@ export function mergePickedReach(
   return Result.succeed(merged);
 }
 
+/**
+ * Explicit pure helper removing specific resource IDs from a connection's picked `reach` (never called by
+ * `confirmPicked`). Rejects `"*"` and empty/invalid IDs, preserves the order of remaining entries, respects
+ * `ignoresCase` (default `false`), and allows resulting in `[]` when all picked items are explicitly removed.
+ */
+export function removePickedReach(
+  currentReach: ReadonlyArray<string>,
+  removeIds: ReadonlyArray<string>,
+  options: PickedReachOptions = {},
+): Result.Result<ReadonlyArray<string>, string> {
+  const { maxItems, ignoresCase } = resolvePickedReachOptions(options);
+  const checkedLimit = validateMaxItems(maxItems);
+  if (Result.isFailure(checkedLimit)) return Result.fail(checkedLimit.failure);
+  if (removeIds.length === 0) return Result.fail("at least one resource id must be specified to remove");
+  const toRemove = new Set<string>();
+  for (const id of removeIds) {
+    const checkedId = validateReachEntry(id, ignoresCase);
+    if (Result.isFailure(checkedId)) return Result.fail(checkedId.failure);
+    toRemove.add(checkedId.success);
+  }
+  const seen = new Set<string>();
+  const remaining: Array<string> = [];
+  for (const entry of currentReach) {
+    if (entry.includes(WILDCARD_REACH)) {
+      return Result.fail('cannot remove picked resources from wildcard "*" reach');
+    }
+    const checkedCurrent = validateReachEntry(entry, ignoresCase);
+    if (Result.isFailure(checkedCurrent)) return Result.fail(checkedCurrent.failure);
+    if (!toRemove.has(checkedCurrent.success) && !seen.has(checkedCurrent.success)) {
+      seen.add(checkedCurrent.success);
+      remaining.push(checkedCurrent.success);
+    }
+  }
+  return Result.succeed(remaining);
+}
+
 /** Input to {@link runResourcePickerStart}. */
 export interface RunResourcePickerStartInput<Token> {
   readonly step: ResourcePickerStepDefinition<Token>;
@@ -349,18 +440,38 @@ export interface RunResourcePickerConfirmInput<Token> {
   readonly tokenSecrets: ReadonlyArray<string>;
 }
 
-/** Verified picker selection and its derived canonical connection `reach`. */
+/** Verified picker selection, its newly added reach entries, and the resulting full additive connection `reach`. */
 export interface ConfirmedPickedResources {
   readonly picked: ReadonlyArray<PickedResource>;
+  readonly addedReach: ReadonlyArray<string>;
   readonly reach: ReadonlyArray<string>;
 }
 
 const pickerRefusal = (reason: string): NotRan => ({ ok: false, refusal: refusedBecause(reason), signInExpired: false });
 
+const resolveConfirmOptions = <Token>(
+  options: number | PickedReachOptions,
+  step: Pick<ResourcePickerStepDefinition<Token>, "maxItems" | "ignoresCase">,
+): ResolvedPickedReachOptions => {
+  if (typeof options === "number") {
+    return {
+      maxItems: options,
+      ignoresCase: Option.getOrElse(Option.fromUndefinedOr(step.ignoresCase), () => false),
+    };
+  }
+  const maybeMaxItems = Option.orElse(Option.fromUndefinedOr(options.maxItems), () => Option.fromUndefinedOr(step.maxItems));
+  const maybeIgnoresCase = Option.orElse(Option.fromUndefinedOr(options.ignoresCase), () => Option.fromUndefinedOr(step.ignoresCase));
+  return {
+    maxItems: Option.getOrElse(maybeMaxItems, () => MAX_PICKED_RESOURCES),
+    ignoresCase: Option.getOrElse(maybeIgnoresCase, () => false),
+  };
+};
+
 /**
  * Runs `step.startPicker` inside the `runSystem` boundary, validates the returned session descriptor against
- * {@link ResourcePickerSessionDescriptorSchema}, and refuses any descriptor or failure message carrying a connection
- * secret from `tokenSecrets`.
+ * {@link ResourcePickerSessionDescriptorSchema}, fails closed if a browser access token is returned without
+ * `"connected-user-only"` authorization, and refuses any descriptor or failure message carrying a connection secret
+ * from `tokenSecrets`.
  */
 export async function runResourcePickerStart<Token>(params: RunResourcePickerStartInput<Token>): Promise<Ran<ResourcePickerSessionDescriptor>> {
   const { step, input, tokenSecrets } = params;
@@ -373,6 +484,9 @@ export async function runResourcePickerStart<Token>(params: RunResourcePickerSta
     const encoded = Schema.encodeSync(ResourcePickerSessionDescriptorSchema)(ran.value);
     if (carries(encoded, tokenSecrets)) return pickerRefusal(`${doing} gave an answer that can't be returned`);
     const clean = Schema.decodeUnknownSync(ResourcePickerSessionDescriptorSchema)(encoded);
+    if (Option.isSome(clean.maybeAccessToken) && step.authorization !== "connected-user-only") {
+      return pickerRefusal("a resource picker that returns a browser access token must require connected-user-only authorization");
+    }
     return { ok: true, value: clean };
   } catch {
     return pickerRefusal(`${doing} gave an answer that can't be returned`);
@@ -381,12 +495,13 @@ export async function runResourcePickerStart<Token>(params: RunResourcePickerSta
 
 /**
  * Runs `step.confirmPicked` inside the `runSystem` boundary, validates the confirmed resources against
- * {@link PickedResourceSchema} and {@link canonicalPickedReach}, and refuses any selection or failure message carrying
- * a connection secret from `tokenSecrets`.
+ * {@link PickedResourceSchema}, and ALWAYS adds newly confirmed picks to `input.currentReach` via
+ * {@link mergePickedReach} in `"add"` mode (never replacing or removing prior picks). Refuses any selection or failure
+ * message carrying a connection secret from `tokenSecrets`.
  */
 export async function runResourcePickerConfirm<Token>(
   params: RunResourcePickerConfirmInput<Token>,
-  maxItems: number = MAX_PICKED_RESOURCES,
+  options: number | PickedReachOptions = {},
 ): Promise<Ran<ConfirmedPickedResources>> {
   const { step, input, tokenSecrets } = params;
   const doing = `confirming resource picker "${step.step}"`;
@@ -398,12 +513,18 @@ export async function runResourcePickerConfirm<Token>(
     const encoded = Schema.encodeSync(PickedResourcesArraySchema)(ran.value);
     if (carries(encoded, tokenSecrets)) return pickerRefusal(`${doing} gave an answer that can't be returned`);
     const cleanPicked = Schema.decodeUnknownSync(PickedResourcesArraySchema)(encoded);
-    const reachResult = canonicalPickedReach(cleanPicked, maxItems);
-    if (Result.isFailure(reachResult)) {
-      if (carries(reachResult.failure, tokenSecrets)) return pickerRefusal(`${doing} gave an answer that can't be returned`);
-      return pickerRefusal(`${doing} failed: ${reachResult.failure}`);
+    const resolved = resolveConfirmOptions(options, step);
+    const addedResult = canonicalPickedReach(cleanPicked, resolved);
+    if (Result.isFailure(addedResult)) {
+      if (carries(addedResult.failure, tokenSecrets)) return pickerRefusal(`${doing} gave an answer that can't be returned`);
+      return pickerRefusal(`${doing} failed: ${addedResult.failure}`);
     }
-    return { ok: true, value: { picked: cleanPicked, reach: reachResult.success } };
+    const mergedResult = mergePickedReach(input.currentReach, cleanPicked, "add", resolved);
+    if (Result.isFailure(mergedResult)) {
+      if (carries(mergedResult.failure, tokenSecrets)) return pickerRefusal(`${doing} gave an answer that can't be returned`);
+      return pickerRefusal(`${doing} failed: ${mergedResult.failure}`);
+    }
+    return { ok: true, value: { picked: cleanPicked, addedReach: addedResult.success, reach: mergedResult.success } };
   } catch {
     return pickerRefusal(`${doing} gave an answer that can't be returned`);
   }

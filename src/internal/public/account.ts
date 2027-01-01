@@ -1,6 +1,7 @@
 import { v, type Infer } from "convex/values";
 import { Array as Arr, Option } from "effect";
 import { connection, missing, refused, resourceTypeRef } from "jive-abstract-resource-provider";
+import { resourcePickerAuthorization } from "./setup-flow";
 
 /**
  * What an organization is told about each account it connected, returned by `connection.forOrganization`:
@@ -47,7 +48,18 @@ export const organizationSshKeyStepState = v.object({
   completedAt: v.optional(v.number()),
 });
 
-export const setupStepState = v.union(organizationPasskeyStepState, organizationSshKeyStepState);
+export const resourcePickerStepState = v.object({
+  _tag: v.literal("ResourcePicker"),
+  step: v.string(),
+  resourceType: v.string(),
+  label: v.string(),
+  instructions: v.string(),
+  authorization: resourcePickerAuthorization,
+  pickedCount: v.number(),
+  completedAt: v.optional(v.number()),
+});
+
+export const setupStepState = v.union(organizationPasskeyStepState, organizationSshKeyStepState, resourcePickerStepState);
 export type SetupStepState = Infer<typeof setupStepState>;
 
 /** One account an organization may use, as `connection.forOrganization` lists it. */
@@ -55,6 +67,7 @@ export const connectedAccount = v.object({
   connection,
   account: v.object({ id: v.string(), name: v.string() }),
   method: v.optional(v.string()),
+  connectedBy: v.optional(v.string()),
   expiresAt: v.union(v.number(), v.null()),
   resources: v.array(resourceTypeRef),
   status: accountStatus,
@@ -96,6 +109,62 @@ export const setupStepFlowOutcome = v.union(waiting, completed);
 export type SetupStepFlowOutcome = Readonly<Infer<typeof setupStepFlowOutcome>>;
 export const setupStepFlowAnswer = v.union(waiting, completed, missing, refused);
 export type SetupStepFlowAnswer = Infer<typeof setupStepFlowAnswer>;
+
+/** Convex validator for one picked vendor resource crossing the component boundary. */
+export const pickedResourceValidator = v.object({
+  id: v.string(),
+  label: v.string(),
+  url: v.optional(v.string()),
+  kind: v.optional(v.string()),
+});
+export type PickedResourceWire = Infer<typeof pickedResourceValidator>;
+
+/** Convex validator for the public session descriptor returned by `connection.startResourcePicker`. */
+export const resourcePickerSessionDescriptorValidator = v.object({
+  pickerUrl: v.string(),
+  accessToken: v.optional(v.string()),
+  appId: v.optional(v.string()),
+  developerKey: v.optional(v.string()),
+  allowedKinds: v.array(v.string()),
+  maxItems: v.number(),
+});
+export type ResourcePickerSessionDescriptorWire = Infer<typeof resourcePickerSessionDescriptorValidator>;
+
+/** Arguments for `connection.startResourcePicker`. */
+export const startResourcePickerArgs = v.object({
+  connection,
+  organization: v.string(),
+  step: v.string(),
+  actor: v.optional(v.string()),
+});
+export type StartResourcePickerArgs = Infer<typeof startResourcePickerArgs>;
+
+const pickerReady = v.object({ status: v.literal("ready"), session: resourcePickerSessionDescriptorValidator });
+
+/** Answer returned by `connection.startResourcePicker`. */
+export const startResourcePickerAnswer = v.union(pickerReady, missing, refused);
+export type StartResourcePickerAnswer = Infer<typeof startResourcePickerAnswer>;
+
+/** Arguments for `connection.confirmResourcePicker`. */
+export const confirmResourcePickerArgs = v.object({
+  connection,
+  organization: v.string(),
+  step: v.string(),
+  picked: v.array(pickedResourceValidator),
+  actor: v.optional(v.string()),
+});
+export type ConfirmResourcePickerArgs = Infer<typeof confirmResourcePickerArgs>;
+
+const pickerConfirmed = v.object({
+  status: v.literal("confirmed"),
+  picked: v.array(pickedResourceValidator),
+  addedReach: v.array(v.string()),
+  reach: v.array(v.string()),
+});
+
+/** Answer returned by `connection.confirmResourcePicker`. */
+export const confirmResourcePickerAnswer = v.union(pickerConfirmed, missing, refused);
+export type ConfirmResourcePickerAnswer = Infer<typeof confirmResourcePickerAnswer>;
 
 /** The organization server's signing function, as a function handle, and the connector's own key to it (passkeys.ts); null before it gave them. */
 export const passkeySigner = v.union(v.object({ signer: v.string(), key: v.string() }), v.null());

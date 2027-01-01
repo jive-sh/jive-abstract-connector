@@ -52,11 +52,42 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
+      confirmResourcePicker: FunctionReference<
+        "action",
+        "internal",
+        {
+          actor?: string;
+          connection: string;
+          organization: string;
+          picked: Array<{
+            id: string;
+            kind?: string;
+            label: string;
+            url?: string;
+          }>;
+          step: string;
+        },
+        | {
+            addedReach: Array<string>;
+            picked: Array<{
+              id: string;
+              kind?: string;
+              label: string;
+              url?: string;
+            }>;
+            reach: Array<string>;
+            status: "confirmed";
+          }
+        | { status: "missing" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
       connect: FunctionReference<
         "action",
         "internal",
         {
           blob: string;
+          connectedBy?: string;
           method?: string;
           organization: string;
           reach: Array<string>;
@@ -90,6 +121,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { connection: string; organization: string },
         {
           account: { id: string; name: string };
+          connectedBy?: string;
           expiresAt: number | null;
           keyVersion: number;
           organization: string;
@@ -108,6 +140,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { organization: string },
         Array<{
           account: { id: string; name: string };
+          connectedBy?: string;
           connection: string;
           expiresAt: number | null;
           method?: string;
@@ -132,6 +165,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 step: string;
                 url?: string;
               }
+            | {
+                _tag: "ResourcePicker";
+                authorization: "connected-user-only" | "organization-admin";
+                completedAt?: number;
+                instructions: string;
+                label: string;
+                pickedCount: number;
+                resourceType: string;
+                step: string;
+              }
           >;
           status:
             | { _tag: "Connected" }
@@ -145,6 +188,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           account: { id: string; name: string };
+          connectedBy?: string;
           expiresAt: number | null;
           fromSystem: string;
           keyVersion: number;
@@ -231,6 +275,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 canAutomate?: boolean;
                 host?: string;
                 methods?: Array<string>;
+                step: string;
+              }
+            | {
+                _tag: "ResourcePicker";
+                authorization: "connected-user-only" | "organization-admin";
+                instructions: string;
+                label: string;
+                methods?: Array<string>;
+                resourceType: string;
                 step: string;
               }
           >;
@@ -366,7 +419,40 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               methods?: Array<string>;
               step: string;
             }
+          | {
+              _tag: "ResourcePicker";
+              authorization: "connected-user-only" | "organization-admin";
+              instructions: string;
+              label: string;
+              methods?: Array<string>;
+              resourceType: string;
+              step: string;
+            }
         >,
+        Name
+      >;
+      startResourcePicker: FunctionReference<
+        "action",
+        "internal",
+        {
+          actor?: string;
+          connection: string;
+          organization: string;
+          step: string;
+        },
+        | {
+            session: {
+              accessToken?: string;
+              allowedKinds: Array<string>;
+              appId?: string;
+              developerKey?: string;
+              maxItems: number;
+              pickerUrl: string;
+            };
+            status: "ready";
+          }
+        | { status: "missing" }
+        | { reason: string; status: "refused" },
         Name
       >;
       startSetupStep: FunctionReference<

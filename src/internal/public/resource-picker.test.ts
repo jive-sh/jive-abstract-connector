@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Effect, Option, Result, Schema } from "effect";
+import * as connectorPackage from "../../index";
 import {
   canonicalPickedReach,
   decodePickedResource,
@@ -9,14 +10,17 @@ import {
   MAX_PICKED_RESOURCES,
   mergePickedReach,
   PickedResourceSchema,
-  resourcePickerSetupStepDescriptor,
+  removePickedReach,
+  ResourcePickerAuthorizationSchema,
   ResourcePickerSessionDescriptorSchema,
+  resourcePickerSetupStepDescriptor,
   resourcePickerStepAppliesToMethod,
   runResourcePickerConfirm,
   runResourcePickerStart,
   validatePickedResource,
   validateResourcePickerSessionDescriptor,
   type PickedResource,
+  type ResourcePickerAuthorization,
   type ResourcePickerConfirmInput,
   type ResourcePickerSessionDescriptor,
   type ResourcePickerStartInput,
@@ -53,11 +57,12 @@ const baseStartInput: ResourcePickerStartInput<string> = {
   connection: "account.alice",
   organization: "acme",
   account: { id: "user-1", name: "Alice" },
-  currentReach: ["*"],
+  currentReach: [],
 };
 
-const baseConfirmInput = (picked: ReadonlyArray<PickedResource>): ResourcePickerConfirmInput<string> => ({
+const baseConfirmInput = (picked: ReadonlyArray<PickedResource>, currentReach: ReadonlyArray<string> = []): ResourcePickerConfirmInput<string> => ({
   ...baseStartInput,
+  currentReach,
   picked,
 });
 
@@ -65,22 +70,43 @@ const validSessionDescriptor: ResourcePickerSessionDescriptor = {
   pickerUrl: "https://docs.google.com/picker",
   maybeAccessToken: Option.some("ephemeral-picker-only-token"),
   maybeAppId: Option.some("123456789012"),
+  maybeDeveloperKey: Option.some("AIzaSyBrowserPickerApiKey123"),
   allowedKinds: ["application/vnd.google-apps.document", "application/vnd.google-apps.spreadsheet"],
   maxItems: 25,
 };
 
-const makePickerStep = (overrides: {
-  readonly startPicker: ResourcePickerStepDefinition<string>["startPicker"];
-  readonly confirmPicked: ResourcePickerStepDefinition<string>["confirmPicked"];
-}): ResourcePickerStepDefinition<string> => ({
+const makePickerStep = (
+  overrides: {
+    readonly startPicker: ResourcePickerStepDefinition<string>["startPicker"];
+    readonly confirmPicked: ResourcePickerStepDefinition<string>["confirmPicked"];
+  },
+  authorization: ResourcePickerAuthorization = "connected-user-only",
+): ResourcePickerStepDefinition<string> => ({
   _tag: "ResourcePicker",
   step: "pickDocuments",
   resourceType: "document",
   label: "Choose Google Docs",
   instructions: "Select the Google Docs this connection may reach.",
-  maybeMethods: Option.some(["google-oauth"]),
+  authorization,
+  methods: ["google-oauth"],
   startPicker: overrides.startPicker,
   confirmPicked: overrides.confirmPicked,
+});
+
+describe("public re-exports from src/index.ts", () => {
+  test("exports all resource-picker runtime values and schemas", () => {
+    expect(connectorPackage.MAX_PICKED_RESOURCES).toBe(MAX_PICKED_RESOURCES);
+    expect(connectorPackage.PickedResourceSchema).toBe(PickedResourceSchema);
+    expect(connectorPackage.ResourcePickerAuthorizationSchema).toBe(ResourcePickerAuthorizationSchema);
+    expect(connectorPackage.ResourcePickerSessionDescriptorSchema).toBe(ResourcePickerSessionDescriptorSchema);
+    expect(connectorPackage.canonicalPickedReach).toBe(canonicalPickedReach);
+    expect(connectorPackage.mergePickedReach).toBe(mergePickedReach);
+    expect(connectorPackage.removePickedReach).toBe(removePickedReach);
+    expect(connectorPackage.runResourcePickerStart).toBe(runResourcePickerStart);
+    expect(connectorPackage.runResourcePickerConfirm).toBe(runResourcePickerConfirm);
+    expect(connectorPackage.resourcePickerSetupStepDescriptor).toBe(resourcePickerSetupStepDescriptor);
+    expect(connectorPackage.resourcePickerStepAppliesToMethod).toBe(resourcePickerStepAppliesToMethod);
+  });
 });
 
 describe("PickedResourceSchema", () => {
@@ -148,12 +174,13 @@ describe("PickedResourceSchema", () => {
 });
 
 describe("ResourcePickerSessionDescriptorSchema", () => {
-  test("accepts and round-trips minimal and full session descriptors", () => {
+  test("accepts and round-trips minimal and full session descriptors including developerKey", () => {
     const minimalWire = { pickerUrl: "https://docs.google.com/picker", allowedKinds: [], maxItems: 1 };
     const minimalDecoded: ResourcePickerSessionDescriptor = {
       pickerUrl: "https://docs.google.com/picker",
       maybeAccessToken: Option.none(),
       maybeAppId: Option.none(),
+      maybeDeveloperKey: Option.none(),
       allowedKinds: [],
       maxItems: 1,
     };
@@ -168,6 +195,7 @@ describe("ResourcePickerSessionDescriptorSchema", () => {
       pickerUrl: "https://docs.google.com/picker",
       accessToken: "ephemeral-picker-only-token",
       appId: "123456789012",
+      developerKey: "AIzaSyBrowserPickerApiKey123",
       allowedKinds: ["application/vnd.google-apps.document", "application/vnd.google-apps.spreadsheet"],
       maxItems: MAX_PICKED_RESOURCES,
     };
@@ -175,6 +203,7 @@ describe("ResourcePickerSessionDescriptorSchema", () => {
       pickerUrl: "https://docs.google.com/picker",
       maybeAccessToken: Option.some("ephemeral-picker-only-token"),
       maybeAppId: Option.some("123456789012"),
+      maybeDeveloperKey: Option.some("AIzaSyBrowserPickerApiKey123"),
       allowedKinds: ["application/vnd.google-apps.document", "application/vnd.google-apps.spreadsheet"],
       maxItems: MAX_PICKED_RESOURCES,
     };
@@ -196,6 +225,8 @@ describe("ResourcePickerSessionDescriptorSchema", () => {
     { name: "blank accessToken", candidate: { pickerUrl: "https://docs.google.com/picker", accessToken: "   ", allowedKinds: [], maxItems: 10 } },
     { name: "control char in accessToken", candidate: { pickerUrl: "https://docs.google.com/picker", accessToken: "tok\nen", allowedKinds: [], maxItems: 10 } },
     { name: "blank appId", candidate: { pickerUrl: "https://docs.google.com/picker", appId: "", allowedKinds: [], maxItems: 10 } },
+    { name: "blank developerKey", candidate: { pickerUrl: "https://docs.google.com/picker", developerKey: "   ", allowedKinds: [], maxItems: 10 } },
+    { name: "control char in developerKey", candidate: { pickerUrl: "https://docs.google.com/picker", developerKey: "key\n1", allowedKinds: [], maxItems: 10 } },
     { name: "blank allowedKinds item", candidate: { pickerUrl: "https://docs.google.com/picker", allowedKinds: [""], maxItems: 10 } },
     { name: "control char in allowedKinds item", candidate: { pickerUrl: "https://docs.google.com/picker", allowedKinds: ["doc\x00"], maxItems: 10 } },
   ])("rejects $name", ({ candidate }) => {
@@ -204,10 +235,16 @@ describe("ResourcePickerSessionDescriptorSchema", () => {
   });
 });
 
-describe("canonicalPickedReach and mergePickedReach", () => {
-  test("canonicalPickedReach lowercases, deduplicates, and preserves first-seen order", () => {
-    const result = canonicalPickedReach([pickedDoc("Doc-A"), pickedDoc("doc-a"), pickedDoc("Doc-B"), pickedDoc("DOC-B"), pickedDoc("doc-c")]);
-    expect(result).toEqual(Result.succeed(["doc-a", "doc-b", "doc-c"]));
+describe("canonicalPickedReach, mergePickedReach, and removePickedReach", () => {
+  test("canonicalPickedReach preserves exact case by default (Google Drive IDs) and supports ignoresCase: true", () => {
+    const driveIdA = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms";
+    const driveIdALower = driveIdA.toLowerCase();
+    expect(canonicalPickedReach([pickedDoc(driveIdA), pickedDoc(driveIdA), pickedDoc(driveIdALower)])).toEqual(Result.succeed([driveIdA, driveIdALower]));
+    expect(canonicalPickedReach([pickedDoc("abc"), pickedDoc("ABC")])).toEqual(Result.succeed(["abc", "ABC"]));
+
+    expect(
+      canonicalPickedReach([pickedDoc("Doc-A"), pickedDoc("doc-a"), pickedDoc("Doc-B"), pickedDoc("DOC-B"), pickedDoc("doc-c")], { ignoresCase: true }),
+    ).toEqual(Result.succeed(["doc-a", "doc-b", "doc-c"]));
   });
 
   test("canonicalPickedReach rejects empty picks, wildcards, control chars, traversal, and oversized picks", () => {
@@ -217,7 +254,7 @@ describe("canonicalPickedReach and mergePickedReach", () => {
     expect(Result.isFailure(canonicalPickedReach([pickedDoc("doc\n1")]))).toBe(true);
     expect(Result.isFailure(canonicalPickedReach([pickedDoc("../secret")]))).toBe(true);
     expect(Result.isFailure(canonicalPickedReach([pickedDoc(" doc-1 ")]))).toBe(true);
-    expect(Result.isFailure(canonicalPickedReach([pickedDoc("a"), pickedDoc("b"), pickedDoc("c")], 2))).toBe(true);
+    expect(Result.isFailure(canonicalPickedReach([pickedDoc("a"), pickedDoc("b"), pickedDoc("c")], { maxItems: 2 }))).toBe(true);
     expect(Result.isFailure(canonicalPickedReach([pickedDoc("a")], 0))).toBe(true);
     expect(Result.isFailure(canonicalPickedReach([pickedDoc("a")], MAX_PICKED_RESOURCES + 1))).toBe(true);
 
@@ -225,27 +262,49 @@ describe("canonicalPickedReach and mergePickedReach", () => {
     expect(Result.isFailure(canonicalPickedReach(oversize))).toBe(true);
   });
 
-  test("mergePickedReach replaces reach cleanly (including removing files and narrowing from wildcard)", () => {
-    expect(mergePickedReach(["doc-1", "doc-2"], [pickedDoc("Doc-2"), pickedDoc("Doc-3")], "replace")).toEqual(Result.succeed(["doc-2", "doc-3"]));
-    expect(mergePickedReach(["*"], [pickedDoc("Doc-1")], "replace")).toEqual(Result.succeed(["doc-1"]));
+  test("mergePickedReach replaces reach cleanly and respects ignoresCase", () => {
+    expect(mergePickedReach(["Doc-1", "Doc-2"], [pickedDoc("Doc-2"), pickedDoc("Doc-3")], "replace")).toEqual(Result.succeed(["Doc-2", "Doc-3"]));
+    expect(mergePickedReach(["doc-1", "doc-2"], [pickedDoc("Doc-2"), pickedDoc("Doc-3")], "replace", { ignoresCase: true })).toEqual(
+      Result.succeed(["doc-2", "doc-3"]),
+    );
+    expect(mergePickedReach(["*"], [pickedDoc("Doc-1")], "replace")).toEqual(Result.succeed(["Doc-1"]));
     expect(Result.isFailure(mergePickedReach(["doc-1"], [], "replace"))).toBe(true);
     expect(Result.isFailure(mergePickedReach(["doc-1"], [pickedDoc("*")], "replace"))).toBe(true);
   });
 
-  test("mergePickedReach adds new resources without duplicates and rejects wildcard or limit overflow", () => {
-    expect(mergePickedReach(["Doc-1", "doc-2"], [pickedDoc("doc-2"), pickedDoc("Doc-3")], "add")).toEqual(Result.succeed(["doc-1", "doc-2", "doc-3"]));
-    expect(mergePickedReach([], [pickedDoc("Doc-1")], "add")).toEqual(Result.succeed(["doc-1"]));
+  test("mergePickedReach adds new resources starting from [] or prior picks without removing prior picks", () => {
+    expect(mergePickedReach([], [pickedDoc("1BxiMVs0")], "add")).toEqual(Result.succeed(["1BxiMVs0"]));
+    expect(mergePickedReach(["Doc-1", "doc-2"], [pickedDoc("doc-2"), pickedDoc("Doc-3")], "add")).toEqual(Result.succeed(["Doc-1", "doc-2", "Doc-3"]));
+    expect(mergePickedReach(["Doc-1", "doc-2"], [pickedDoc("doc-1"), pickedDoc("Doc-3")], "add", { ignoresCase: true })).toEqual(
+      Result.succeed(["doc-1", "doc-2", "doc-3"]),
+    );
     expect(Result.isFailure(mergePickedReach(["*"], [pickedDoc("doc-1")], "add"))).toBe(true);
     expect(Result.isFailure(mergePickedReach(["doc-1"], [pickedDoc("*")], "add"))).toBe(true);
     expect(Result.isFailure(mergePickedReach(["doc-1"], [], "add"))).toBe(true);
     expect(Result.isFailure(mergePickedReach(["../bad"], [pickedDoc("doc-1")], "add"))).toBe(true);
-    expect(Result.isFailure(mergePickedReach(["doc-1", "doc-2"], [pickedDoc("doc-3")], "add", 2))).toBe(true);
-    expect(mergePickedReach(["doc-1", "doc-2"], [pickedDoc("DOC-2")], "add", 2)).toEqual(Result.succeed(["doc-1", "doc-2"]));
+    expect(Result.isFailure(mergePickedReach(["doc-1", "doc-2"], [pickedDoc("doc-3")], "add", { maxItems: 2 }))).toBe(true);
+    expect(mergePickedReach(["doc-1", "doc-2"], [pickedDoc("DOC-2")], "add", { maxItems: 2, ignoresCase: true })).toEqual(Result.succeed(["doc-1", "doc-2"]));
+  });
+
+  test("removePickedReach explicitly removes IDs, preserves order, respects case sensitivity, and allows []", () => {
+    expect(removePickedReach(["Doc-1", "Doc-2", "Doc-3"], ["Doc-2"])).toEqual(Result.succeed(["Doc-1", "Doc-3"]));
+    expect(removePickedReach(["Doc-1", "doc-1"], ["doc-1"])).toEqual(Result.succeed(["Doc-1"]));
+    expect(removePickedReach(["Doc-1", "Doc-2"], ["doc-1"], { ignoresCase: true })).toEqual(Result.succeed(["doc-2"]));
+    expect(removePickedReach(["Doc-1"], ["Doc-1"])).toEqual(Result.succeed([]));
+    expect(removePickedReach([], ["Doc-1"])).toEqual(Result.succeed([]));
+    expect(removePickedReach(["Doc-1"], ["Doc-2"])).toEqual(Result.succeed(["Doc-1"]));
+
+    expect(Result.isFailure(removePickedReach(["Doc-1"], []))).toBe(true);
+    expect(Result.isFailure(removePickedReach(["Doc-1"], ["*"]))).toBe(true);
+    expect(Result.isFailure(removePickedReach(["*"], ["Doc-1"]))).toBe(true);
+    expect(Result.isFailure(removePickedReach(["Doc-1"], [""]))).toBe(true);
+    expect(Result.isFailure(removePickedReach(["Doc-1"], ["../bad"]))).toBe(true);
+    expect(Result.isFailure(removePickedReach(["../bad"], ["Doc-1"]))).toBe(true);
   });
 });
 
 describe("resourcePickerSetupStepDescriptor and resourcePickerStepAppliesToMethod", () => {
-  test("produces a flat setup step descriptor compatible with setup-flow.ts", () => {
+  test("produces a flat setup step descriptor compatible with setup-flow.ts including authorization", () => {
     const step = makePickerStep({
       startPicker: () => Effect.succeed(validSessionDescriptor),
       confirmPicked: ({ picked }) => Effect.succeed(picked),
@@ -258,6 +317,7 @@ describe("resourcePickerSetupStepDescriptor and resourcePickerStepAppliesToMetho
       description: "Select the Google Docs this connection may reach.",
       setupStep: "pickDocuments",
       resourceType: "document",
+      authorization: "connected-user-only",
     });
 
     expect(
@@ -267,7 +327,7 @@ describe("resourcePickerSetupStepDescriptor and resourcePickerStepAppliesToMetho
         resourceType: "file",
         label: "Choose files",
         instructions: "  Pick one or more files.  ",
-        maybeMethods: Option.none(),
+        authorization: "organization-admin",
       }),
     ).toEqual({
       id: "pickFiles",
@@ -277,6 +337,7 @@ describe("resourcePickerSetupStepDescriptor and resourcePickerStepAppliesToMetho
       description: "Pick one or more files.",
       setupStep: "pickFiles",
       resourceType: "file",
+      authorization: "organization-admin",
     });
 
     expect(
@@ -286,14 +347,14 @@ describe("resourcePickerSetupStepDescriptor and resourcePickerStepAppliesToMetho
         resourceType: "folder",
         label: "Drive folders",
         instructions: "Select folders to sync.",
-        maybeMethods: Option.none(),
+        authorization: "connected-user-only",
       }).doneTitle,
     ).toBe("Drive folders selected");
   });
 
   test("evaluates method scoping via resourcePickerStepAppliesToMethod", () => {
-    const globalStep = { maybeMethods: Option.none<ReadonlyArray<string>>() };
-    const scopedStep = { maybeMethods: Option.some<ReadonlyArray<string>>(["google-oauth"]) };
+    const globalStep = {};
+    const scopedStep = { methods: ["google-oauth"] };
 
     expect(resourcePickerStepAppliesToMethod(globalStep, Option.none())).toBe(true);
     expect(resourcePickerStepAppliesToMethod(globalStep, Option.some("google-oauth"))).toBe(true);
@@ -302,25 +363,26 @@ describe("resourcePickerSetupStepDescriptor and resourcePickerStepAppliesToMetho
     expect(resourcePickerStepAppliesToMethod(scopedStep, Option.none())).toBe(false);
   });
 
-  test("throws when step metadata or methods are invalid", () => {
-    const baseMeta: Pick<ResourcePickerStepDefinition<string>, "_tag" | "step" | "resourceType" | "label" | "instructions" | "maybeMethods"> = {
+  test("throws when step metadata, authorization, or methods are invalid", () => {
+    const baseMeta: Pick<ResourcePickerStepDefinition<string>, "_tag" | "step" | "resourceType" | "label" | "instructions" | "authorization"> = {
       _tag: "ResourcePicker",
       step: "pickDocuments",
       resourceType: "document",
       label: "Choose Google Docs",
       instructions: "Pick documents.",
-      maybeMethods: Option.none(),
+      authorization: "connected-user-only",
     };
 
     expect(() => resourcePickerSetupStepDescriptor({ ...baseMeta, step: "" })).toThrow();
     expect(() => resourcePickerSetupStepDescriptor({ ...baseMeta, resourceType: "doc\n" })).toThrow();
     expect(() => resourcePickerSetupStepDescriptor({ ...baseMeta, label: "   " })).toThrow();
     expect(() => resourcePickerSetupStepDescriptor({ ...baseMeta, instructions: "   " })).toThrow();
-    expect(() => resourcePickerSetupStepDescriptor({ ...baseMeta, maybeMethods: Option.some([]) })).toThrow("non-empty array");
-    expect(() => resourcePickerSetupStepDescriptor({ ...baseMeta, maybeMethods: Option.some(["Bad_Slug"]) })).toThrow("invalid connection option id");
-    expect(() => resourcePickerSetupStepDescriptor({ ...baseMeta, maybeMethods: Option.some(["google-oauth", "google-oauth"]) })).toThrow(
-      "duplicate connection option id",
+    expect(() => resourcePickerSetupStepDescriptor({ ...baseMeta, authorization: untyped<ResourcePickerAuthorization>("anyone") })).toThrow(
+      "invalid authorization",
     );
+    expect(() => resourcePickerSetupStepDescriptor({ ...baseMeta, methods: [] })).toThrow("non-empty array");
+    expect(() => resourcePickerSetupStepDescriptor({ ...baseMeta, methods: ["Bad_Slug"] })).toThrow("invalid connection option id");
+    expect(() => resourcePickerSetupStepDescriptor({ ...baseMeta, methods: ["google-oauth", "google-oauth"] })).toThrow("duplicate connection option id");
   });
 });
 
@@ -333,6 +395,38 @@ describe("runResourcePickerStart", () => {
 
     const result = await runResourcePickerStart({ step, input: baseStartInput, tokenSecrets: TOKEN_SECRETS });
     expect(result).toEqual({ ok: true, value: validSessionDescriptor });
+  });
+
+  test("fails closed when a browser access token is returned without connected-user-only authorization", async () => {
+    const orgAdminWithToken = makePickerStep(
+      {
+        startPicker: () => Effect.succeed(validSessionDescriptor),
+        confirmPicked: ({ picked }) => Effect.succeed(picked),
+      },
+      "organization-admin",
+    );
+    const refusedResult = await runResourcePickerStart({ step: orgAdminWithToken, input: baseStartInput, tokenSecrets: TOKEN_SECRETS });
+    expect(refusedResult).toEqual({
+      ok: false,
+      refusal: {
+        status: "refused",
+        reason: "a resource picker that returns a browser access token must require connected-user-only authorization",
+      },
+      signInExpired: false,
+    });
+
+    const tokenlessDescriptor: ResourcePickerSessionDescriptor = { ...validSessionDescriptor, maybeAccessToken: Option.none() };
+    const orgAdminWithoutToken = makePickerStep(
+      {
+        startPicker: () => Effect.succeed(tokenlessDescriptor),
+        confirmPicked: ({ picked }) => Effect.succeed(picked),
+      },
+      "organization-admin",
+    );
+    expect(await runResourcePickerStart({ step: orgAdminWithoutToken, input: baseStartInput, tokenSecrets: TOKEN_SECRETS })).toEqual({
+      ok: true,
+      value: tokenlessDescriptor,
+    });
   });
 
   test.each([
@@ -351,6 +445,10 @@ describe("runResourcePickerStart", () => {
     {
       name: "maybeAppId leaks master secret",
       descriptor: { ...validSessionDescriptor, maybeAppId: Option.some(MASTER_REFRESH_TOKEN) },
+    },
+    {
+      name: "maybeDeveloperKey leaks master secret",
+      descriptor: { ...validSessionDescriptor, maybeDeveloperKey: Option.some(MASTER_ACCESS_TOKEN) },
     },
     {
       name: "allowedKinds leaks master secret",
@@ -431,25 +529,71 @@ describe("runResourcePickerStart", () => {
 });
 
 describe("runResourcePickerConfirm", () => {
-  test("validates confirmed resources and returns canonical deduplicated reach", async () => {
-    const selected: ReadonlyArray<PickedResource> = [pickedDoc("Doc-1", "Budget"), pickedDoc("doc-1", "Budget duplicate"), pickedDoc("Doc-2", "Roadmap")];
+  test("always adds newly confirmed picks to currentReach (preserving case by default and never removing prior picks)", async () => {
+    const firstBatch: ReadonlyArray<PickedResource> = [pickedDoc("1BxiMVs0", "Budget")];
+    const secondBatch: ReadonlyArray<PickedResource> = [pickedDoc("2CykNWt1", "Roadmap"), pickedDoc("1BxiMVs0", "Budget duplicate")];
     const step = makePickerStep({
       startPicker: () => Effect.succeed(validSessionDescriptor),
       confirmPicked: ({ picked }) => Effect.succeed(picked),
     });
 
-    const result = await runResourcePickerConfirm({
+    const firstResult = await runResourcePickerConfirm({
       step,
-      input: baseConfirmInput(selected),
+      input: baseConfirmInput(firstBatch, []),
       tokenSecrets: TOKEN_SECRETS,
     });
-    expect(result).toEqual({
+    expect(firstResult).toEqual({
       ok: true,
       value: {
-        picked: selected,
+        picked: firstBatch,
+        addedReach: ["1BxiMVs0"],
+        reach: ["1BxiMVs0"],
+      },
+    });
+
+    const secondResult = await runResourcePickerConfirm({
+      step,
+      input: baseConfirmInput(secondBatch, ["1BxiMVs0"]),
+      tokenSecrets: TOKEN_SECRETS,
+    });
+    expect(secondResult).toEqual({
+      ok: true,
+      value: {
+        picked: secondBatch,
+        addedReach: ["2CykNWt1", "1BxiMVs0"],
+        reach: ["1BxiMVs0", "2CykNWt1"],
+      },
+    });
+
+    const caseInsensitive = await runResourcePickerConfirm(
+      {
+        step,
+        input: baseConfirmInput([pickedDoc("doc-1"), pickedDoc("Doc-2")], ["Doc-1"]),
+        tokenSecrets: TOKEN_SECRETS,
+      },
+      { ignoresCase: true },
+    );
+    expect(caseInsensitive).toEqual({
+      ok: true,
+      value: {
+        picked: [pickedDoc("doc-1"), pickedDoc("Doc-2")],
+        addedReach: ["doc-1", "doc-2"],
         reach: ["doc-1", "doc-2"],
       },
     });
+  });
+
+  test("refuses adding to wildcard currentReach", async () => {
+    const step = makePickerStep({
+      startPicker: () => Effect.succeed(validSessionDescriptor),
+      confirmPicked: ({ picked }) => Effect.succeed(picked),
+    });
+    const result = await runResourcePickerConfirm({
+      step,
+      input: baseConfirmInput([pickedDoc("doc-1")], ["*"]),
+      tokenSecrets: TOKEN_SECRETS,
+    });
+    expect(result.ok).toBe(false);
   });
 
   test.each([
@@ -516,10 +660,12 @@ describe("runResourcePickerConfirm", () => {
 
     const overflowStep = makePickerStep({
       startPicker: () => Effect.succeed(validSessionDescriptor),
-      confirmPicked: () => Effect.succeed([pickedDoc("doc-1"), pickedDoc("doc-2"), pickedDoc("doc-3")]),
+      confirmPicked: () => Effect.succeed([pickedDoc("doc-2"), pickedDoc("doc-3")]),
     });
-    const overflowInput = baseConfirmInput([pickedDoc("doc-1")]);
-    const overflowResult = await runResourcePickerConfirm({ step: overflowStep, input: overflowInput, tokenSecrets: TOKEN_SECRETS }, 2);
+    const overflowResult = await runResourcePickerConfirm(
+      { step: overflowStep, input: baseConfirmInput([pickedDoc("doc-2")], ["doc-1"]), tokenSecrets: TOKEN_SECRETS },
+      { maxItems: 2 },
+    );
     expect(overflowResult.ok).toBe(false);
 
     const leakyFailureStep = makePickerStep({

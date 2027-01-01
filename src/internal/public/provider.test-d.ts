@@ -74,6 +74,7 @@ export type ConnectorChecksProviderFunctions = Check<Equal<Component["repositori
 type AddedConnectionFunctions =
   | "clearGrants"
   | "connect"
+  | "exportSealed"
   | "importSealed"
   | "issue"
   | "request"
@@ -95,6 +96,15 @@ export type SetupStepsIsOptionalOnConnectorConnectionApi = Check<
 >;
 export type TemplateSetupStepsMatchesConnectorConnectionApi = Check<
   Equal<TemplateComponentApi<"resource">["connection"]["setupSteps"], Required<ConnectorConnectionApi<"resource">>["setupSteps"]>
+>;
+export type ResourcePickerFunctionsAreOptionalOnConnectorConnectionApi = Check<
+  Record<never, never> extends Pick<ConnectorConnectionApi<"resource">, "startResourcePicker" | "confirmResourcePicker"> ? true : false
+>;
+export type TemplateStartResourcePickerMatchesConnectorConnectionApi = Check<
+  Equal<TemplateComponentApi<"resource">["connection"]["startResourcePicker"], Required<ConnectorConnectionApi<"resource">>["startResourcePicker"]>
+>;
+export type TemplateConfirmResourcePickerMatchesConnectorConnectionApi = Check<
+  Equal<TemplateComponentApi<"resource">["connection"]["confirmResourcePicker"], Required<ConnectorConnectionApi<"resource">>["confirmResourcePicker"]>
 >;
 export type ConnectorContractHasTheConnectorsConnectionApi = Check<Equal<Component["connection"], ConnectorConnectionApi<"resource">>>;
 export type ConnectorConnectionHasNoOffers = Check<Equal<"offers" extends keyof ConnectorConnectionApi<"resource"> ? true : false, false>>;
