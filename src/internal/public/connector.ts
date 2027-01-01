@@ -255,7 +255,8 @@ const isSafeOpaqueId = (id: string): boolean => {
   if (id.includes("..") || id.includes("?") || id.includes("#") || id.includes("\\")) return false;
   for (let index = 0; index < id.length; index += 1) {
     const code = id.charCodeAt(index);
-    if (code <= 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) return false;
+    if (code <= 0x20 || code === 0x7f) return false;
+    if (code >= 0x80 && code <= 0x9f) return false;
   }
   return !/\s/.test(id);
 };
@@ -776,7 +777,8 @@ function buildConnector<
     return Predicate.isUndefined(ran.value) ? { status: "maintained" } : refusedBecause(`${doing} gave an unexpected answer`);
   }
 
-  type Finished<Shape extends GenericValidator> = { readonly answer: unknown; readonly validator: Shape | typeof refused } & typeof ScopedIssuance.Type;
+  type WithAnswer<Shape extends GenericValidator> = { readonly answer: unknown; readonly validator: Shape | typeof refused };
+  type Finished<Shape extends GenericValidator> = WithAnswer<Shape> & typeof ScopedIssuance.Type;
 
   /**
    * Checks organization ownership, reach, and enabled resource types for `asked`, then gives the opened token (or local
@@ -793,9 +795,8 @@ function buildConnector<
     if (isLocalSystem(system)) {
       const allowed = await storedOf(ctx, accessArgs);
       if (isRefused(allowed)) return allowed;
-      const ran = await runSystem(doing, inItsWords(doing, []), () =>
-        run({ ctx, connection: asked.connection, organization: asked.organization, reach: allowed.reach }),
-      );
+      const localCall: SystemLocalCall = { ctx, connection: asked.connection, organization: asked.organization, reach: allowed.reach };
+      const ran = await runSystem(doing, inItsWords(doing, []), () => run(localCall));
       if (!ran.ok) return ran.refusal;
       try {
         if (isRefused(ran.value)) return answered(doing, refused, [], refusedBecause(ran.value.reason));
@@ -811,9 +812,8 @@ function buildConnector<
       allowed,
       opened: { token, secrets },
     } = current;
-    const ran = await runSystem(doing, inItsWords(doing, secrets), () =>
-      run({ token, ctx, connection: asked.connection, organization: asked.organization, reach: allowed.reach }),
-    );
+    const externalCall: SystemCall<Token> = { token, ctx, connection: asked.connection, organization: asked.organization, reach: allowed.reach };
+    const ran = await runSystem(doing, inItsWords(doing, secrets), () => run(externalCall));
     if (!ran.ok) return await refusalOf(ctx, asked.connection, allowed.connection, ran);
     try {
       // A refusal the system answers with is built anew, so nothing else it put there goes with it.
@@ -1486,16 +1486,11 @@ function buildConnector<
           if (isRefused(allowed)) return allowed;
           return { status: "unavailable" as const, reason: `${system.system} is an org-local connector and issues no external job credentials` };
         }
-        return await withToken(
-          ctx,
-          asked,
-          "making the credential",
-          (call) => {
-            if (!Predicate.hasProperty(call, "token")) return Effect.fail({ _tag: "SystemFailure", message: "missing token", maybeCode: Option.none() });
-            return system.issue({ ...call, grant: { resourceType, permission, instance: parsed.id }, job: args.job });
-          },
-          issuedOnWire,
-        );
+        const runIssue = (call: SystemCall<Token> | SystemLocalCall) => {
+          if (!Predicate.hasProperty(call, "token")) return Effect.fail({ _tag: "SystemFailure", message: "missing token", maybeCode: Option.none() });
+          return system.issue({ ...call, grant: { resourceType, permission, instance: parsed.id }, job: args.job });
+        };
+        return await withToken(ctx, asked, "making the credential", runIssue, issuedOnWire);
       },
     }),
     /** What the functions here call on one another. Internal: no installing app can reach them, or the sealed value. */
@@ -1736,18 +1731,16 @@ function buildConnector<
       checks: ReadonlyArray<AccessCheck>,
       given: Readonly<Record<string, unknown>>,
       validator: Shape,
-    ) =>
-      withToken<unknown, Shape>(
-        ctx,
-        { connection: args.connection, organization: args.organization, checks },
-        `${functionName} on the ${name}`,
-        (systemCall) => systemFunction(functionName)({ ...given, ...systemCall }),
-        (answer, reached) => {
-          const maybeOutOfReach = outOfReachResource(functionName, answer, reached);
-          if (Option.isSome(maybeOutOfReach)) return { answer: maybeOutOfReach.value, validator: refused };
-          return { answer: wireAnswer(functionName, answer), validator };
-        },
-      );
+    ) => {
+      const asked: AccessRequest = { connection: args.connection, organization: args.organization, checks };
+      const runCall = (systemCall: SystemCall<Token> | SystemLocalCall) => systemFunction(functionName)({ ...given, ...systemCall });
+      const finishCall = (answer: unknown, reached: ReadonlyArray<string>): Finished<Shape> => {
+        const maybeOutOfReach = outOfReachResource(functionName, answer, reached);
+        if (Option.isSome(maybeOutOfReach)) return { answer: maybeOutOfReach.value, validator: refused };
+        return { answer: wireAnswer(functionName, answer), validator };
+      };
+      return withToken<unknown, Shape>(ctx, asked, `${functionName} on the ${name}`, runCall, finishCall);
+    };
 
     /** `alsoOn`: what else the call checks, given its own id, or none where it names something that is no id. */
     const onId = async <Shape extends GenericValidator>(
@@ -1911,20 +1904,17 @@ function buildConnector<
           const maybeListing = listingOf(args.parent);
           if (Option.isNone(maybeListing)) return badId(name);
           const { parent, reach } = maybeListing.value;
-          return await withToken(
-            ctx,
-            { connection: args.connection, organization: args.organization, checks: [{ resourceType: name, reach }] },
-            `list of ${type.module}`,
-            (systemCall) => systemFunction("list")({ parent, ...systemCall }),
-            (listed, reached) => {
-              const withinReach = ({ id }: { readonly id: string }) => Option.exists(idOf(type.id, id), (parsed) => reachIncludes(reached, parsed.reach));
-              // The reach is read from each resource's id, so nothing is shown of an answer that isn't a list of resources with ids.
-              return {
-                answer: areIdentified(listed) ? { status: "listed", resources: listed.filter(withinReach) } : NOT_AN_ANSWER,
-                validator: listedOf(type.resource),
-              };
-            },
-          );
+          const asked: AccessRequest = { connection: args.connection, organization: args.organization, checks: [{ resourceType: name, reach }] };
+          const runList = (systemCall: SystemCall<Token> | SystemLocalCall) => systemFunction("list")({ parent, ...systemCall });
+          const finishList = (listed: unknown, reached: ReadonlyArray<string>) => {
+            const withinReach = ({ id }: { readonly id: string }) => Option.exists(idOf(type.id, id), (parsed) => reachIncludes(reached, parsed.reach));
+            // The reach is read from each resource's id, so nothing is shown of an answer that isn't a list of resources with ids.
+            return {
+              answer: areIdentified(listed) ? { status: "listed", resources: listed.filter(withinReach) } : NOT_AN_ANSWER,
+              validator: listedOf(type.resource),
+            };
+          };
+          return await withToken(ctx, asked, `list of ${type.module}`, runList, finishList);
         },
       }),
       update: action({
@@ -1961,13 +1951,11 @@ function buildConnector<
             if (isRefused(allowed)) return allowed;
             return { status: "resolved" as const, immutableId: parsed.id };
           }
-          return await withToken(
-            ctx,
-            { connection: args.connection, organization: args.organization, checks },
-            `resolve on the ${name}`,
-            (systemCall) => maybeResolveHandler.value({ ...systemCall, name: parsed.id, parts: parsed.parts }),
-            (answer) => ({ answer, validator: resolveResult }),
-          );
+          const asked: AccessRequest = { connection: args.connection, organization: args.organization, checks };
+          const runResolve = (systemCall: SystemCall<Token> | SystemLocalCall) =>
+            maybeResolveHandler.value({ ...systemCall, name: parsed.id, parts: parsed.parts });
+          const finishResolve = (answer: unknown) => ({ answer, validator: resolveResult });
+          return await withToken(ctx, asked, `resolve on the ${name}`, runResolve, finishResolve);
         },
       }),
     };
@@ -2167,9 +2155,8 @@ function buildConnector<
           if (Option.isNone(maybeLocalPoll)) return refusedBecause(`${system.system} does not support event polling`);
           const stored = await storedOf(ctx, { connection: args.connection, organization: args.organization });
           if (isRefused(stored)) return stored;
-          const ran = await runSystem(doing, inItsWords(doing, []), () =>
-            maybeLocalPoll.value({ ctx, connection: args.connection, organization: args.organization, reach: stored.reach, maybeCursor }),
-          );
+          const pollInput = { ctx, connection: args.connection, organization: args.organization, reach: stored.reach, maybeCursor };
+          const ran = await runSystem(doing, inItsWords(doing, []), () => maybeLocalPoll.value(pollInput));
           if (!ran.ok) return ran.refusal;
           return finishPoll(ran.value, []);
         }
@@ -2186,9 +2173,8 @@ function buildConnector<
           allowed,
           opened: { token, secrets },
         } = current;
-        const ran = await runSystem(doing, inItsWords(doing, secrets), () =>
-          maybeExternalPoll.value({ token, ctx, connection: args.connection, organization: args.organization, reach: allowed.reach, maybeCursor }),
-        );
+        const pollInput = { token, ctx, connection: args.connection, organization: args.organization, reach: allowed.reach, maybeCursor };
+        const ran = await runSystem(doing, inItsWords(doing, secrets), () => maybeExternalPoll.value(pollInput));
         if (!ran.ok) return await refusalOf(ctx, args.connection, allowed.connection, ran);
         return finishPoll(ran.value, secrets);
       },
