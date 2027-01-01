@@ -52,6 +52,8 @@ const NOW_MS = 1_767_120_000_000;
 const SIGNED_BYTES_B64U = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA";
 const SIGNATURE_B64U = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
+const expectWireEqual = (actual: unknown, expected: unknown) => expect(actual).toEqual(expected);
+
 const sampleEventWire = {
   provider: "git-host",
   resourceType: "repository",
@@ -155,7 +157,7 @@ describe("GatewayRpcTargetSchema, GatewayRpcRequestSchema, GatewayRpcResponseSch
     ];
     for (const wire of wireTargets) {
       const decoded: GatewayRpcTarget = decodeGatewayRpcTarget(wire);
-      expect(encodeGatewayRpcTarget(decoded)).toEqual(wire);
+      expectWireEqual(encodeGatewayRpcTarget(decoded), wire);
     }
   });
 
@@ -173,7 +175,7 @@ describe("GatewayRpcTargetSchema, GatewayRpcRequestSchema, GatewayRpcResponseSch
     const decodedFull: GatewayRpcRequest = decodeGatewayRpcRequest(withOptionals);
     expect(decodedFull.connection).toEqual(Option.some("account.octocat"));
     expect(decodedFull.idempotencyKey).toEqual(Option.some("idem-1"));
-    expect(encodeGatewayRpcRequest(decodedFull)).toEqual(withOptionals);
+    expectWireEqual(encodeGatewayRpcRequest(decodedFull), withOptionals);
 
     const withoutOptionals = {
       version: 1,
@@ -187,7 +189,7 @@ describe("GatewayRpcTargetSchema, GatewayRpcRequestSchema, GatewayRpcResponseSch
     expect(decodedMin.connection).toEqual(Option.none());
     expect(decodedMin.idempotencyKey).toEqual(Option.none());
     const encodedMin = encodeGatewayRpcRequest(decodedMin);
-    expect(encodedMin).toEqual(withoutOptionals);
+    expectWireEqual(encodedMin, withoutOptionals);
     expect(JSON.stringify(encodedMin)).not.toContain("null");
   });
 
@@ -201,7 +203,7 @@ describe("GatewayRpcTargetSchema, GatewayRpcRequestSchema, GatewayRpcResponseSch
     for (const wire of wireResponses) {
       const decoded: GatewayRpcResponse = decodeGatewayRpcResponse(wire);
       const encoded = encodeGatewayRpcResponse(decoded);
-      expect(encoded).toEqual(wire);
+      expectWireEqual(encoded, wire);
       expect(JSON.stringify(encoded)).not.toContain("null");
     }
   });
@@ -212,17 +214,17 @@ describe("ConnectionProjectionRecordSchema, ConnectionProjectionDeltaSchema, and
     const decodedFull: ConnectionProjectionRecord = decodeConnectionProjectionRecord(fullProjectionWire);
     expect(decodedFull.method).toEqual(Option.some("personal-account"));
     expect(decodedFull.expiresAt).toEqual(Option.some(NOW_MS + 3_600_000));
-    expect(encodeConnectionProjectionRecord(decodedFull)).toEqual(fullProjectionWire);
+    expectWireEqual(encodeConnectionProjectionRecord(decodedFull), fullProjectionWire);
 
     const decodedMin: ConnectionProjectionRecord = decodeConnectionProjectionRecord(minimalProjectionWire);
     expect(decodedMin.method).toEqual(Option.none());
     expect(decodedMin.expiresAt).toEqual(Option.none());
     const encodedMin = encodeConnectionProjectionRecord(decodedMin);
-    expect(encodedMin).toEqual(minimalProjectionWire);
+    expectWireEqual(encodedMin, minimalProjectionWire);
     expect(JSON.stringify(encodedMin)).not.toContain("null");
 
     const expiredWire = { ...minimalProjectionWire, status: { _tag: "SignInExpired" } };
-    expect(encodeConnectionProjectionRecord(decodeConnectionProjectionRecord(expiredWire))).toEqual(expiredWire);
+    expectWireEqual(encodeConnectionProjectionRecord(decodeConnectionProjectionRecord(expiredWire)), expiredWire);
   });
 
   test("round-trips upsert, delete, and snapshot ConnectionProjectionDelta variants", () => {
@@ -235,7 +237,7 @@ describe("ConnectionProjectionRecordSchema, ConnectionProjectionDeltaSchema, and
     for (const wire of [upsertDeltaWire, deleteDeltaWire, snapshotDeltaWire, orgWideSnapshotWire]) {
       const decoded: ConnectionProjectionDelta = decodeConnectionProjectionDelta(wire);
       const encoded = encodeConnectionProjectionDelta(decoded);
-      expect(encoded).toEqual(wire);
+      expectWireEqual(encoded, wire);
       expect(JSON.stringify(encoded)).not.toContain("null");
     }
   });
@@ -250,7 +252,7 @@ describe("ConnectionProjectionRecordSchema, ConnectionProjectionDeltaSchema, and
     expect(decodedSnapshotReq.connector).toEqual(Option.none());
     expect(decodedSnapshotReq.sinceSequence).toEqual(Option.none());
     expect(decodedSnapshotReq.limit).toEqual(Option.none());
-    expect(encodeGatewaySyncProjectionRequest(decodedSnapshotReq)).toEqual(snapshotReqWire);
+    expectWireEqual(encodeGatewaySyncProjectionRequest(decodedSnapshotReq), snapshotReqWire);
 
     const deltaReqWire = {
       version: 1,
@@ -262,7 +264,7 @@ describe("ConnectionProjectionRecordSchema, ConnectionProjectionDeltaSchema, and
     };
     const decodedDeltaReq: GatewaySyncProjectionRequest = decodeGatewaySyncProjectionRequest(deltaReqWire);
     expect(decodedDeltaReq.sinceSequence).toEqual(Option.some(7));
-    expect(encodeGatewaySyncProjectionRequest(decodedDeltaReq)).toEqual(deltaReqWire);
+    expectWireEqual(encodeGatewaySyncProjectionRequest(decodedDeltaReq), deltaReqWire);
 
     const syncRespWire = {
       version: 1,
@@ -274,7 +276,7 @@ describe("ConnectionProjectionRecordSchema, ConnectionProjectionDeltaSchema, and
       hasMore: false,
     };
     const decodedResp: GatewaySyncProjectionResponse = decodeGatewaySyncProjectionResponse(syncRespWire);
-    expect(encodeGatewaySyncProjectionResponse(decodedResp)).toEqual(syncRespWire);
+    expectWireEqual(encodeGatewaySyncProjectionResponse(decodedResp), syncRespWire);
   });
 });
 
@@ -291,7 +293,7 @@ describe("Gateway -> Organization callback schemas", () => {
     };
     const decodedWebhook: GatewayEventsCallbackRequest = decodeGatewayEventsCallbackRequest(webhookWire);
     expect(decodedWebhook.connection).toEqual(Option.none());
-    expect(encodeGatewayEventsCallbackRequest(decodedWebhook)).toEqual(webhookWire);
+    expectWireEqual(encodeGatewayEventsCallbackRequest(decodedWebhook), webhookWire);
 
     const pollWire = {
       version: 1,
@@ -305,7 +307,7 @@ describe("Gateway -> Organization callback schemas", () => {
     };
     const decodedPoll: GatewayEventsCallbackRequest = decodeGatewayEventsCallbackRequest(pollWire);
     expect(decodedPoll.connection).toEqual(Option.some("account.octocat"));
-    expect(encodeGatewayEventsCallbackRequest(decodedPoll)).toEqual(pollWire);
+    expectWireEqual(encodeGatewayEventsCallbackRequest(decodedPoll), pollWire);
   });
 
   test("round-trips GatewayProjectionSyncCallbackRequest", () => {
@@ -318,7 +320,7 @@ describe("Gateway -> Organization callback schemas", () => {
       sentAt: NOW_MS,
     };
     const decoded: GatewayProjectionSyncCallbackRequest = decodeGatewayProjectionSyncCallbackRequest(wire);
-    expect(encodeGatewayProjectionSyncCallbackRequest(decoded)).toEqual(wire);
+    expectWireEqual(encodeGatewayProjectionSyncCallbackRequest(decoded), wire);
   });
 
   test("round-trips GatewayPasskeySignCallbackRequest and GatewayPasskeySignCallbackResponse", () => {
@@ -334,7 +336,7 @@ describe("Gateway -> Organization callback schemas", () => {
     };
     const decodedFull: GatewayPasskeySignCallbackRequest = decodeGatewayPasskeySignCallbackRequest(reqFullWire);
     expect(decodedFull.credentialId).toEqual(Option.some("cred-1"));
-    expect(encodeGatewayPasskeySignCallbackRequest(decodedFull)).toEqual(reqFullWire);
+    expectWireEqual(encodeGatewayPasskeySignCallbackRequest(decodedFull), reqFullWire);
 
     const reqMinWire = {
       version: 1,
@@ -347,7 +349,7 @@ describe("Gateway -> Organization callback schemas", () => {
     const decodedMin: GatewayPasskeySignCallbackRequest = decodeGatewayPasskeySignCallbackRequest(reqMinWire);
     expect(decodedMin.connection).toEqual(Option.none());
     expect(decodedMin.credentialId).toEqual(Option.none());
-    expect(encodeGatewayPasskeySignCallbackRequest(decodedMin)).toEqual(reqMinWire);
+    expectWireEqual(encodeGatewayPasskeySignCallbackRequest(decodedMin), reqMinWire);
 
     const signedRespWire = {
       version: 1,
@@ -357,7 +359,7 @@ describe("Gateway -> Organization callback schemas", () => {
       signatureBase64Url: SIGNATURE_B64U,
     };
     const decodedSigned: GatewayPasskeySignCallbackResponse = decodeGatewayPasskeySignCallbackResponse(signedRespWire);
-    expect(encodeGatewayPasskeySignCallbackResponse(decodedSigned)).toEqual(signedRespWire);
+    expectWireEqual(encodeGatewayPasskeySignCallbackResponse(decodedSigned), signedRespWire);
 
     const refusedRespWire = {
       version: 1,
@@ -366,7 +368,7 @@ describe("Gateway -> Organization callback schemas", () => {
       reason: "rpId is not permitted for this connector",
     };
     const decodedRefused: GatewayPasskeySignCallbackResponse = decodeGatewayPasskeySignCallbackResponse(refusedRespWire);
-    expect(encodeGatewayPasskeySignCallbackResponse(decodedRefused)).toEqual(refusedRespWire);
+    expectWireEqual(encodeGatewayPasskeySignCallbackResponse(decodedRefused), refusedRespWire);
   });
 });
 
@@ -385,7 +387,7 @@ describe("RpcCallContextSchema, ConnectorSideEffectsSchema, ConnectorRpcOutcomeS
     };
     const decodedFull: RpcCallContext = decodeRpcCallContext(fullWire);
     expect(decodedFull.method).toEqual(Option.some("personal-account"));
-    expect(encodeRpcCallContext(decodedFull)).toEqual(fullWire);
+    expectWireEqual(encodeRpcCallContext(decodedFull), fullWire);
 
     const minWire = {
       requestId: "ctx-2",
@@ -399,7 +401,7 @@ describe("RpcCallContextSchema, ConnectorSideEffectsSchema, ConnectorRpcOutcomeS
     expect(decodedMin.connection).toEqual(Option.none());
     expect(decodedMin.method).toEqual(Option.none());
     expect(decodedMin.idempotencyKey).toEqual(Option.none());
-    expect(encodeRpcCallContext(decodedMin)).toEqual(minWire);
+    expectWireEqual(encodeRpcCallContext(decodedMin), minWire);
   });
 
   test("round-trips ConnectorSideEffects and ConnectorRpcOutcome variants", () => {
@@ -422,7 +424,7 @@ describe("RpcCallContextSchema, ConnectorSideEffectsSchema, ConnectorRpcOutcomeS
     };
     const decodedEffects: ConnectorSideEffects = decodeConnectorSideEffects(richSideEffectsWire);
     expect(Option.isSome(decodedEffects.markSignInExpired)).toBe(true);
-    expect(encodeConnectorSideEffects(decodedEffects)).toEqual(richSideEffectsWire);
+    expectWireEqual(encodeConnectorSideEffects(decodedEffects), richSideEffectsWire);
 
     const emptySideEffectsWire = {
       projectionDeltas: [],
@@ -439,7 +441,7 @@ describe("RpcCallContextSchema, ConnectorSideEffectsSchema, ConnectorRpcOutcomeS
     for (const wire of outcomes) {
       const decoded: ConnectorRpcOutcome = decodeConnectorRpcOutcome(wire);
       const encoded = encodeConnectorRpcOutcome(decoded);
-      expect(encoded).toEqual(wire);
+      expectWireEqual(encoded, wire);
       expect(JSON.stringify(encoded)).not.toContain("null");
     }
   });
