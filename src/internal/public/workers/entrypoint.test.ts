@@ -696,7 +696,7 @@ describe("defineWorkerConnector end-to-end Gateway <-> Worker integration", () =
       if (decoded.status === "ok") {
         expectEqual(decoded.result, {
           status: "found",
-          resource: { id: "acme/site", name: "site", tokenHint: "gho_in" },
+          resource: { id: "acme/site", name: "Site", tokenHint: "gho_in" },
         });
       }
       expect(harness.stats.lockAcquireCalls).toBe(0);

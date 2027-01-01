@@ -121,12 +121,9 @@ export interface WorkerExternalCall<Token> extends WorkerLocalCall {
 }
 
 /** Handler signature for custom resource operations and `setup` actions. */
-export type WorkerOperationHandler<Call> = (
-  input: Call & OnId & { readonly args: Readonly<Record<string, unknown>> },
-) => Effect.Effect<unknown, SystemError>;
+export type WorkerOperationHandler<Call> = (input: Call & OnId & { readonly args: Readonly<Record<string, unknown>> }) => Effect.Effect<unknown, SystemError>;
 
-/** Resource handler registry for one resource type, parameterized by call context shape. */
-export interface WorkerResourceHandlersFor<Call> extends OptionalKeys<{
+interface WorkerResourceHandlersOptional<Call> {
   readonly create: (input: Call & { readonly spec: unknown }) => Effect.Effect<unknown, SystemError>;
   readonly get: (input: Call & OnId) => Effect.Effect<unknown, SystemError>;
   readonly list: (input: Call & { readonly parent: unknown }) => Effect.Effect<unknown, SystemError>;
@@ -135,7 +132,10 @@ export interface WorkerResourceHandlersFor<Call> extends OptionalKeys<{
   readonly resolve: (input: Call & OnName) => Effect.Effect<SystemResolveResult, SystemError>;
   readonly setup: WorkerOperationHandler<Call>;
   readonly operations: Readonly<Record<string, WorkerOperationHandler<Call>>>;
-}> {}
+}
+
+/** Resource handler registry for one resource type, parameterized by call context shape. */
+export interface WorkerResourceHandlersFor<Call> extends OptionalKeys<WorkerResourceHandlersOptional<Call>> {}
 
 /** External-auth resource handler registry for one resource type. */
 export type WorkerResourceHandlers<Token> = WorkerResourceHandlersFor<WorkerExternalCall<Token>>;
@@ -148,15 +148,17 @@ export type WorkerIssueHandler<Token> = (
   input: WorkerExternalCall<Token> & { readonly grant: SystemIssueGrant; readonly job: Infer<typeof job> },
 ) => Effect.Effect<SystemJobCredential, SystemError>;
 
-/** Shared metadata fields of a Worker connector definition. */
-export interface WorkerConnectorDefinitionBase extends OptionalKeys<{
+interface WorkerConnectorDefinitionBaseOptional {
   /** Optional connector identity declaration (used to derive `connectionOptions` when omitted). */
   readonly declaration: ConnectorIdentity;
   /** Optional explicit connection options (overrides `declaration.signIn` when provided). */
   readonly connectionOptions: ReadonlyArray<ConnectorConnectionOption>;
   /** Resource types served by legacy connections stored without `resources_json`. Defaults to all provider types. */
   readonly legacyResources: ReadonlyArray<ResourceTypeRef>;
-}> {
+}
+
+/** Shared metadata fields of a Worker connector definition. */
+export interface WorkerConnectorDefinitionBase extends OptionalKeys<WorkerConnectorDefinitionBaseOptional> {
   /** Connector system slug (e.g. `"github"`, `"npm"`). */
   readonly system: string;
   /** Resource provider definitions implemented by this Worker connector. */
@@ -181,11 +183,13 @@ export interface LocalWorkerConnectorDefinition extends WorkerConnectorDefinitio
 /** Runtime-neutral Cloudflare Workers connector configuration supporting external-auth and local modes. */
 export type WorkerConnectorDefinition<Token = never> = ExternalWorkerConnectorDefinition<Token> | LocalWorkerConnectorDefinition;
 
-/** Optional shared dependencies for {@link createWorkerConnectorDispatcher}. */
-export interface WorkerConnectorCommonDeps extends OptionalKeys<{
+interface WorkerConnectorCommonDepsOptional {
   /** Clock and retry timing overrides (defaults to {@link DEFAULT_REFRESH_TIMING}). */
   readonly timing: RefreshTiming;
-}> {}
+}
+
+/** Optional shared dependencies for {@link createWorkerConnectorDispatcher}. */
+export interface WorkerConnectorCommonDeps extends OptionalKeys<WorkerConnectorCommonDepsOptional> {}
 
 /** Runtime-backed dependencies that instantiate {@link createWorkerConnectionRuntime} internally. */
 export interface WorkerConnectorRuntimeDeps extends WorkerConnectorCommonDeps {
@@ -204,13 +208,15 @@ export interface WorkerConnectorPortsDeps extends WorkerConnectorCommonDeps {
 /** Dependencies accepted by {@link createWorkerConnectorDispatcher}. */
 export type WorkerConnectorDispatcherDeps = WorkerConnectorRuntimeDeps | WorkerConnectorPortsDeps;
 
-/** Optional configuration for {@link createWorkerConnectorFetchHandler}. */
-export interface WorkerConnectorFetchHandlerDeps extends OptionalKeys<{
+interface WorkerConnectorFetchHandlerDepsOptional {
   /** Internal Service Binding pathname. Defaults to `"/rpc"`. */
   readonly expectedPath: string;
   /** Maximum JSON body size in bytes. Defaults to `262_144` (256 KiB). */
   readonly maxBodyBytes: number;
-}> {}
+}
+
+/** Optional configuration for {@link createWorkerConnectorFetchHandler}. */
+export interface WorkerConnectorFetchHandlerDeps extends OptionalKeys<WorkerConnectorFetchHandlerDepsOptional> {}
 
 /** Validated Worker connector handle returned by {@link defineWorkerConnector}. */
 export interface DefinedWorkerConnector<Token> {
@@ -403,7 +409,7 @@ interface ResolvedListing {
   readonly reach: string;
 }
 
-function listingOf(type: ResourceTypeDefinition, asked: Infer<ResourceTypeDefinition["parent"]>): Option.Option<ResolvedListing> {
+function listingOf(type: ResourceTypeDefinition, asked: unknown): Option.Option<ResolvedListing> {
   const { listedIn } = type;
   if (listedIn === "everything") return Option.some({ parent: asked, reach: REACH_EVERYTHING });
   return Option.flatMap(safe(listedIn.id, listedIn.readId(asked)), (place) => {
