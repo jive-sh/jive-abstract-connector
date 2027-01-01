@@ -28,6 +28,9 @@ export const {
   recordSetupStep,
   configurePasskeySigner,
   passkeySignerOf,
+  enableResources,
+  inspectForEnable,
+  applyEnabledResources,
 } = connector.connection;
 
 export const connectShared: typeof connector.connection.connectShared = connector.connection.connectShared;

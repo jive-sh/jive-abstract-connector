@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { internalMutationGeneric } from "convex/server";
 import { type PropertyValidators, v } from "convex/values";
-import { Array as Arr, Effect, Option, Schema, Struct, flow } from "effect";
+import { Array as Arr, Effect, Option, Record, Schema, Struct, flow } from "effect";
 import { OPERATION_DEFAULTS, type ProviderDefinition, segmentedId } from "jive-abstract-resource-provider";
 import {
   JOB,
@@ -488,7 +488,7 @@ describe("an id", () => {
     "acme/a%2fb",
     "acme\\site",
     "acme/si te",
-    "acme/site\u0000",
+    "acme/site^@",
     "acme/*",
     "*",
     " *",
@@ -1652,7 +1652,7 @@ describe("resolve and opaque immutable IDs", () => {
     ).connection;
     const denied = await rt.action(action("repositories:get"), { connection: trackerOnly, organization: "tracker-org", id: "999" });
     expect(denied).toEqual({ status: "refused", reason: "Repositories isn't enabled on this connection" });
-    for (const bad of ["../bad", "a?b", "a#b", "", "*", "a b", "a\\b", "a\u0000b", "a".repeat(257)]) {
+    for (const bad of ["../bad", "a?b", "a#b", "", "*", "a b", "a\\b", "a^@b", "a".repeat(257)]) {
       expect(await getRepo(bad)).toEqual({ status: "refused", reason: "that is no repository id" });
     }
     expect(seen).toEqual([]);
@@ -1660,5 +1660,572 @@ describe("resolve and opaque immutable IDs", () => {
     // Without system.resolve, opaque ID "999" is still strictly refused by default sampleSystem.
     const defaultId = await connect();
     expect(await get(defaultId, "999")).toEqual({ status: "refused", reason: "that is no repository id" });
+  });
+});
+
+describe("connection.enableResources", () => {
+  const ScopedBlob = Schema.fromJsonString(Schema.Struct({ token: Schema.String, scopes: Schema.Array(Schema.String) }));
+  const scopedBlob = (scopes: ReadonlyArray<string>, token = sampleToken): string => JSON.stringify({ token, scopes });
+
+  const makeScopedConnector = (
+    input: {
+      readonly grantedScopes?: ReadonlyArray<string>;
+      readonly coversOf?: (arg: { readonly blob: string; readonly maybeMethod: Option.Option<string> }) => ReadonlyArray<{
+        readonly provider: string;
+        readonly resourceType: string;
+      }>;
+      readonly omitCoversOf?: boolean;
+      readonly credentialFor?: typeof sampleSystem.credentialFor;
+      readonly connectionOptions?: ReadonlyArray<{
+        readonly id: string;
+        readonly label: string;
+        readonly description: string;
+        readonly declaration: { readonly inputs: ReadonlyArray<never>; readonly steps: ReadonlyArray<{ readonly kind: "done" }> };
+      }>;
+    } = {},
+  ) => {
+    const defaultCoversOf = ({ blob }: { readonly blob: string; readonly maybeMethod: Option.Option<string> }) => {
+      const { scopes } = Schema.decodeUnknownSync(ScopedBlob)(blob);
+      const covered: Array<{ readonly provider: string; readonly resourceType: string }> = [];
+      if (scopes.includes("repo")) covered.push(REPOSITORIES);
+      if (scopes.includes("issues")) covered.push(ISSUE_TRACKERS);
+      return covered;
+    };
+    const grantedScopes = Option.getOrElse(Option.fromUndefinedOr(input.grantedScopes), () => ["repo", "issues"]);
+    const baseSystem = {
+      ...sampleSystem,
+      tokenOf: (blob: string) => Schema.decodeUnknownSync(ScopedBlob)(blob).token,
+      credentialFor: Option.getOrElse(Option.fromUndefinedOr(input.credentialFor), () => sampleSystem.credentialFor),
+      exchange: ({ requested }: { readonly blob: string; readonly requested: ReadonlyArray<{ readonly provider: string; readonly resourceType: string }> }) =>
+        Effect.succeed({
+          credential: { blob: scopedBlob(grantedScopes), maybeExpiresAt: Option.none(), refreshable: false },
+          account: { id: "scoped-account", name: "Scoped" },
+          covers: requested,
+        }),
+    };
+    const system = Option.contains(Option.fromUndefinedOr(input.omitCoversOf), true)
+      ? baseSystem
+      : {
+          ...baseSystem,
+          coversOf: Option.getOrElse(Option.fromUndefinedOr(input.coversOf), () => defaultCoversOf),
+        };
+    const maybeOptions = Option.fromUndefinedOr(input.connectionOptions);
+    const connector = Option.isSome(maybeOptions)
+      ? defineConnector({ providers: [sampleHost], system, connectionOptions: maybeOptions.value, requireAccountActivation: () => false })
+      : defineConnector({ providers: [sampleHost], system, requireAccountActivation: () => false });
+    return {
+      connector,
+      backend: () =>
+        startBackend({
+          "/convex/connection.ts": async () => connector.connection,
+          "/convex/repositories.ts": async () => connector.resourceType("repository"),
+          "/convex/issueTrackers.ts": async () => connector.resourceType("issueTracker"),
+        }),
+    };
+  };
+
+  test("enables covered resource types without OAuth re-auth or network calls and unblocks resource calls", async () => {
+    const { backend } = makeScopedConnector({ grantedScopes: ["repo", "issues"] });
+    const bt = backend();
+    const id = await callsOn(bt).connect("lasting", { requested: [REPOSITORIES] });
+
+    expect(await bt.action(action("issueTrackers:get"), { connection: id, organization: ORGANIZATION, id: "acme" })).toEqual({
+      status: "refused",
+      reason: "Issue trackers isn't enabled on this connection",
+    });
+    expect(calls).toEqual([]);
+
+    const enabled = await bt.action(action("connection:enableResources"), {
+      connection: id,
+      organization: ORGANIZATION,
+      resources: [ISSUE_TRACKERS],
+    });
+    expect(enabled).toEqual({
+      status: "enabled",
+      resources: [REPOSITORIES, ISSUE_TRACKERS],
+      added: [ISSUE_TRACKERS],
+    });
+    expect(calls).toEqual([]);
+    expect(exchanges).toEqual([]);
+    expect(await bt.query(query("connection:forOrganization"), { organization: ORGANIZATION })).toMatchObject([
+      { connection: id, resources: [REPOSITORIES, ISSUE_TRACKERS] },
+    ]);
+    expect(await bt.action(action("issueTrackers:get"), { connection: id, organization: ORGANIZATION, id: "acme" })).toEqual({
+      status: "found",
+      resource: { id: "acme" },
+    });
+  });
+
+  test("returns reauthRequired and leaves resources untouched when the stored credential does not cover requested types", async () => {
+    const { backend } = makeScopedConnector({ grantedScopes: ["repo"] });
+    const bt = backend();
+    const id = await callsOn(bt).connect("lasting", { requested: [REPOSITORIES] });
+
+    const reply = await bt.action(action("connection:enableResources"), {
+      connection: id,
+      organization: ORGANIZATION,
+      resources: [ISSUE_TRACKERS],
+    });
+    expect(reply).toEqual({
+      status: "reauthRequired",
+      missing: [ISSUE_TRACKERS],
+      request: { scopes: ["repo", "issues"], parameters: {} },
+      warning: "The sample credential can change repository and issueTracker.",
+    });
+    expect((await callsOn(bt).stored()).resources).toEqual([REPOSITORIES]);
+    expect(await bt.action(action("issueTrackers:get"), { connection: id, organization: ORGANIZATION, id: "acme" })).toEqual({
+      status: "refused",
+      reason: "Issue trackers isn't enabled on this connection",
+    });
+  });
+
+  test("refuses atomically without partial enable when only a subset of requested types is covered", async () => {
+    const orgId = segmentedId({ parts: [{ name: "organization", allowed: /^[A-Za-z0-9-]+$/ }], ignoresCase: true, reach: "organization" });
+    const threeTypeProvider = {
+      kind: "sample-host",
+      resourceTypes: {
+        ...sampleHost.resourceTypes,
+        wiki: {
+          ...sampleHost.resourceTypes.issueTracker,
+          module: "wikis",
+          label: "Wikis",
+          description: "Organization wikis",
+          id: orgId,
+        },
+      },
+    } as const;
+    const WIKIS = { provider: "sample-host", resourceType: "wiki" } as const;
+    const scopeMap: Readonly<Record<string, ReadonlyArray<string>>> = {
+      repository: ["repo"],
+      issueTracker: ["issues"],
+      wiki: ["wiki"],
+    };
+    const connector = defineConnector({
+      providers: [threeTypeProvider],
+      system: {
+        ...sampleSystem,
+        tokenOf: (blob) => Schema.decodeUnknownSync(ScopedBlob)(blob).token,
+        credentialFor: ({ requested }) => ({
+          request: { scopes: requested.flatMap(({ resourceType }) => Option.getOrElse(Record.get(scopeMap, resourceType), () => [])), parameters: {} },
+          warning: `Can access ${requested.map(({ resourceType }) => resourceType).join(", ")}.`,
+        }),
+        exchange: ({ requested }) =>
+          Effect.succeed({
+            credential: { blob: scopedBlob(["repo", "issues"]), maybeExpiresAt: Option.none(), refreshable: false },
+            account: { id: "atomic-acct", name: "Atomic" },
+            covers: requested,
+          }),
+        coversOf: ({ blob }) => {
+          const { scopes } = Schema.decodeUnknownSync(ScopedBlob)(blob);
+          const covered: Array<{ readonly provider: string; readonly resourceType: string }> = [];
+          if (scopes.includes("repo")) covered.push(REPOSITORIES);
+          if (scopes.includes("issues")) covered.push(ISSUE_TRACKERS);
+          if (scopes.includes("wiki")) covered.push(WIKIS);
+          return covered;
+        },
+        resources: {
+          ...sampleSystem.resources,
+          wiki: sampleSystem.resources.issueTracker,
+        },
+      },
+      requireAccountActivation: () => false,
+    });
+    const bt = startBackend({
+      "/convex/connection.ts": async () => connector.connection,
+      "/convex/repositories.ts": async () => connector.resourceType("repository"),
+      "/convex/issueTrackers.ts": async () => connector.resourceType("issueTracker"),
+    });
+    const id = await callsOn(bt).connect("lasting", { requested: [REPOSITORIES] });
+
+    const reply = await bt.action(action("connection:enableResources"), {
+      connection: id,
+      organization: ORGANIZATION,
+      resources: [ISSUE_TRACKERS, WIKIS],
+    });
+    expect(reply).toEqual({
+      status: "reauthRequired",
+      missing: [WIKIS],
+      request: { scopes: ["repo", "issues", "wiki"], parameters: {} },
+      warning: "Can access repository, issueTracker, wiki.",
+    });
+    // Atomic all-or-nothing: ISSUE_TRACKERS was covered, yet must NOT be partially enabled.
+    expect((await callsOn(bt).stored()).resources).toEqual([REPOSITORIES]);
+  });
+
+  test("fails closed to reauthRequired when coversOf is omitted on an external-auth connector", async () => {
+    const id = await connect();
+    const reply = await t.action(action("connection:enableResources"), {
+      connection: id,
+      organization: ORGANIZATION,
+      resources: [ISSUE_TRACKERS],
+    });
+    expect(reply).toEqual({
+      status: "reauthRequired",
+      missing: [ISSUE_TRACKERS],
+      request: { scopes: ["repo", "issues"], parameters: {} },
+      warning: "The sample credential can change repository and issueTracker.",
+    });
+    expect((await callsOn(t).stored()).resources).toEqual([REPOSITORIES]);
+  });
+
+  test("prevents scope-definition drift from falsely enabling resources not actually granted in the sealed blob", async () => {
+    // Even if a newer release widens repository's declared scopes to ["repo", "issues"] (making it appear to cover issueTracker),
+    // the stored blob only actually holds ["repo"], so coversOf must deny enabling issueTracker.
+    const { backend } = makeScopedConnector({
+      grantedScopes: ["repo"],
+      credentialFor: ({ requested }) => ({
+        request: {
+          scopes: requested.some(({ resourceType }) => resourceType === "repository") ? ["repo", "issues"] : ["issues"],
+          parameters: {},
+        },
+        warning: "Drifted scope definition.",
+      }),
+    });
+    const bt = backend();
+    const id = await callsOn(bt).connect("lasting", { requested: [REPOSITORIES] });
+
+    const reply = await bt.action(action("connection:enableResources"), {
+      connection: id,
+      organization: ORGANIZATION,
+      resources: [ISSUE_TRACKERS],
+    });
+    expect(reply).toEqual({
+      status: "reauthRequired",
+      missing: [ISSUE_TRACKERS],
+      request: { scopes: ["repo", "issues"], parameters: {} },
+      warning: "Drifted scope definition.",
+    });
+    expect((await callsOn(bt).stored()).resources).toEqual([REPOSITORIES]);
+  });
+
+  test("requires re-auth when credentialFor parameters differ even if coversOf covers every requested type", async () => {
+    let mismatch = true;
+    const { backend } = makeScopedConnector({
+      grantedScopes: ["repo", "issues"],
+      credentialFor: ({ requested }) => ({
+        request: {
+          scopes: requested.map(({ resourceType }) => (resourceType === "repository" ? "repo" : "issues")),
+          parameters: mismatch && requested.some(({ resourceType }) => resourceType === "issueTracker") ? { audience: "v2" } : { audience: "v1" },
+        },
+        warning: "Parameterized credential.",
+      }),
+    });
+    const bt = backend();
+    const id = await callsOn(bt).connect("lasting", { requested: [REPOSITORIES] });
+
+    expect(
+      await bt.action(action("connection:enableResources"), {
+        connection: id,
+        organization: ORGANIZATION,
+        resources: [ISSUE_TRACKERS],
+      }),
+    ).toEqual({
+      status: "reauthRequired",
+      missing: [ISSUE_TRACKERS],
+      request: { scopes: ["repo", "issues"], parameters: { audience: "v2" } },
+      warning: "Parameterized credential.",
+    });
+    expect((await callsOn(bt).stored()).resources).toEqual([REPOSITORIES]);
+
+    mismatch = false;
+    expect(
+      await bt.action(action("connection:enableResources"), {
+        connection: id,
+        organization: ORGANIZATION,
+        resources: [ISSUE_TRACKERS],
+      }),
+    ).toEqual({
+      status: "enabled",
+      resources: [REPOSITORIES, ISSUE_TRACKERS],
+      added: [ISSUE_TRACKERS],
+    });
+  });
+
+  test("is idempotent without opening credentials, validates input resources, and passes maybeMethod to coversOf", async () => {
+    const seenMethods: Array<Option.Option<string>> = [];
+    const { backend } = makeScopedConnector({
+      grantedScopes: ["repo", "issues"],
+      connectionOptions: [
+        { id: "personal-account", label: "Personal", description: "Personal", declaration: { inputs: [], steps: [{ kind: "done" }] } },
+        { id: "jive-app", label: "App", description: "App", declaration: { inputs: [], steps: [{ kind: "done" }] } },
+      ],
+      coversOf: ({ blob, maybeMethod }) => {
+        seenMethods.push(maybeMethod);
+        const { scopes } = Schema.decodeUnknownSync(ScopedBlob)(blob);
+        return scopes.includes("issues") ? [REPOSITORIES, ISSUE_TRACKERS] : [REPOSITORIES];
+      },
+    });
+    const bt = backend();
+    const id = await callsOn(bt).connect("lasting", { requested: [REPOSITORIES], method: "jive-app" });
+
+    // Input validation refuses empty, unknown, and duplicate resource lists.
+    expect(await bt.action(action("connection:enableResources"), { connection: id, organization: ORGANIZATION, resources: [] })).toEqual({
+      status: "refused",
+      reason: "a sign-in requests at least one resource type",
+    });
+    expect(
+      await bt.action(action("connection:enableResources"), {
+        connection: id,
+        organization: ORGANIZATION,
+        resources: [{ provider: "sample-host", resourceType: "wiki" }],
+      }),
+    ).toMatchObject({ status: "refused" });
+    expect(
+      await bt.action(action("connection:enableResources"), {
+        connection: id,
+        organization: ORGANIZATION,
+        resources: [REPOSITORIES, REPOSITORIES],
+      }),
+    ).toEqual({ status: "refused", reason: "a resource type is requested more than once" });
+
+    // Idempotent no-op when already enabled does not open the credential or call coversOf.
+    const maybePreviousKey = Option.fromUndefinedOr(process.env["CONNECTION_KEY"]);
+    delete process.env["CONNECTION_KEY"];
+    try {
+      expect(
+        await bt.action(action("connection:enableResources"), {
+          connection: id,
+          organization: ORGANIZATION,
+          resources: [REPOSITORIES],
+        }),
+      ).toEqual({ status: "enabled", resources: [REPOSITORIES], added: [] });
+      expect(seenMethods).toEqual([]);
+    } finally {
+      if (Option.isSome(maybePreviousKey)) process.env["CONNECTION_KEY"] = maybePreviousKey.value;
+      else delete process.env["CONNECTION_KEY"];
+    }
+
+    // Enabling a new resource forwards maybeMethod = Option.some("jive-app") to coversOf.
+    expect(
+      await bt.action(action("connection:enableResources"), {
+        connection: id,
+        organization: ORGANIZATION,
+        resources: [ISSUE_TRACKERS],
+      }),
+    ).toEqual({ status: "enabled", resources: [REPOSITORIES, ISSUE_TRACKERS], added: [ISSUE_TRACKERS] });
+    expect(seenMethods).toEqual([Option.some("jive-app")]);
+  });
+
+  test("handles legacy connections stored without a resources field using legacyResources", async () => {
+    const { backend } = makeScopedConnector({ grantedScopes: ["repo", "issues"] });
+    const bt = backend();
+    const id = await callsOn(bt).connect("lasting", { requested: [REPOSITORIES] });
+    await bt.run(async ({ db }) => {
+      for (const row of await db.query("connections").withIndex("by_creation_time").take(16)) {
+        await db.replace(row._id, Struct.omit(row, ["_id", "_creationTime", "resources"]));
+      }
+    });
+    expect("resources" in (await callsOn(bt).stored())).toBe(false);
+
+    // Already in legacyResources -> idempotent no-op.
+    expect(await bt.action(action("connection:enableResources"), { connection: id, organization: ORGANIZATION, resources: [REPOSITORIES] })).toEqual({
+      status: "enabled",
+      resources: [REPOSITORIES],
+      added: [],
+    });
+
+    // Adding a covered type patches resources to legacyResources U added.
+    expect(await bt.action(action("connection:enableResources"), { connection: id, organization: ORGANIZATION, resources: [ISSUE_TRACKERS] })).toEqual({
+      status: "enabled",
+      resources: [REPOSITORIES, ISSUE_TRACKERS],
+      added: [ISSUE_TRACKERS],
+    });
+    expect((await callsOn(bt).stored()).resources).toEqual([REPOSITORIES, ISSUE_TRACKERS]);
+  });
+
+  test("never silently enables on an expired sign-in even when coversOf covers the resources or they are already enabled", async () => {
+    let coversCalls = 0;
+    const { backend } = makeScopedConnector({
+      grantedScopes: ["repo", "issues"],
+      coversOf: () => {
+        coversCalls += 1;
+        return [REPOSITORIES, ISSUE_TRACKERS];
+      },
+    });
+    const bt = backend();
+    const id = await callsOn(bt).connect("lasting", { requested: [REPOSITORIES] });
+    const row = await callsOn(bt).stored();
+    await bt.mutation(mutation("connection:expireSignIn"), { connection: id, was: row.sealed });
+
+    expect(await bt.action(action("connection:enableResources"), { connection: id, organization: ORGANIZATION, resources: [ISSUE_TRACKERS] })).toEqual({
+      status: "reauthRequired",
+      missing: [ISSUE_TRACKERS],
+      request: { scopes: ["repo", "issues"], parameters: {} },
+      warning: "The sample credential can change repository and issueTracker.",
+    });
+    expect(await bt.action(action("connection:enableResources"), { connection: id, organization: ORGANIZATION, resources: [REPOSITORIES] })).toEqual({
+      status: "reauthRequired",
+      missing: [REPOSITORIES],
+      request: { scopes: ["repo"], parameters: {} },
+      warning: "The sample credential can change repository.",
+    });
+    expect(coversCalls).toBe(0);
+    expect((await callsOn(bt).stored()).resources).toEqual([REPOSITORIES]);
+  });
+
+  test("enforces CAS (was === sealed) on applyEnabledResources against concurrent reconnects and deletes", async () => {
+    const { connector } = makeScopedConnector({ grantedScopes: ["repo", "issues"] });
+    let raceMode: "none" | "replace" | "delete" = "none";
+    const racingConnection = {
+      ...connector.connection,
+      applyEnabledResources: internalMutationGeneric({
+        args: {
+          connection: v.string(),
+          organization: v.string(),
+          was: v.string(),
+          resources: v.array(v.object({ provider: v.string(), resourceType: v.string() })),
+        },
+        returns: v.union(v.literal("applied"), v.literal("replaced"), v.literal("missing")),
+        handler: async (ctx, args) => {
+          const maybeId = Option.fromNullOr(ctx.db.normalizeId("connections", args.connection));
+          if (Option.isSome(maybeId)) {
+            if (raceMode === "replace") {
+              await ctx.db.patch(maybeId.value, { sealed: "concurrent-narrower-reconnect-sealed", resources: [REPOSITORIES] });
+            } else if (raceMode === "delete") {
+              await ctx.db.delete(maybeId.value);
+            }
+          }
+          const maybeFound = Option.isSome(maybeId) ? Option.fromNullOr(await ctx.db.get(maybeId.value)) : Option.none();
+          if (Option.isNone(maybeFound)) return "missing" as const;
+          if (maybeFound.value["organization"] !== args.organization) return "missing" as const;
+          if (maybeFound.value["sealed"] !== args.was) return "replaced" as const;
+          await ctx.db.patch(maybeFound.value._id, { resources: args.resources });
+          return "applied" as const;
+        },
+      }),
+    };
+    const bt = startBackend({ "/convex/connection.ts": async () => racingConnection });
+    const id = await callsOn(bt).connect("lasting", { requested: [REPOSITORIES] });
+
+    // Direct CAS checks on the real mutation.
+    const directBt = startBackend({ "/convex/connection.ts": async () => connector.connection });
+    const directId = await callsOn(directBt).connect("lasting", { requested: [REPOSITORIES] });
+    expect(
+      await directBt.mutation(mutation("connection:applyEnabledResources"), {
+        connection: directId,
+        organization: ORGANIZATION,
+        was: "stale-sealed-value",
+        resources: [REPOSITORIES, ISSUE_TRACKERS],
+      }),
+    ).toBe("replaced");
+    expect(
+      await directBt.mutation(mutation("connection:applyEnabledResources"), {
+        connection: directId,
+        organization: "other-org",
+        was: (await callsOn(directBt).stored()).sealed,
+        resources: [REPOSITORIES, ISSUE_TRACKERS],
+      }),
+    ).toBe("missing");
+    expect((await callsOn(directBt).stored()).resources).toEqual([REPOSITORIES]);
+
+    // End-to-end race: concurrent reconnect replaces sealed before CAS apply.
+    raceMode = "replace";
+    expect(await bt.action(action("connection:enableResources"), { connection: id, organization: ORGANIZATION, resources: [ISSUE_TRACKERS] })).toEqual({
+      status: "refused",
+      reason: "the connection was replaced while enabling resource types",
+    });
+    expect((await callsOn(bt).stored()).resources).toEqual([REPOSITORIES]);
+
+    // End-to-end race: concurrent delete removes row before CAS apply.
+    raceMode = "delete";
+    expect(await bt.action(action("connection:enableResources"), { connection: id, organization: ORGANIZATION, resources: [ISSUE_TRACKERS] })).toEqual({
+      status: "missing",
+    });
+  });
+
+  test("isolates unrelated orgs as missing and restricts shared connections to their owner", async () => {
+    const { backend } = makeScopedConnector({ grantedScopes: ["repo", "issues"] });
+    const bt = backend();
+
+    expect(await bt.action(action("connection:enableResources"), { connection: "nonexistent", organization: ORGANIZATION, resources: [ISSUE_TRACKERS] })).toEqual(
+      { status: "missing" },
+    );
+
+    const ownedId = await callsOn(bt).connect("lasting", { requested: [REPOSITORIES] });
+    expect(await bt.action(action("connection:enableResources"), { connection: ownedId, organization: "other-org", resources: [ISSUE_TRACKERS] })).toEqual({
+      status: "missing",
+    });
+
+    const sharedId = connectedIn(
+      await callsOn(bt).share("shared", [{ organization: "tenant-org", reach: ["acme"] }], "alice"),
+    ).connection;
+    // Unrelated organization gets missing (no existence oracle).
+    expect(await bt.action(action("connection:enableResources"), { connection: sharedId, organization: "stranger-org", resources: [ISSUE_TRACKERS] })).toEqual({
+      status: "missing",
+    });
+    // Non-owner tenant using the shared connection is explicitly refused and cannot mutate shared resources.
+    expect(await bt.action(action("connection:enableResources"), { connection: sharedId, organization: "tenant-org", resources: [ISSUE_TRACKERS] })).toEqual({
+      status: "refused",
+      reason: "only the owner of a shared connection can enable additional resource types",
+    });
+    expect(await bt.action(action("issueTrackers:get"), { connection: sharedId, organization: "tenant-org", id: "acme" })).toEqual({
+      status: "refused",
+      reason: "Issue trackers isn't enabled on this connection",
+    });
+
+    // The shared connection's owner ("account:alice") succeeds and enables issueTracker for the shared connection.
+    expect(
+      await bt.action(action("connection:enableResources"), { connection: sharedId, organization: "account:alice", resources: [ISSUE_TRACKERS] }),
+    ).toEqual({
+      status: "enabled",
+      resources: [REPOSITORIES, ISSUE_TRACKERS],
+      added: [ISSUE_TRACKERS],
+    });
+    expect(await bt.action(action("issueTrackers:get"), { connection: sharedId, organization: "tenant-org", id: "acme" })).toEqual({
+      status: "found",
+      resource: { id: "acme" },
+    });
+  });
+
+  test("scrubs secrets when coversOf throws or returns secret-bearing or malformed replies, and filters unknown types", async () => {
+    let mode: "throw" | "leak" | "malformed" | "bytes" | "unknown" = "throw";
+    const { backend } = makeScopedConnector({
+      grantedScopes: ["repo", "issues"],
+      coversOf: ({ blob }) => {
+        if (mode === "throw") throw new Error(`parse failed on ${blob}`);
+        if (mode === "leak") return [{ provider: `leaked-${sampleToken}`, resourceType: "issueTracker" }];
+        if (mode === "malformed") return untyped("not-an-array");
+        if (mode === "bytes") return untyped([{ provider: new Uint8Array([1, 2]), resourceType: "issueTracker" }]);
+        return [REPOSITORIES, ISSUE_TRACKERS, { provider: "other-provider", resourceType: "unknownType" }];
+      },
+    });
+    const bt = backend();
+    const id = await callsOn(bt).connect("lasting", { requested: [REPOSITORIES] });
+
+    const thrownReply = await bt.action(action("connection:enableResources"), {
+      connection: id,
+      organization: ORGANIZATION,
+      resources: [ISSUE_TRACKERS],
+    });
+    expect(thrownReply).toEqual({ status: "refused", reason: "checking credential coverage failed" });
+    expect(JSON.stringify(thrownReply)).not.toContain(sampleToken);
+
+    mode = "leak";
+    const leakedReply = await bt.action(action("connection:enableResources"), {
+      connection: id,
+      organization: ORGANIZATION,
+      resources: [ISSUE_TRACKERS],
+    });
+    expect(leakedReply).toEqual({ status: "refused", reason: "checking credential coverage gave an answer that can't be returned" });
+    expect(JSON.stringify(leakedReply)).not.toContain(sampleToken);
+
+    mode = "malformed";
+    expect(await bt.action(action("connection:enableResources"), { connection: id, organization: ORGANIZATION, resources: [ISSUE_TRACKERS] })).toEqual({
+      status: "refused",
+      reason: "checking credential coverage gave an answer that can't be returned",
+    });
+
+    mode = "bytes";
+    expect(await bt.action(action("connection:enableResources"), { connection: id, organization: ORGANIZATION, resources: [ISSUE_TRACKERS] })).toEqual({
+      status: "refused",
+      reason: "checking credential coverage gave an answer that can't be returned",
+    });
+
+    mode = "unknown";
+    expect(await bt.action(action("connection:enableResources"), { connection: id, organization: ORGANIZATION, resources: [ISSUE_TRACKERS] })).toEqual({
+      status: "enabled",
+      resources: [REPOSITORIES, ISSUE_TRACKERS],
+      added: [ISSUE_TRACKERS],
+    });
   });
 });

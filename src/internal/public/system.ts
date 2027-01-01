@@ -350,6 +350,16 @@ interface BeforeEndHandler<Token> {
   readonly beforeEnd: (input: Pick<SystemCall<Token>, "ctx" | "connection" | "token">) => Effect.Effect<void, SystemFailure>;
 }
 
+interface CoversOfHandler {
+  /**
+   * Optional pure inspector returning the resource types strictly covered by the credential's already-granted scopes or
+   * permissions, decoded solely from `blob` (no network call). Used by `connection.enableResources` to enable newly
+   * added resource types on an existing connection without OAuth re-auth. When omitted, `connection.enableResources`
+   * fails closed to `reauthRequired`.
+   */
+  readonly coversOf: (input: { readonly blob: string; readonly maybeMethod: Option.Option<string> }) => ReadonlyArray<ResourceTypeRef>;
+}
+
 interface ReceiveWebhookHandler {
   /**
    * Optional inbound webhook receiver invoked by `events.receive`. Verifies provider-specific symmetric signatures (e.g.
@@ -381,7 +391,7 @@ export interface ConnectorSystem<
   Providers extends ReadonlyArray<ProviderDefinition>,
   Token,
   DataModel extends GenericDataModel = ConnectorDataModel,
-> extends OptionalKeys<EventHandlers<SystemCall<Token>> & BeforeEndHandler<Token>> {
+> extends OptionalKeys<EventHandlers<SystemCall<Token>> & BeforeEndHandler<Token> & CoversOfHandler> {
   /** The system's name, as a connection records it: "github". */
   readonly system: string;
   /**

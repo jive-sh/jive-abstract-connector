@@ -1,16 +1,18 @@
 import type { DataModelFromSchemaDefinition, FunctionReference, RegisteredAction, RegisteredMutation, RegisteredQuery, SchemaDefinition } from "convex/server";
 import type { Infer, ObjectType, VLiteral, VNull, VObject, VRecord, VString, v } from "convex/values";
-import type { Effect } from "effect";
+import type { Effect, Option } from "effect";
 import type { ComponentApi as TemplateComponentApi } from "../../template/src/component/_generated/component";
 import type { sampleHost } from "../../testing/sample/system";
 import type {
   ConnectorComponentApi,
   ConnectorConnectionApi,
+  ConnectorSystem,
   LocalConnectorSystem,
   LocalSystemResource,
   OnName,
   OPERATION_DEFAULTS,
   ResourceTypeApi,
+  ResourceTypeRef,
   SETUP_DEFAULTS,
   SystemCall,
   SystemError,
@@ -95,6 +97,18 @@ export type SetupStepsIsOptionalOnConnectorConnectionApi = Check<
 >;
 export type TemplateSetupStepsMatchesConnectorConnectionApi = Check<
   Equal<TemplateComponentApi<"resource">["connection"]["setupSteps"], Required<ConnectorConnectionApi<"resource">>["setupSteps"]>
+>;
+export type EnableResourcesIsOptionalOnConnectorConnectionApi = Check<
+  Record<never, never> extends Pick<ConnectorConnectionApi<"resource">, "enableResources"> ? true : false
+>;
+export type TemplateEnableResourcesMatchesConnectorConnectionApi = Check<
+  Equal<TemplateComponentApi<"resource">["connection"]["enableResources"], Required<ConnectorConnectionApi<"resource">>["enableResources"]>
+>;
+export type ConnectorSystemHasOptionalCoversOf = Check<
+  Equal<
+    Required<ConnectorSystem<readonly [typeof sampleHost], string>>["coversOf"],
+    (input: { readonly blob: string; readonly maybeMethod: Option.Option<string> }) => ReadonlyArray<ResourceTypeRef>
+  >
 >;
 export type ConnectorContractHasTheConnectorsConnectionApi = Check<Equal<Component["connection"], ConnectorConnectionApi<"resource">>>;
 export type ConnectorConnectionHasNoOffers = Check<Equal<"offers" extends keyof ConnectorConnectionApi<"resource"> ? true : false, false>>;

@@ -180,6 +180,8 @@ export {
   clearGrantsResult,
   connectionIssueArgs,
   connectionRequestArgs,
+  enableResourcesArgs,
+  enableResourcesResult,
   issueGrant,
   pollEventsArgs,
   pollEventsResult,

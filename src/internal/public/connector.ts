@@ -69,6 +69,8 @@ import {
   connectionImportArgs,
   connectionIssueArgs,
   connectionRequestArgs,
+  enableResourcesArgs,
+  enableResourcesResult,
   isAtCreationParent,
   pollEventsArgs,
   pollEventsResult,
@@ -199,6 +201,25 @@ const statusResult = v.union(
 );
 const expireSignInArgs = v.object({ connection, was: v.string() });
 const setupStepArgs = v.object({ connection, organization: v.string(), step: v.string() });
+const inspectForEnableArgs = v.object({ connection, organization: v.string() });
+const inspectForEnableResult = v.union(
+  v.object({
+    status: v.literal("found"),
+    connection: sealedConnection,
+    enabled: v.array(resourceTypeRef),
+    method: v.optional(v.string()),
+    signInExpired: v.boolean(),
+  }),
+  missing,
+  refused,
+);
+const applyEnabledResourcesArgs = v.object({
+  connection,
+  organization: v.string(),
+  was: v.string(),
+  resources: v.array(resourceTypeRef),
+});
+const applyEnabledResourcesResult = v.union(v.literal("applied"), v.literal("replaced"), v.literal("missing"));
 
 /** References to functions of the connector's own `connection.ts`, by name. */
 const own = {
@@ -212,6 +233,10 @@ const own = {
   forOrganization: makeFunctionReference<"query", { organization: string }, Array<Infer<typeof connectedAccount>>>("connection:forOrganization"),
   expireSignIn: makeFunctionReference<"mutation", Infer<typeof expireSignInArgs>, void>("connection:expireSignIn"),
   recordSetupStep: makeFunctionReference<"mutation", Infer<typeof setupStepArgs>, void>("connection:recordSetupStep"),
+  inspectForEnable: makeFunctionReference<"query", Infer<typeof inspectForEnableArgs>, Infer<typeof inspectForEnableResult>>("connection:inspectForEnable"),
+  applyEnabledResources: makeFunctionReference<"mutation", Infer<typeof applyEnabledResourcesArgs>, Infer<typeof applyEnabledResourcesResult>>(
+    "connection:applyEnabledResources",
+  ),
 };
 
 /** What `validator` describes, as a schema, so that a field that takes null is written from an `Option` and no shape is written twice. */
@@ -507,6 +532,8 @@ function buildConnector<
   const providerSchemas = serializeProviderSchemas(providers);
   const hasResourceType = (asked: ResourceTypeRef): boolean =>
     resourceTypes.some((one) => one.provider === asked.provider && one.resourceType === asked.resourceType);
+  const sameResourceType = (left: ResourceTypeRef, right: ResourceTypeRef): boolean =>
+    left.provider === right.provider && left.resourceType === right.resourceType;
   /** A resource type's metadata by its name alone: names are unique across providers. */
   const resourceTypeNamed = (resourceType: string) => Arr.findFirst(resourceTypes, (one) => one.resourceType === resourceType);
   /** A resource type as a person is shown it. */
@@ -618,6 +645,21 @@ function buildConnector<
     const opened = await openCredential(maybeConnectionKey(), value, bindingOf(value.organization));
     return typeof opened === "string" ? refusedBecause(SEALING_REASONS[opened]) : openedBlob(opened.plaintext);
   }
+
+  /** Runs a system's optional `coversOf` hook safely, scrubbing secrets and unknown resource types from its reply. */
+  const readCovers = (
+    coversOf: (input: { readonly blob: string; readonly maybeMethod: Option.Option<string> }) => ReadonlyArray<ResourceTypeRef>,
+    opened: Opened,
+    maybeMethod: Option.Option<string>,
+  ): ReadonlyArray<ResourceTypeRef> | Refused => {
+    try {
+      const rawCovers: unknown = coversOf.call(system, { blob: opened.blob, maybeMethod });
+      const checked = answered("checking credential coverage", v.array(resourceTypeRef), opened.secrets, rawCovers);
+      return isRefused(checked) ? checked : checked.filter(hasResourceType);
+    } catch {
+      return refusedBecause("checking credential coverage failed");
+    }
+  };
 
   /** Ends a sign-in at the system. A refusal says why it couldn't, and the credential may still be valid. */
   const end = async (opened: Opened): Promise<Option.Option<Refused>> => {
@@ -1669,6 +1711,114 @@ function buildConnector<
         const maybeHeld = await signerOf(ctx, organization);
         if (Option.isNone(maybeHeld)) return;
         return Struct.pick(maybeHeld.value, ["signer", "key"]);
+      },
+    }),
+    /**
+     * Enables newly requested resource types on an existing connection without OAuth re-auth when the stored credential
+     * strictly covers them and `credentialFor` parameters match. Fails closed to `reauthRequired` whenever `coversOf`
+     * is omitted, the sign-in is expired, any requested resource is uncovered, or `credentialFor` parameters differ.
+     */
+    enableResources: action({
+      args: enableResourcesArgs.fields,
+      returns: enableResourcesResult,
+      handler: async (ctx, args) => {
+        const asked = requestedOf(args.resources);
+        if (isRefused(asked)) return asked;
+        const inspected = await ctx.runQuery(own.inspectForEnable, { connection: args.connection, organization: args.organization });
+        if (inspected.status !== "found") return inspected;
+        const toAdd = asked.filter((one) => !inspected.enabled.some((existing) => sameResourceType(existing, one)));
+        if (toAdd.length === 0 && !inspected.signInExpired) {
+          return { status: "enabled" as const, resources: [...inspected.enabled], added: [] };
+        }
+        const merged = resourceTypes
+          .filter((one) => inspected.enabled.some((existing) => sameResourceType(existing, one)) || toAdd.some((added) => sameResourceType(added, one)))
+          .map(({ provider, resourceType }) => ({ provider, resourceType }));
+        const maybeMethod = Option.fromUndefinedOr(inspected.method);
+        const targetReq = request(merged, maybeMethod);
+        if (isRefused(targetReq)) return targetReq;
+        if (inspected.signInExpired) {
+          return {
+            status: "reauthRequired" as const,
+            missing: toAdd.length > 0 ? toAdd : asked,
+            request: targetReq.request,
+            warning: targetReq.warning,
+          };
+        }
+        if (!isLocalSystem(system)) {
+          const maybeCoversOf = Option.fromUndefinedOr(system.coversOf);
+          if (Option.isNone(maybeCoversOf)) {
+            return {
+              status: "reauthRequired" as const,
+              missing: toAdd,
+              request: targetReq.request,
+              warning: targetReq.warning,
+            };
+          }
+          const opened = await openedOf(inspected.connection);
+          if (isRefused(opened)) return opened;
+          const covers = readCovers(maybeCoversOf.value, opened, maybeMethod);
+          if (isRefused(covers)) return covers;
+          const currentReq = request(inspected.enabled, maybeMethod);
+          if (isRefused(currentReq)) return currentReq;
+          const uncovered = toAdd.filter((one) => !covers.some((covered) => sameResourceType(covered, one)));
+          const parametersMatch = areSameParts(currentReq.request.parameters, targetReq.request.parameters);
+          if (uncovered.length > 0 || !parametersMatch) {
+            return {
+              status: "reauthRequired" as const,
+              missing: uncovered.length > 0 ? uncovered : toAdd,
+              request: targetReq.request,
+              warning: targetReq.warning,
+            };
+          }
+        }
+        const applied = await ctx.runMutation(own.applyEnabledResources, {
+          connection: args.connection,
+          organization: args.organization,
+          was: inspected.connection.sealed,
+          resources: merged,
+        });
+        if (applied === "missing") return { status: "missing" as const };
+        if (applied === "replaced") return refusedBecause("the connection was replaced while enabling resource types");
+        return { status: "enabled" as const, resources: merged, added: toAdd };
+      },
+    }),
+    /** Reads the connection state needed by `connection.enableResources`; owner-only on shared connections. */
+    inspectForEnable: internalQuery({
+      args: inspectForEnableArgs.fields,
+      returns: inspectForEnableResult,
+      handler: async (ctx, args) => {
+        const maybeFound = await connectionNamed(ctx, args.connection);
+        if (Option.isNone(maybeFound)) return { status: "missing" as const };
+        const found = maybeFound.value;
+        if (found.system !== system.system) return { status: "missing" as const };
+        if (found.organization !== args.organization) {
+          if (isShared(found) && Option.isSome(await useOfConnection(ctx, args.organization, found._id))) {
+            return refusedBecause("only the owner of a shared connection can enable additional resource types");
+          }
+          return { status: "missing" as const };
+        }
+        const maybeMethod = methodOf(found);
+        return {
+          status: "found" as const,
+          connection: sealedFields(found),
+          enabled: [...enabledOf(found)],
+          ...Option.match(maybeMethod, { onNone: () => ({}), onSome: (method) => ({ method }) }),
+          signInExpired: isExpired(found),
+        };
+      },
+    }),
+    /** Atomically patches `connections.resources` only if the connection is still owned by `organization` and still holds `was`. */
+    applyEnabledResources: internalMutation({
+      args: applyEnabledResourcesArgs.fields,
+      returns: applyEnabledResourcesResult,
+      handler: async (ctx, args) => {
+        const maybeFound = await connectionNamed(ctx, args.connection);
+        if (Option.isNone(maybeFound)) return "missing" as const;
+        const found = maybeFound.value;
+        if (found.system !== system.system || found.organization !== args.organization) return "missing" as const;
+        if (found.sealed !== args.was) return "replaced" as const;
+        await ctx.db.patch(found._id, { resources: args.resources });
+        return "applied" as const;
       },
     }),
   };

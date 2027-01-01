@@ -22,6 +22,7 @@ import {
   serializePropertyValidators,
   serializeSetup,
   serializeValidator,
+  systemRequest,
   unavailable,
   type ConnectionApi,
   type OperationArgs,
@@ -199,6 +200,30 @@ export const connectionRequestArgs = v.object({
   method: v.optional(v.string()),
 });
 
+/** Arguments for `connection.enableResources` (enables newly requested resource types on an existing connection when already covered). */
+export const enableResourcesArgs = v.object({
+  connection,
+  organization: v.string(),
+  resources: v.array(resourceTypeRef),
+});
+
+/** Result returned by `connection.enableResources`. */
+export const enableResourcesResult = v.union(
+  v.object({
+    status: v.literal("enabled"),
+    resources: v.array(resourceTypeRef),
+    added: v.array(resourceTypeRef),
+  }),
+  v.object({
+    status: v.literal("reauthRequired"),
+    missing: v.array(resourceTypeRef),
+    request: systemRequest,
+    warning: v.string(),
+  }),
+  missing,
+  refused,
+);
+
 /** Arguments for `events.receive` (inbound webhook delivery routed to this organization's connector). */
 export const webhookReceiveArgs = v.object({
   organization: v.string(),
@@ -319,11 +344,18 @@ type OptionalSetupStepsApi<Name extends ComponentPath> = Schema.Struct<{
   >;
 }>["Type"];
 
+type OptionalEnableResourcesApi<Name extends ComponentPath> = Schema.Struct<{
+  readonly enableResources: Schema.optionalKey<
+    Schema.declare<FunctionReference<"action", "internal", Infer<typeof enableResourcesArgs>, Infer<typeof enableResourcesResult>, Name>>
+  >;
+}>["Type"];
+
 /**
  * `ConnectionApi` (from `jive-abstract-resource-provider`) as this abstract's connectors implement it: `clearGrants`,
  * to drain legacy rows from the deprecated `grants` table in bounded batches; `schema`, the read-only query for dynamic
  * CLI and app discovery, which takes no arguments, as `types` does; `options`, the read-only query returning declared
- * connection options; optional `setupSteps`, returning declared setup step descriptors; `request`, accepting an optional
+ * connection options; optional `setupSteps`, returning declared setup step descriptors; optional `enableResources`,
+ * enabling covered resource types on an existing connection without OAuth re-auth; `request`, accepting an optional
  * `method` option ID; `issue`, scoped by `{ connection, organization, grant, job }` without connector-side grants;
  * `forOrganization` with each account's status and setup steps; and the functions the organization's server completes a
  * step and gives its passkey signer with. Each uses `Infer` of its validator so the function reference matches what
@@ -351,7 +383,8 @@ export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> =
   completeSetupStep: FunctionReference<"action", "internal", Infer<typeof completeSetupStepArgs>, Infer<typeof setupStepAnswer>, Name>;
   startSetupStep: FunctionReference<"action", "internal", StartSetupStepArgs, SetupStepFlowAnswer, Name>;
   pollSetupStep: FunctionReference<"action", "internal", PollSetupStepArgs, SetupStepFlowAnswer, Name>;
-} & OptionalSetupStepsApi<Name>;
+} & OptionalSetupStepsApi<Name> &
+  OptionalEnableResourcesApi<Name>;
 
 /** What a function that answers nothing answers with, as codegen writes it. */
 type NothingAnswered = Infer<ReturnType<typeof v.null>>;

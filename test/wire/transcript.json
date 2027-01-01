@@ -331,6 +331,39 @@
    }
   },
   {
+   "step": "declares connection:enableResources",
+   "value": {
+    "kind": [
+     "isAction",
+     "isPublic"
+    ],
+    "args": "{\"type\":\"object\",\"value\":{\"connection\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"resources\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"object\",\"value\":{\"provider\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"resourceType\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}},\"optional\":false}}}",
+    "returns": "{\"type\":\"union\",\"value\":[{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"enabled\"},\"optional\":false},\"resources\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"object\",\"value\":{\"provider\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"resourceType\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}},\"optional\":false},\"added\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"object\",\"value\":{\"provider\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"resourceType\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"reauthRequired\"},\"optional\":false},\"missing\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"object\",\"value\":{\"provider\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"resourceType\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}},\"optional\":false},\"request\":{\"fieldType\":{\"type\":\"object\",\"value\":{\"scopes\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"string\"}},\"optional\":false},\"parameters\":{\"fieldType\":{\"type\":\"record\",\"keys\":{\"type\":\"string\"},\"values\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}},\"optional\":false}}},\"optional\":false},\"warning\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"missing\"},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"refused\"},\"optional\":false},\"reason\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}]}"
+   }
+  },
+  {
+   "step": "declares connection:inspectForEnable",
+   "value": {
+    "kind": [
+     "isQuery",
+     "isInternal"
+    ],
+    "args": "{\"type\":\"object\",\"value\":{\"connection\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}",
+    "returns": "{\"type\":\"union\",\"value\":[{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"found\"},\"optional\":false},\"connection\":{\"fieldType\":{\"type\":\"object\",\"value\":{\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"sealed\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"keyVersion\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false},\"expiresAt\":{\"fieldType\":{\"type\":\"union\",\"value\":[{\"type\":\"number\"},{\"type\":\"null\"}]},\"optional\":false},\"refreshable\":{\"fieldType\":{\"type\":\"boolean\"},\"optional\":false},\"shared\":{\"fieldType\":{\"type\":\"literal\",\"value\":true},\"optional\":true}}},\"optional\":false},\"enabled\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"object\",\"value\":{\"provider\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"resourceType\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}},\"optional\":false},\"method\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true},\"signInExpired\":{\"fieldType\":{\"type\":\"boolean\"},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"missing\"},\"optional\":false}}},{\"type\":\"object\",\"value\":{\"status\":{\"fieldType\":{\"type\":\"literal\",\"value\":\"refused\"},\"optional\":false},\"reason\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}]}"
+   }
+  },
+  {
+   "step": "declares connection:applyEnabledResources",
+   "value": {
+    "kind": [
+     "isMutation",
+     "isInternal"
+    ],
+    "args": "{\"type\":\"object\",\"value\":{\"connection\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"organization\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"was\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"resources\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"object\",\"value\":{\"provider\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"resourceType\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}},\"optional\":false}}}",
+    "returns": "{\"type\":\"union\",\"value\":[{\"type\":\"literal\",\"value\":\"applied\"},{\"type\":\"literal\",\"value\":\"replaced\"},{\"type\":\"literal\",\"value\":\"missing\"}]}"
+   }
+  },
+  {
    "step": "declares repositories:previewImport",
    "value": {
     "kind": [
