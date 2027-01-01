@@ -525,7 +525,7 @@ function buildConnector<
       onNone: () => true,
       onSome: ({ ignoresCase }) => ignoresCase,
     });
-  const reachOf = (format: AnyIdFormat, parsed: ParsedId): string =>
+  const parsedReachOf = (format: AnyIdFormat, parsed: ParsedId): string =>
     Option.match(getSegmentedIdMetadata(format), {
       onNone: () => parsed.reach,
       onSome: (meta) => (meta.ignoresCase ? parsed.reach : Option.getOrElse(Record.get(parsed.parts, meta.reach), () => parsed.reach)),
@@ -604,7 +604,7 @@ function buildConnector<
   const serves = (found: StoredConnection, reach: ReadonlyArray<string>, { resourceType, id }: Infer<typeof storedTarget>): boolean =>
     enables(found, resourceType) &&
     Option.exists(typeNamed(resourceType), (type) =>
-      Option.exists(idOf(type.id, id), (parsed) => parsed.id === id && reachIncludes(reach, reachOf(type.id, parsed), typeIgnoresCase(type))),
+      Option.exists(idOf(type.id, id), (parsed) => parsed.id === id && reachIncludes(reach, parsedReachOf(type.id, parsed), typeIgnoresCase(type))),
     );
 
   /** Resolves an optional `method` argument against declared connection options, or refuses naming valid option IDs. */
@@ -1587,7 +1587,7 @@ function buildConnector<
         const asked: AccessRequest = {
           connection: args.connection,
           organization: args.organization,
-          checks: [{ resourceType, reach: reachOf(maybeType.value.id, parsed) }],
+          checks: [{ resourceType, reach: parsedReachOf(maybeType.value.id, parsed) }],
         };
         if (isLocalSystem(system)) {
           const allowed = await storedOf(ctx, { connection: asked.connection, organization: asked.organization, checks: [...asked.checks] });
@@ -1865,7 +1865,7 @@ function buildConnector<
         for (const item of ran.value.picked) {
           const maybeParsed = idOf(targetType.id, item.id);
           if (Option.isNone(maybeParsed)) return badId(declared.resourceType);
-          reachPicks.push({ ...item, id: reachOf(targetType.id, maybeParsed.value) });
+          reachPicks.push({ ...item, id: parsedReachOf(targetType.id, maybeParsed.value) });
         }
         const checkedAdded = canonicalPickedReach(reachPicks, { maxItems, ignoresCase });
         if (Result.isFailure(checkedAdded)) return refusedBecause(checkedAdded.failure);
@@ -1970,10 +1970,13 @@ function buildConnector<
     const foundResult = v.object({ status: v.literal("found"), resource: type.resource });
     const ensured = ensuredOf(type.resource);
 
-    const onResourceWith = (resourceType: string, format: AnyIdFormat, parsed: ParsedId): AccessCheck => ({ resourceType, reach: reachOf(format, parsed) });
+    const onResourceWith = (resourceType: string, format: AnyIdFormat, parsed: ParsedId): AccessCheck => ({
+      resourceType,
+      reach: parsedReachOf(format, parsed),
+    });
     const onResource = (resourceType: string, parsed: ParsedId): AccessCheck => ({
       resourceType,
-      reach: Option.match(typeNamed(resourceType), { onNone: () => parsed.reach, onSome: (found) => reachOf(found.id, parsed) }),
+      reach: Option.match(typeNamed(resourceType), { onNone: () => parsed.reach, onSome: (found) => parsedReachOf(found.id, parsed) }),
     });
     /** The connection and organization a call acts under. */
     type Named = { readonly connection: Connection; readonly organization: string };
@@ -1997,7 +2000,7 @@ function buildConnector<
       const { resource } = answer;
       if (!Predicate.isObject(resource) || !Predicate.hasProperty(resource, "id") || typeof resource.id !== "string") return Option.none();
       return Option.flatMap(idOf(type.id, resource.id), (parsed) => {
-        const targetReach = reachOf(type.id, parsed);
+        const targetReach = parsedReachOf(type.id, parsed);
         if (reachIncludes(reached, targetReach, ignoresCase)) return Option.none();
         return Option.some(refusedBecause(`the connection doesn't reach "${targetReach}"`));
       });
@@ -2053,7 +2056,7 @@ function buildConnector<
       if (listedIn === "everything") return Option.some({ parent: asked, reach: REACH_EVERYTHING });
       return Option.flatMap(safe(listedIn.id, listedIn.readId(asked)), (place) => {
         const parent: unknown = listedIn.write(asked, place);
-        return samePlace(place, listedIn.readId(parent)) ? Option.some({ parent, reach: reachOf(listedIn.id, place) }) : Option.none();
+        return samePlace(place, listedIn.readId(parent)) ? Option.some({ parent, reach: parsedReachOf(listedIn.id, place) }) : Option.none();
       });
     };
 
@@ -2193,7 +2196,7 @@ function buildConnector<
           const runList = (systemCall: SystemCall<Token> | SystemLocalCall) => systemFunction("list")({ parent, ...systemCall });
           const finishList = (listed: unknown, reached: ReadonlyArray<string>) => {
             const withinReach = ({ id }: { readonly id: string }) =>
-              Option.exists(idOf(type.id, id), (parsed) => reachIncludes(reached, reachOf(type.id, parsed), ignoresCase));
+              Option.exists(idOf(type.id, id), (parsed) => reachIncludes(reached, parsedReachOf(type.id, parsed), ignoresCase));
             // The reach is read from each resource's id, so nothing is shown of an answer that isn't a list of resources with ids.
             return {
               answer: areIdentified(listed) ? { status: "listed", resources: listed.filter(withinReach) } : NOT_AN_ANSWER,
