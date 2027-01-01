@@ -26,6 +26,10 @@ export const {
   startSetupStep,
   pollSetupStep,
   recordSetupStep,
+  startResourcePicker,
+  confirmResourcePicker,
+  removePickedResources,
+  addPickedReach,
   configurePasskeySigner,
   passkeySignerOf,
 } = connector.connection;

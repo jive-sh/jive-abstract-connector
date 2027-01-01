@@ -19,8 +19,22 @@ export const organizationSshKeyStepDescriptor = v.object({
   methods: v.optional(v.array(v.string())),
 });
 
+/** Convex validator for who may start or confirm a `ResourcePicker` setup step. */
+export const resourcePickerAuthorization = v.union(v.literal("connected-user-only"), v.literal("organization-admin"));
+
+/** Convex validator for a serialized `ResourcePicker` setup step descriptor. */
+export const resourcePickerStepDescriptor = v.object({
+  _tag: v.literal("ResourcePicker"),
+  step: v.string(),
+  resourceType: v.string(),
+  label: v.string(),
+  instructions: v.string(),
+  authorization: resourcePickerAuthorization,
+  methods: v.optional(v.array(v.string())),
+});
+
 /** Convex validator for one setup step descriptor returned by `connection.setupSteps` and attached to `connection.options`. */
-export const setupStepDescriptor = v.union(organizationPasskeyStepDescriptor, organizationSshKeyStepDescriptor);
+export const setupStepDescriptor = v.union(organizationPasskeyStepDescriptor, organizationSshKeyStepDescriptor, resourcePickerStepDescriptor);
 export type SetupStepDescriptor = Infer<typeof setupStepDescriptor>;
 
 /** Convex validator for each flat setup step kind rendered by Jive apps and CLIs during connection setup. */
@@ -35,6 +49,7 @@ export const flatSetupStepKind = v.union(
   v.literal("passkey-register"),
   v.literal("passkey-verify"),
   v.literal("ssh-key"),
+  v.literal("resource-picker"),
 );
 export type FlatSetupStepKind = Infer<typeof flatSetupStepKind>;
 
@@ -48,6 +63,8 @@ export const flatSetupStepDescriptor = v.object({
   setupStep: v.optional(v.string()),
   rpId: v.optional(v.string()),
   canAutomate: v.optional(v.boolean()),
+  resourceType: v.optional(v.string()),
+  authorization: v.optional(resourcePickerAuthorization),
 });
 export type FlatSetupStepDescriptor = Infer<typeof flatSetupStepDescriptor>;
 
@@ -93,9 +110,16 @@ export const setupStepAppliesToMethod = (step: typeof OptionalMethodsField.Type,
     onSome: (methods) => Option.exists(maybeMethod, (method) => methods.includes(method)),
   });
 
+const formatPickerDoneTitle = (label: string): string => {
+  const stripped = label.replace(/^choose\s+/i, "");
+  const first = stripped.slice(0, 1).toUpperCase();
+  const rest = stripped.slice(1);
+  return `${first}${rest} selected`;
+};
+
 /**
  * Pure builder producing the ordered flat setup step list for one connector option, unifying connection type selection,
- * permissions, inputs, sign-in interaction, and post-sign-in setup steps (passkeys and SSH keys).
+ * permissions, inputs, sign-in interaction, and post-sign-in setup steps (passkeys, SSH keys, and resource pickers).
  */
 export function buildFlatSetupSteps(input: BuildFlatSetupStepsInput): Array<FlatSetupStepDescriptor> {
   const { connectorName, option, hasPermissions, setupSteps } = input;
@@ -173,7 +197,7 @@ export function buildFlatSetupSteps(input: BuildFlatSetupStepsInput): Array<Flat
           rpId: descriptor.rpId,
         },
       );
-    } else {
+    } else if (descriptor._tag === "OrganizationSshKey") {
       const maybeCanAutomate = Option.fromUndefinedOr(descriptor.canAutomate);
       const canAutomate = Option.contains(maybeCanAutomate, true);
       result.push({
@@ -183,6 +207,18 @@ export function buildFlatSetupSteps(input: BuildFlatSetupStepsInput): Array<Flat
         doneTitle: "SSH keys configured",
         setupStep: descriptor.step,
         ...Option.match(maybeCanAutomate, { onNone: () => ({}), onSome: (value) => ({ canAutomate: value }) }),
+      });
+    } else {
+      const trimmedInstructions = descriptor.instructions.trim();
+      result.push({
+        id: descriptor.step,
+        kind: "resource-picker",
+        title: descriptor.label,
+        doneTitle: formatPickerDoneTitle(descriptor.label),
+        ...(trimmedInstructions.length > 0 ? { description: trimmedInstructions } : {}),
+        setupStep: descriptor.step,
+        resourceType: descriptor.resourceType,
+        authorization: descriptor.authorization,
       });
     }
   }

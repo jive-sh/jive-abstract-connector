@@ -20,6 +20,15 @@ describe("setupStepAppliesToMethod and assertValidSetupStepMethods", () => {
       canAutomate: true,
       methods: ["personal-account"],
     };
+    const pickerStep: SetupStepDescriptor = {
+      _tag: "ResourcePicker",
+      step: "pickDocuments",
+      resourceType: "document",
+      label: "Choose Google Docs",
+      instructions: "Pick the Google Docs this connection may reach.",
+      authorization: "connected-user-only",
+      methods: ["google-oauth"],
+    };
 
     expect(setupStepAppliesToMethod(globalStep, Option.none())).toBe(true);
     expect(setupStepAppliesToMethod(globalStep, Option.some("personal-account"))).toBe(true);
@@ -29,8 +38,13 @@ describe("setupStepAppliesToMethod and assertValidSetupStepMethods", () => {
     expect(setupStepAppliesToMethod(scopedStep, Option.some("jive-app"))).toBe(false);
     expect(setupStepAppliesToMethod(scopedStep, Option.none())).toBe(false);
 
+    expect(setupStepAppliesToMethod(pickerStep, Option.some("google-oauth"))).toBe(true);
+    expect(setupStepAppliesToMethod(pickerStep, Option.some("service-account"))).toBe(false);
+    expect(setupStepAppliesToMethod(pickerStep, Option.none())).toBe(false);
+
     expect(conforms(setupStepDescriptor, globalStep)).toBe(true);
     expect(conforms(setupStepDescriptor, scopedStep)).toBe(true);
+    expect(conforms(setupStepDescriptor, pickerStep)).toBe(true);
   });
 
   test("rejects empty, invalid-slug, and duplicate setup step methods", () => {
@@ -216,5 +230,48 @@ describe("buildFlatSetupSteps", () => {
       { id: "connection-type", kind: "connection-type", title: "Choose connection type", doneTitle: "Connection type" },
       { id: "sign-in-approve", kind: "sign-in-approve", title: "Sign in to Example", doneTitle: "Signed in to Example" },
     ]);
+  });
+
+  test("builds Google Drive OAuth flow with flattened resource-picker step", () => {
+    const steps = buildFlatSetupSteps({
+      connectorName: "Google Drive",
+      option: {
+        inputs: [],
+        steps: [{ kind: "oauth-pkce" }, { kind: "done" }],
+        maybeSignInHost: Option.some("accounts.google.com"),
+        maybeDeviceCodeHasUserCode: Option.none(),
+      },
+      hasPermissions: true,
+      setupSteps: [
+        {
+          _tag: "ResourcePicker",
+          step: "pickDocuments",
+          resourceType: "document",
+          label: "Choose Google Docs",
+          instructions: "  Select the Google Docs this connection may reach.  ",
+          authorization: "connected-user-only",
+          methods: ["google-oauth"],
+        },
+      ],
+    });
+
+    expect(steps).toEqual([
+      { id: "connection-type", kind: "connection-type", title: "Choose connection type", doneTitle: "Connection type" },
+      { id: "permissions", kind: "permissions", title: "Choose permissions", doneTitle: "Permissions" },
+      { id: "sign-in-approve", kind: "sign-in-approve", title: "Sign in at accounts.google.com", doneTitle: "Signed in at accounts.google.com" },
+      {
+        id: "pickDocuments",
+        kind: "resource-picker",
+        title: "Choose Google Docs",
+        doneTitle: "Google Docs selected",
+        description: "Select the Google Docs this connection may reach.",
+        setupStep: "pickDocuments",
+        resourceType: "document",
+        authorization: "connected-user-only",
+      },
+    ]);
+    for (const step of steps) {
+      expect(conforms(flatSetupStepDescriptor, step)).toBe(true);
+    }
   });
 });

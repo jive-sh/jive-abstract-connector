@@ -21,6 +21,8 @@ export const connectionTables = {
     account: v.object({ id: v.string(), name: v.string() }),
     /** Connection option used for this sign-in. Older connections may have no recorded option. */
     method: v.optional(v.string()),
+    /** Identity of the person who created this connection, used to enforce `connected-user-only` resource picker steps. */
+    connectedBy: v.optional(v.string()),
     /** The names the connection may act on, lowercased: the GitHub organizations of the Jive organization. */
     reach: v.array(v.string()),
     sealed: v.string(),

@@ -2,14 +2,29 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { actionGeneric, createFunctionHandle } from "convex/server";
 import { v } from "convex/values";
-import { Array as Arr, Effect, Option, Schema, pipe } from "effect";
+import { Array as Arr, Effect, Option, Schema, Struct, flow, pipe } from "effect";
 import { Base64Url } from "effect/encoding";
-import { JOB, ORGANIZATION, action, callsOn, connectedIn, may, mutation, query, startBackend, withSampleSystem, type Backend } from "../../testing/backend";
+import { defineProvider, defineResourceType, segmentedId } from "jive-abstract-resource-provider";
+import {
+  JOB,
+  ORGANIZATION,
+  action,
+  callsOn,
+  connectedIn,
+  importable,
+  may,
+  mutation,
+  query,
+  startBackend,
+  withSampleSystem,
+  type Backend,
+} from "../../testing/backend";
 import {
   REPOSITORIES,
   SAMPLE_SITE,
   behaviour,
   codedFailure,
+  ending,
   failure,
   lasting,
   sampleHost,
@@ -19,10 +34,11 @@ import {
   sampleToken,
   usual,
 } from "../../testing/sample/system";
-import { defineConnector } from "./connector";
+import { defineConnector, reachIncludes } from "./connector";
 import { buildOrganizationPasskeyAssertion, recordSetupStep, signWithOrganizationPasskey } from "./passkeys";
+import type { ResourcePickerSessionDescriptor } from "./resource-picker";
 import { organizationSshKeyStep } from "./ssh-key-step";
-import { signInExpired, type OrganizationSshKeyAutomation } from "./system";
+import { signInExpired, type ConnectorSystem, type OrganizationSshKeyAutomation, type ResourcePickerSetupStep } from "./system";
 
 /** What an organization is told about each account: its status, what changes it, and how a setup step is completed. */
 
@@ -736,5 +752,713 @@ describe("an assertion of the organization's passkey", () => {
     await configure();
     server.signature = async () => new Uint8Array(63).buffer;
     expect(await assertion()).toEqual({ refused: `the organization's passkey for ${SAMPLE_SITE} gave no P-256 signature` });
+  });
+});
+
+describe("a resource picker setup step", () => {
+  const DOC_ONE = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms";
+  const DOC_TWO = "2CykNWt1YSB6oGNeLwCeCakhoVVrqumct85PhwF3vqnt";
+  const DOC_UPPER = "ABC";
+  const DOC_LOWER = "abc";
+
+  const fileId = segmentedId({
+    parts: [{ name: "fileId", allowed: /^[A-Za-z0-9_-]+$/ }],
+    ignoresCase: false,
+    reach: "fileId",
+  });
+
+  const driveProvider = defineProvider({
+    kind: "cloud-drive",
+    resourceTypes: {
+      document: defineResourceType({
+        module: "documents",
+        label: "Documents",
+        description: "Google Drive documents",
+        spec: v.object({ fileId: v.string() }),
+        resource: v.object({ id: v.string(), title: v.string() }),
+        changes: v.object({}),
+        parent: v.object({}),
+        id: fileId,
+        createdIn: {
+          id: fileId,
+          readId: flow(Struct.get("fileId"), fileId.parseId),
+          write: (spec, { parts }) => ({ ...spec, ...parts }),
+        },
+        listedIn: "everything",
+        idAfterChanges: () => "unchanged",
+        permissions: ["read"],
+        requires: { create: "read", get: "read", list: "read", update: "read", remove: "read" },
+        operations: {},
+      }),
+    },
+  });
+
+  const DOCUMENTS = { provider: "cloud-drive", resourceType: "document" } as const;
+  const DRIVE_OPTIONS = [
+    {
+      id: "google-oauth",
+      label: "Google OAuth (drive.file)",
+      description: "Pick individual Google Docs",
+      declaration: { inputs: [], steps: [{ kind: "oauth-pkce" as const }, { kind: "done" as const }] },
+    },
+    {
+      id: "service-account",
+      label: "Service account",
+      description: "Non-picker connection",
+      declaration: { inputs: [], steps: [{ kind: "done" as const }] },
+    },
+  ] as const;
+
+  const defaultSession: ResourcePickerSessionDescriptor = {
+    pickerUrl: "https://docs.google.com/picker",
+    maybeAccessToken: Option.some("ephemeral-picker-token"),
+    maybeAppId: Option.some("123456789012"),
+    maybeDeveloperKey: Option.some("AIzaSyBrowserPickerApiKey123"),
+    allowedKinds: ["application/vnd.google-apps.document"],
+    maxItems: 50,
+  };
+
+  const makeDriveConnector = (input: { readonly setupSteps: ReadonlyArray<ResourcePickerSetupStep<string>>; readonly getCalls: Array<string> }) => {
+    const driveSystem: ConnectorSystem<readonly [typeof driveProvider], string> = {
+      system: "google-drive",
+      tokenOf: (blob) => blob,
+      secretsOf: (token) => [token],
+      refusals: { refused: "refused" },
+      legacyResources: [DOCUMENTS],
+      setupSteps: input.setupSteps,
+      credentialFor: () => ({ request: { scopes: ["https://www.googleapis.com/auth/drive.file"], parameters: {} }, warning: "Can read chosen docs." }),
+      exchange: ({ blob }) =>
+        Effect.succeed({
+          credential: blob === "expiring" ? ending(sampleToken, Date.now() + 10_000) : lasting(blob),
+          account: { id: blob === sampleSecondToken ? "acct-2" : "acct-1", name: "Alice" },
+          covers: [DOCUMENTS],
+        }),
+      end: () => Effect.void,
+      refresh: ({ blob }) => Effect.succeed(ending(`${blob}-renewed`, Date.now() + 3_600_000)),
+      issue: () => Effect.succeed({ status: "unavailable" as const, reason: "none" }),
+      resources: {
+        document: {
+          create: ({ spec }) => Effect.succeed({ status: "ready" as const, resource: { id: spec.fileId, title: spec.fileId } }),
+          get: ({ id }) =>
+            Effect.sync(() => {
+              input.getCalls.push(id);
+              return { status: "found" as const, resource: { id, title: `Doc ${id}` } };
+            }),
+          list: () =>
+            Effect.succeed([
+              { id: DOC_ONE, title: "Picked One" },
+              { id: DOC_ONE.toLowerCase(), title: "Wrong Case" },
+              { id: DOC_TWO, title: "Picked Two" },
+              { id: "unpickedId", title: "Unpicked" },
+            ]),
+          update: ({ id }) => Effect.succeed({ status: "ready" as const, resource: { id, title: id } }),
+          remove: () => Effect.succeed({ status: "removed" as const }),
+        },
+      },
+    };
+    return defineConnector({
+      providers: [driveProvider],
+      connectionOptions: DRIVE_OPTIONS,
+      system: driveSystem,
+      requireAccountActivation: () => false,
+    });
+  };
+
+  test("validates resourceType and maxItems at defineConnector time and serializes setupSteps/options", async () => {
+    const pickerStep: ResourcePickerSetupStep<string> = {
+      _tag: "ResourcePicker",
+      step: "pickDocuments",
+      resourceType: "document",
+      label: "Choose Google Docs",
+      instructions: "Select the Google Docs this connection may reach.",
+      authorization: "connected-user-only",
+      methods: ["google-oauth"],
+      startPicker: () => Effect.succeed(defaultSession),
+      confirmPicked: ({ picked }) => Effect.succeed(picked),
+    };
+
+    expect(() => makeDriveConnector({ setupSteps: [{ ...pickerStep, resourceType: "unknownType" }], getCalls: [] })).toThrow(
+      'unknown resource type "unknownType"',
+    );
+    expect(() => makeDriveConnector({ setupSteps: [{ ...pickerStep, maxItems: 0 }], getCalls: [] })).toThrow("maxItems");
+
+    const driveConnector = makeDriveConnector({ setupSteps: [pickerStep], getCalls: [] });
+    use(
+      startBackend({
+        "/convex/connection.ts": async () => driveConnector.connection,
+        "/convex/documents.ts": async () => driveConnector.resourceType("document"),
+      }),
+    );
+
+    const expectedDescriptor = {
+      _tag: "ResourcePicker",
+      step: "pickDocuments",
+      resourceType: "document",
+      label: "Choose Google Docs",
+      instructions: "Select the Google Docs this connection may reach.",
+      authorization: "connected-user-only",
+      methods: ["google-oauth"],
+    };
+    expect(await t.query(query("connection:setupSteps"), {})).toEqual([expectedDescriptor]);
+    expect(await t.query(query("connection:options"), {})).toEqual([
+      {
+        id: "google-oauth",
+        label: "Google OAuth (drive.file)",
+        description: "Pick individual Google Docs",
+        inputs: [],
+        steps: [{ kind: "oauth-pkce" }, { kind: "done" }],
+        setupSteps: [expectedDescriptor],
+      },
+      {
+        id: "service-account",
+        label: "Service account",
+        description: "Non-picker connection",
+        inputs: [],
+        steps: [{ kind: "done" }],
+      },
+    ]);
+  });
+
+  test("enforces empty reach, connected-user-only actor, additive picks, case-sensitive Drive IDs, and connectedBy persistence", async () => {
+    const getCalls: Array<string> = [];
+    let startCalls = 0;
+    let confirmCalls = 0;
+    const pickerStep: ResourcePickerSetupStep<string> = {
+      _tag: "ResourcePicker",
+      step: "pickDocuments",
+      resourceType: "document",
+      label: "Choose Google Docs",
+      instructions: "Select the Google Docs this connection may reach.",
+      authorization: "connected-user-only",
+      methods: ["google-oauth"],
+      startPicker: () =>
+        Effect.sync(() => {
+          startCalls += 1;
+          return defaultSession;
+        }),
+      confirmPicked: ({ picked }) =>
+        Effect.sync(() => {
+          confirmCalls += 1;
+          return picked;
+        }),
+    };
+
+    const driveConnector = makeDriveConnector({ setupSteps: [pickerStep], getCalls });
+    use(
+      startBackend({
+        "/convex/connection.ts": async () => driveConnector.connection,
+        "/convex/documents.ts": async () => driveConnector.resourceType("document"),
+      }),
+    );
+
+    // Non-picker method still refuses empty reach [].
+    expect(
+      await t.action(action("connection:connect"), {
+        organization: ORGANIZATION,
+        reach: [],
+        blob: sampleToken,
+        requested: [DOCUMENTS],
+        method: "service-account",
+      }),
+    ).toMatchObject({ status: "refused" });
+
+    // Picker-backed method accepts empty starting reach [] and stores connectedBy.
+    const connectionId = connectedIn(
+      await t.action(action("connection:connect"), {
+        organization: ORGANIZATION,
+        reach: [],
+        blob: "expiring",
+        requested: [DOCUMENTS],
+        method: "google-oauth",
+        connectedBy: "user_alice",
+      }),
+    ).connection;
+
+    // Before picking, status is SetupIncomplete, pickedCount is 0, and no document can be read.
+    const beforeAccounts = await t.query(query("connection:forOrganization"), { organization: ORGANIZATION });
+    expect(beforeAccounts).toEqual([
+      {
+        connection: connectionId,
+        account: { id: "acct-1", name: "Alice" },
+        method: "google-oauth",
+        connectedBy: "user_alice",
+        expiresAt: expect.any(Number),
+        resources: [DOCUMENTS],
+        status: { _tag: "SetupIncomplete", missing: ["pickDocuments"] },
+        setup: [
+          {
+            _tag: "ResourcePicker",
+            step: "pickDocuments",
+            resourceType: "document",
+            label: "Choose Google Docs",
+            instructions: "Select the Google Docs this connection may reach.",
+            authorization: "connected-user-only",
+            pickedCount: 0,
+          },
+        ],
+      },
+    ]);
+    expect(await t.action(action("documents:get"), { connection: connectionId, organization: ORGANIZATION, id: DOC_ONE })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("doesn't reach"),
+    });
+    expect(getCalls).toEqual([]);
+
+    // completeSetupStep / startSetupStep / pollSetupStep refuse resource picker steps cleanly.
+    const usePickerMsg = { status: "refused", reason: "use startResourcePicker and confirmResourcePicker for resource picker setup steps" };
+    expect(await t.action(action("connection:completeSetupStep"), { connection: connectionId, organization: ORGANIZATION, step: "pickDocuments" })).toEqual(
+      usePickerMsg,
+    );
+    expect(await t.action(action("connection:startSetupStep"), { connection: connectionId, organization: ORGANIZATION, step: "pickDocuments" })).toEqual(
+      usePickerMsg,
+    );
+    expect(
+      await t.action(action("connection:pollSetupStep"), { connection: connectionId, organization: ORGANIZATION, step: "pickDocuments", requestId: "req" }),
+    ).toEqual(usePickerMsg);
+
+    // connected-user-only refuses org admin, missing actor, and blank actor BEFORE opening credential or calling startPicker/confirmPicked.
+    const onlyConnectedUser = { status: "refused", reason: 'only the user who connected this account may run resource picker step "pickDocuments"' };
+    expect(await t.action(action("connection:startResourcePicker"), { connection: connectionId, organization: ORGANIZATION, step: "pickDocuments" })).toEqual(
+      onlyConnectedUser,
+    );
+    expect(
+      await t.action(action("connection:startResourcePicker"), { connection: connectionId, organization: ORGANIZATION, step: "pickDocuments", actor: "   " }),
+    ).toEqual(onlyConnectedUser);
+    expect(
+      await t.action(action("connection:startResourcePicker"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        actor: "user_admin",
+      }),
+    ).toEqual(onlyConnectedUser);
+    expect(
+      await t.action(action("connection:confirmResourcePicker"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        picked: [{ id: DOC_ONE, label: "Q1 Roadmap" }],
+        actor: "user_admin",
+      }),
+    ).toEqual(onlyConnectedUser);
+    expect(startCalls).toBe(0);
+    expect(confirmCalls).toBe(0);
+
+    // Matching actor succeeds (also triggers token refresh on expiring credential while preserving connectedBy!).
+    expect(
+      await t.action(action("connection:startResourcePicker"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        actor: "user_alice",
+      }),
+    ).toEqual({
+      status: "ready",
+      session: {
+        pickerUrl: "https://docs.google.com/picker",
+        accessToken: "ephemeral-picker-token",
+        appId: "123456789012",
+        developerKey: "AIzaSyBrowserPickerApiKey123",
+        allowedKinds: ["application/vnd.google-apps.document"],
+        maxItems: 50,
+      },
+    });
+    expect(startCalls).toBe(1);
+
+    // connectedBy survived token refresh (reseal) and is preserved across exportSealed / importSealed.
+    expect(Option.fromUndefinedOr((await on.stored()).connectedBy)).toEqual(Option.some("user_alice"));
+    const exported = await t.query(query("connection:exportSealed"), { connection: connectionId, organization: ORGANIZATION });
+    expect(exported).toMatchObject({ connectedBy: "user_alice", reach: [] });
+    expect(
+      await t.action(action("connection:importSealed"), {
+        ...importable(exported),
+        fromSystem: "google-drive",
+        method: "google-oauth",
+      }),
+    ).toMatchObject({ status: "connected", connection: connectionId });
+    expect(Option.fromUndefinedOr((await on.stored()).connectedBy)).toEqual(Option.some("user_alice"));
+
+    // Rejects IDs that fail the target resource type's ID format.
+    expect(
+      await t.action(action("connection:confirmResourcePicker"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        picked: [{ id: "invalid/slash/id", label: "Bad ID" }],
+        actor: "user_alice",
+      }),
+    ).toEqual({ status: "refused", reason: "that is no document id" });
+
+    // 1st pick adds DOC_ONE and DOC_UPPER preserving exact case.
+    expect(
+      await t.action(action("connection:confirmResourcePicker"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        picked: [
+          { id: DOC_ONE, label: "Q1 Roadmap", url: `https://docs.google.com/document/d/${DOC_ONE}/edit`, kind: "application/vnd.google-apps.document" },
+          { id: DOC_UPPER, label: "Upper Doc" },
+        ],
+        actor: "user_alice",
+      }),
+    ).toEqual({
+      status: "confirmed",
+      picked: [
+        { id: DOC_ONE, label: "Q1 Roadmap", url: `https://docs.google.com/document/d/${DOC_ONE}/edit`, kind: "application/vnd.google-apps.document" },
+        { id: DOC_UPPER, label: "Upper Doc" },
+      ],
+      addedReach: [DOC_ONE, DOC_UPPER],
+      reach: [DOC_ONE, DOC_UPPER],
+    });
+    expect(await statusOf(connectionId)).toEqual(CONNECTED);
+    expect(await setupOf(connectionId)).toMatchObject({ _tag: "ResourcePicker", pickedCount: 2, completedAt: expect.any(Number) });
+
+    // Case-sensitive reach enforcement: exact case succeeds, wrong case is refused!
+    expect(await t.action(action("documents:get"), { connection: connectionId, organization: ORGANIZATION, id: DOC_ONE })).toEqual({
+      status: "found",
+      resource: { id: DOC_ONE, title: `Doc ${DOC_ONE}` },
+    });
+    expect(await t.action(action("documents:get"), { connection: connectionId, organization: ORGANIZATION, id: DOC_ONE.toLowerCase() })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("doesn't reach"),
+    });
+    expect(await t.action(action("documents:get"), { connection: connectionId, organization: ORGANIZATION, id: DOC_UPPER })).toEqual({
+      status: "found",
+      resource: { id: DOC_UPPER, title: `Doc ${DOC_UPPER}` },
+    });
+    expect(await t.action(action("documents:get"), { connection: connectionId, organization: ORGANIZATION, id: DOC_LOWER })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("doesn't reach"),
+    });
+    expect(getCalls).toEqual([DOC_ONE, DOC_UPPER]);
+
+    // 2nd pick adds DOC_TWO WITHOUT removing DOC_ONE or DOC_UPPER!
+    expect(
+      await t.action(action("connection:confirmResourcePicker"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        picked: [{ id: DOC_TWO, label: "Q2 Roadmap" }],
+        actor: "user_alice",
+      }),
+    ).toEqual({
+      status: "confirmed",
+      picked: [{ id: DOC_TWO, label: "Q2 Roadmap" }],
+      addedReach: [DOC_TWO],
+      reach: [DOC_ONE, DOC_UPPER, DOC_TWO],
+    });
+    expect(await setupOf(connectionId)).toMatchObject({ _tag: "ResourcePicker", pickedCount: 3 });
+
+    // Both first and second picks remain readable, while an "everything"-scoped list stays refused on narrowed reach!
+    expect(await t.action(action("documents:get"), { connection: connectionId, organization: ORGANIZATION, id: DOC_ONE })).toMatchObject({ status: "found" });
+    expect(await t.action(action("documents:get"), { connection: connectionId, organization: ORGANIZATION, id: DOC_TWO })).toMatchObject({ status: "found" });
+    expect(await t.action(action("documents:list"), { connection: connectionId, organization: ORGANIZATION, parent: {} })).toMatchObject({ status: "refused" });
+
+    // Connection without connectedBy returns the distinct reconnect refusal on connected-user-only steps (fail closed).
+    const reconnectRequired = {
+      status: "refused",
+      reason: 'this connection has no recorded user; reconnect this account before running resource picker step "pickDocuments"',
+    };
+    const legacyId = connectedIn(
+      await t.action(action("connection:connect"), {
+        organization: ORGANIZATION,
+        reach: [],
+        blob: sampleSecondToken,
+        requested: [DOCUMENTS],
+        method: "google-oauth",
+      }),
+    ).connection;
+    expect(
+      await t.action(action("connection:startResourcePicker"), {
+        connection: legacyId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        actor: "user_alice",
+      }),
+    ).toEqual(reconnectRequired);
+    expect(
+      await t.action(action("connection:confirmResourcePicker"), {
+        connection: legacyId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        picked: [{ id: DOC_ONE, label: "Q1 Roadmap" }],
+        actor: "user_alice",
+      }),
+    ).toEqual(reconnectRequired);
+
+    // Case-sensitivity helper behavior check.
+    expect(reachIncludes([DOC_UPPER], DOC_LOWER, false)).toBe(false);
+    expect(reachIncludes([DOC_UPPER], DOC_UPPER, false)).toBe(true);
+    expect(reachIncludes([DOC_UPPER], DOC_LOWER, true)).toBe(true);
+    expect(reachIncludes([DOC_UPPER], DOC_LOWER)).toBe(true);
+  });
+
+  test("fails closed when organization-admin picker returns browser accessToken, allows tokenless admin picker, and handles SignInExpired", async () => {
+    let returnAccessToken = true;
+    let shouldExpire = false;
+    const adminPickerStep: ResourcePickerSetupStep<string> = {
+      _tag: "ResourcePicker",
+      step: "pickDocuments",
+      resourceType: "document",
+      label: "Choose Google Docs",
+      instructions: "Pick documents.",
+      authorization: "organization-admin",
+      methods: ["google-oauth"],
+      startPicker: () => {
+        if (shouldExpire) return Effect.fail(signInExpired);
+        return Effect.succeed({
+          ...defaultSession,
+          maybeAccessToken: returnAccessToken ? Option.some("should-be-refused") : Option.none(),
+        });
+      },
+      confirmPicked: ({ picked }) => (shouldExpire ? Effect.fail(signInExpired) : Effect.succeed(picked)),
+    };
+
+    const driveConnector = makeDriveConnector({ setupSteps: [adminPickerStep], getCalls: [] });
+    use(
+      startBackend({
+        "/convex/connection.ts": async () => driveConnector.connection,
+        "/convex/documents.ts": async () => driveConnector.resourceType("document"),
+      }),
+    );
+
+    const connectionId = connectedIn(
+      await t.action(action("connection:connect"), {
+        organization: ORGANIZATION,
+        reach: [],
+        blob: sampleToken,
+        requested: [DOCUMENTS],
+        method: "google-oauth",
+      }),
+    ).connection;
+
+    // Refused when organization-admin picker attempts to return a browser access token.
+    expect(
+      await t.action(action("connection:startResourcePicker"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+      }),
+    ).toEqual({
+      status: "refused",
+      reason: "a resource picker that returns a browser access token must require connected-user-only authorization",
+    });
+
+    // Allowed when organization-admin picker returns no browser access token.
+    returnAccessToken = false;
+    expect(
+      await t.action(action("connection:startResourcePicker"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+      }),
+    ).toEqual({
+      status: "ready",
+      session: {
+        pickerUrl: "https://docs.google.com/picker",
+        appId: "123456789012",
+        developerKey: "AIzaSyBrowserPickerApiKey123",
+        allowedKinds: ["application/vnd.google-apps.document"],
+        maxItems: 50,
+      },
+    });
+
+    // SignInExpired from startPicker marks the account expired.
+    shouldExpire = true;
+    expect(
+      await t.action(action("connection:startResourcePicker"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+      }),
+    ).toMatchObject({ status: "refused", reason: expect.stringContaining("sign in again") });
+    expect(await statusOf(connectionId)).toEqual(EXPIRED);
+  });
+
+  test("refuses wildcard reach on picker-backed methods while allowing it on non-picker methods, and removes picked resources cleanly", async () => {
+    const getCalls: Array<string> = [];
+    const pickerStep: ResourcePickerSetupStep<string> = {
+      _tag: "ResourcePicker",
+      step: "pickDocuments",
+      resourceType: "document",
+      label: "Choose Google Docs",
+      instructions: "Select the Google Docs this connection may reach.",
+      authorization: "connected-user-only",
+      methods: ["google-oauth"],
+      startPicker: () => Effect.succeed(defaultSession),
+      confirmPicked: ({ picked }) => Effect.succeed(picked),
+    };
+
+    const driveConnector = makeDriveConnector({ setupSteps: [pickerStep], getCalls });
+    use(
+      startBackend({
+        "/convex/connection.ts": async () => driveConnector.connection,
+        "/convex/documents.ts": async () => driveConnector.resourceType("document"),
+      }),
+    );
+
+    const wildcardRefused = {
+      status: "refused",
+      reason: 'connections using a resource picker cannot use wildcard "*" reach; start with an empty reach []',
+    };
+
+    // Picker-backed method refuses wildcard "*" reach on connect and connectShared.
+    expect(
+      await t.action(action("connection:connect"), {
+        organization: ORGANIZATION,
+        reach: ["*"],
+        blob: sampleToken,
+        requested: [DOCUMENTS],
+        method: "google-oauth",
+        connectedBy: "user_alice",
+      }),
+    ).toEqual(wildcardRefused);
+    expect(
+      await t.action(action("connection:connectShared"), {
+        owner: "owner",
+        uses: [{ organization: ORGANIZATION, reach: ["*"] }],
+        blob: sampleToken,
+        requested: [DOCUMENTS],
+        method: "google-oauth",
+        connectedBy: "user_alice",
+      }),
+    ).toEqual(wildcardRefused);
+
+    // Non-picker method still accepts wildcard "*" reach and serves documents.
+    const serviceId = connectedIn(
+      await t.action(action("connection:connect"), {
+        organization: ORGANIZATION,
+        reach: ["*"],
+        blob: sampleSecondToken,
+        requested: [DOCUMENTS],
+        method: "service-account",
+      }),
+    ).connection;
+    expect(await t.action(action("documents:get"), { connection: serviceId, organization: ORGANIZATION, id: DOC_ONE })).toMatchObject({ status: "found" });
+
+    // Picker-backed method also refuses wildcard "*" reach on importSealed.
+    const exportedService = await t.query(query("connection:exportSealed"), { connection: serviceId, organization: ORGANIZATION });
+    expect(
+      await t.action(action("connection:importSealed"), {
+        ...importable(exportedService),
+        fromSystem: "google-drive",
+        method: "google-oauth",
+      }),
+    ).toEqual(wildcardRefused);
+
+    // Connect picker-backed account with empty reach [] and pick DOC_ONE, DOC_UPPER, DOC_TWO.
+    const connectionId = connectedIn(
+      await t.action(action("connection:connect"), {
+        organization: ORGANIZATION,
+        reach: [],
+        blob: sampleToken,
+        requested: [DOCUMENTS],
+        method: "google-oauth",
+        connectedBy: "user_alice",
+      }),
+    ).connection;
+    expect(
+      await t.action(action("connection:confirmResourcePicker"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        picked: [
+          { id: DOC_ONE, label: "Doc One" },
+          { id: DOC_UPPER, label: "Upper Doc" },
+          { id: DOC_TWO, label: "Doc Two" },
+        ],
+        actor: "user_alice",
+      }),
+    ).toMatchObject({ status: "confirmed", reach: [DOC_ONE, DOC_UPPER, DOC_TWO] });
+    expect(await statusOf(connectionId)).toEqual(CONNECTED);
+    expect(await setupOf(connectionId)).toMatchObject({ _tag: "ResourcePicker", pickedCount: 3, completedAt: expect.any(Number) });
+
+    // Remove one picked doc while keeping others.
+    expect(
+      await t.mutation(mutation("connection:removePickedResources"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        ids: [DOC_TWO],
+      }),
+    ).toEqual({ status: "removed", reach: [DOC_ONE, DOC_UPPER] });
+    expect(await statusOf(connectionId)).toEqual(CONNECTED);
+    expect(await setupOf(connectionId)).toMatchObject({ _tag: "ResourcePicker", pickedCount: 2, completedAt: expect.any(Number) });
+    expect(await t.action(action("documents:get"), { connection: connectionId, organization: ORGANIZATION, id: DOC_TWO })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("doesn't reach"),
+    });
+    expect(await t.action(action("documents:get"), { connection: connectionId, organization: ORGANIZATION, id: DOC_ONE })).toMatchObject({ status: "found" });
+
+    // Refuses removing "*", empty ids, inapplicable method, unknown step, and returns missing for another organization.
+    expect(
+      await t.mutation(mutation("connection:removePickedResources"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        ids: ["*"],
+      }),
+    ).toMatchObject({ status: "refused" });
+    expect(
+      await t.mutation(mutation("connection:removePickedResources"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        ids: [],
+      }),
+    ).toMatchObject({ status: "refused" });
+    expect(
+      await t.mutation(mutation("connection:removePickedResources"), {
+        connection: serviceId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        ids: [DOC_ONE],
+      }),
+    ).toEqual({ status: "refused", reason: 'the setup step "pickDocuments" does not apply to this connection' });
+    expect(
+      await t.mutation(mutation("connection:removePickedResources"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "unknown",
+        ids: [DOC_ONE],
+      }),
+    ).toEqual({ status: "refused", reason: 'google-drive has no setup step "unknown"' });
+    expect(
+      await t.mutation(mutation("connection:removePickedResources"), {
+        connection: connectionId,
+        organization: "other-org",
+        step: "pickDocuments",
+        ids: [DOC_ONE],
+      }),
+    ).toEqual({ status: "missing" });
+
+    // Preserves case-sensitivity: removing "abc" does not remove "ABC".
+    expect(
+      await t.mutation(mutation("connection:removePickedResources"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        ids: [DOC_LOWER],
+      }),
+    ).toEqual({ status: "removed", reach: [DOC_ONE, DOC_UPPER] });
+    expect(await t.action(action("documents:get"), { connection: connectionId, organization: ORGANIZATION, id: DOC_UPPER })).toMatchObject({ status: "found" });
+
+    // Removing the last picked docs transitions status back to SetupIncomplete with pickedCount: 0 and no completedAt.
+    expect(
+      await t.mutation(mutation("connection:removePickedResources"), {
+        connection: connectionId,
+        organization: ORGANIZATION,
+        step: "pickDocuments",
+        ids: [DOC_ONE, DOC_UPPER],
+      }),
+    ).toEqual({ status: "removed", reach: [] });
+    expect(await statusOf(connectionId)).toEqual({ _tag: "SetupIncomplete", missing: ["pickDocuments"] });
+    const afterEmptySetup = await setupOf(connectionId);
+    expect(afterEmptySetup).toMatchObject({ _tag: "ResourcePicker", pickedCount: 0 });
+    expect("completedAt" in afterEmptySetup).toBe(false);
+    expect(await t.action(action("documents:get"), { connection: connectionId, organization: ORGANIZATION, id: DOC_ONE })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("doesn't reach"),
+    });
   });
 });

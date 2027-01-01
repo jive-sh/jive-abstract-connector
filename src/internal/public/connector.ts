@@ -17,14 +17,14 @@ import {
   type QueryBuilder,
 } from "convex/server";
 import { v, type GenericId, type GenericValidator, type Infer } from "convex/values";
-import { Array as Arr, Effect, Option, Predicate, Record, Schema, Struct } from "effect";
+import { Array as Arr, Effect, Option, Predicate, Record, Result, Schema, Struct } from "effect";
 import {
   connected,
   connection,
   credentialRequest,
   disconnected,
   ensuredOf,
-  exportedConnection,
+  getSegmentedIdMetadata,
   isSafeId,
   issued,
   listedOf,
@@ -49,12 +49,18 @@ import {
 import {
   accountStatusOf,
   completeSetupStepArgs,
+  confirmResourcePickerAnswer,
+  confirmResourcePickerArgs,
   connectedAccount,
   passkeySigner,
   pollSetupStepArgs,
+  removePickedResourcesAnswer,
+  removePickedResourcesArgs,
   setupStepAnswer,
   setupStepFlowAnswer,
   setupStepFlowOutcome,
+  startResourcePickerAnswer,
+  startResourcePickerArgs,
   startSetupStepArgs,
   type SetupStepFlowAnswer,
   type SetupStepState,
@@ -66,6 +72,7 @@ import {
   clearGrantsArgs,
   clearGrantsResult,
   connectionConnectArgs,
+  connectionExported,
   connectionImportArgs,
   connectionIssueArgs,
   connectionRequestArgs,
@@ -83,6 +90,19 @@ import {
   webhookReceiveArgs,
   webhookReceiveResult,
 } from "./provider-schema";
+import {
+  canonicalPickedReach,
+  encodePickedResource,
+  encodeResourcePickerSessionDescriptor,
+  MAX_PICKED_RESOURCES,
+  mergePickedReach,
+  removePickedReach,
+  resourcePickerSetupStepDescriptor,
+  runResourcePickerConfirm,
+  runResourcePickerStart,
+  validatePickedResource,
+  type PickedResource,
+} from "./resource-picker";
 import { openCredential, sealCredential, type SealingFailure } from "./sealing";
 import { assertValidSetupStepMethods, setupStepAppliesToMethod, setupStepDescriptor } from "./setup-flow";
 import { ScopedIssuance } from "./system";
@@ -175,8 +195,9 @@ const storeArgs = v.object({
   uses: v.optional(v.array(connectionUse)),
   resources: v.array(resourceTypeRef),
   method: v.optional(v.string()),
+  connectedBy: v.optional(v.string()),
 });
-type ConnectionMethod = Pick<Infer<typeof storeArgs>, "method">;
+type ConnectionMeta = Pick<Infer<typeof storeArgs>, "method" | "connectedBy">;
 const storeResult = v.union(v.object({ connection, replaced: v.union(sealedConnection, v.null()) }), refused);
 const forgetArgs = v.object({ connection, was: v.string(), organization: v.optional(v.string()) });
 const forgetResult = v.union(v.literal("forgotten"), v.literal("replaced"));
@@ -199,6 +220,15 @@ const statusResult = v.union(
 );
 const expireSignInArgs = v.object({ connection, was: v.string() });
 const setupStepArgs = v.object({ connection, organization: v.string(), step: v.string() });
+const addPickedReachArgs = v.object({
+  connection,
+  organization: v.string(),
+  step: v.string(),
+  entries: v.array(v.string()),
+  maxItems: v.number(),
+  ignoresCase: v.boolean(),
+});
+const addPickedReachResult = v.union(v.object({ status: v.literal("updated"), reach: v.array(v.string()) }), refused);
 
 /** References to functions of the connector's own `connection.ts`, by name. */
 const own = {
@@ -212,6 +242,7 @@ const own = {
   forOrganization: makeFunctionReference<"query", { organization: string }, Array<Infer<typeof connectedAccount>>>("connection:forOrganization"),
   expireSignIn: makeFunctionReference<"mutation", Infer<typeof expireSignInArgs>, void>("connection:expireSignIn"),
   recordSetupStep: makeFunctionReference<"mutation", Infer<typeof setupStepArgs>, void>("connection:recordSetupStep"),
+  addPickedReach: makeFunctionReference<"mutation", Infer<typeof addPickedReachArgs>, Infer<typeof addPickedReachResult>>("connection:addPickedReach"),
 };
 
 /** What `validator` describes, as a schema, so that a field that takes null is written from an `Option` and no shape is written twice. */
@@ -231,6 +262,7 @@ const EVERY_INSTANCE = "*";
 const NO_CONNECTION = "the connection doesn't exist";
 const NOTHING_REQUESTED = "a sign-in requests at least one resource type";
 const ACCOUNT_ADMISSION_CLOSED = "additional accounts are unavailable until activated for this organization";
+const PICKER_WILDCARD_REACH = 'connections using a resource picker cannot use wildcard "*" reach; start with an empty reach []';
 
 const SEALING_REASONS: Readonly<Record<SealingFailure, string>> = {
   keyUnusable: "CONNECTION_KEY isn't a usable key on this component",
@@ -244,9 +276,9 @@ const CALL_ARGUMENTS = ["id", "parts", "connection", "organization", "reach", "t
 
 const MAX_OPAQUE_ID_LENGTH = 256;
 
-/** Whether `part` (case-insensitive) falls within a connection's `reach` (`"*"` reaches every name). */
-export const reachIncludes = (reach: ReadonlyArray<string>, part: string): boolean =>
-  reach.some((entry) => entry === REACH_EVERYTHING || entry.toLowerCase() === part.toLowerCase());
+/** Whether `part` falls within a connection's `reach` (`"*"` reaches every name). Case-insensitive by default. */
+export const reachIncludes = (reach: ReadonlyArray<string>, part: string, ignoresCase: boolean = true): boolean =>
+  reach.some((entry) => entry === REACH_EVERYTHING || (ignoresCase ? entry.toLowerCase() === part.toLowerCase() : entry === part));
 
 /** Whether an opaque immutable ID is safe to pass through to a resource type implementing `resolve`. */
 const isSafeOpaqueId = (id: string): boolean => {
@@ -261,11 +293,20 @@ const isSafeOpaqueId = (id: string): boolean => {
   return !/\s/.test(id);
 };
 
-/** The reach as stored, or none when it isn't one: "*" alone, or names. */
-const parsedReach = (reach: ReadonlyArray<string>): Option.Option<Array<string>> => {
-  const parts = reach.map((part) => part.toLowerCase());
-  if (parts.length === 0 || parts.some((part) => part === "" || part !== part.trim())) return Option.none();
-  return parts.includes(REACH_EVERYTHING) && parts.length > 1 ? Option.none() : Option.some(parts);
+/** The reach as stored, or none when it isn't one: "*" alone (when `allowWildcard`), names, or empty (when `allowEmpty`). */
+const parsedReach = (
+  reach: ReadonlyArray<string>,
+  options: { readonly allowEmpty: boolean; readonly allowWildcard: boolean; readonly ignoresCase: boolean } = {
+    allowEmpty: false,
+    allowWildcard: true,
+    ignoresCase: true,
+  },
+): Option.Option<Array<string>> => {
+  const parts = options.ignoresCase ? reach.map((part) => part.toLowerCase()) : [...reach];
+  if (!options.allowEmpty && parts.length === 0) return Option.none();
+  if (parts.some((part) => part === "" || part !== part.trim())) return Option.none();
+  if (parts.includes(REACH_EVERYTHING) && (!options.allowWildcard || parts.length > 1)) return Option.none();
+  return Option.some(parts);
 };
 
 const isSameText = (a: string, b: string): boolean => a === b;
@@ -473,6 +514,37 @@ function buildConnector<
       types.set(name, type);
     }
   }
+  for (const declared of setupSteps) {
+    if (declared._tag !== "ResourcePicker") continue;
+    if (!types.has(declared.resourceType)) {
+      throw new Error(`the setup step "${declared.step}" references unknown resource type "${declared.resourceType}"`);
+    }
+    resourcePickerSetupStepDescriptor(declared);
+    const maybeMaxItems = Option.fromUndefinedOr(declared.maxItems);
+    if (Option.isSome(maybeMaxItems)) {
+      if (!Number.isInteger(maybeMaxItems.value) || maybeMaxItems.value < 1 || maybeMaxItems.value > MAX_PICKED_RESOURCES) {
+        throw new Error(
+          `the setup step "${declared.step}" maxItems must be an integer between 1 and ${MAX_PICKED_RESOURCES} (got ${String(maybeMaxItems.value)})`,
+        );
+      }
+    }
+  }
+  const typeIgnoresCase = (type: AnyType): boolean =>
+    Option.match(getSegmentedIdMetadata(type.id), {
+      onNone: () => true,
+      onSome: ({ ignoresCase }) => ignoresCase,
+    });
+  const parsedReachOf = (format: AnyIdFormat, parsed: ParsedId): string =>
+    Option.match(getSegmentedIdMetadata(format), {
+      onNone: () => parsed.reach,
+      onSome: (meta) => (meta.ignoresCase ? parsed.reach : Option.getOrElse(Record.get(parsed.parts, meta.reach), () => parsed.reach)),
+    });
+  const ignoresCaseForType = (resourceType: string): boolean => Option.match(typeNamed(resourceType), { onNone: () => true, onSome: typeIgnoresCase });
+  const anyTypeCaseSensitive = [...types.values()].some((type) => !typeIgnoresCase(type));
+  const hasResourcePickerFor = (maybeMethod: Option.Option<string>): boolean => {
+    const maybeEffective = Option.orElse(maybeMethod, () => maybeOnlyMethod);
+    return setupSteps.some((declared) => declared._tag === "ResourcePicker" && setupStepAppliesToMethod(declared, maybeEffective));
+  };
   for (const [name, type] of types) {
     for (const [operationName, operation] of Object.entries(type.operations)) {
       const idArguments = new Set<string>();
@@ -540,9 +612,8 @@ function buildConnector<
   /** Whether the connection enables the recorded resource's type and reaches its id, which is written as the type writes it. */
   const serves = (found: StoredConnection, reach: ReadonlyArray<string>, { resourceType, id }: Infer<typeof storedTarget>): boolean =>
     enables(found, resourceType) &&
-    Option.exists(
-      Option.flatMap(typeNamed(resourceType), (type) => idOf(type.id, id)),
-      (parsed) => parsed.id === id && reachIncludes(reach, parsed.reach),
+    Option.exists(typeNamed(resourceType), (type) =>
+      Option.exists(idOf(type.id, id), (parsed) => parsed.id === id && reachIncludes(reach, parsedReachOf(type.id, parsed), typeIgnoresCase(type))),
     );
 
   /** Resolves an optional `method` argument against declared connection options, or refuses naming valid option IDs. */
@@ -709,7 +780,7 @@ function buildConnector<
     const checks = Option.getOrElse(Option.fromUndefinedOr(args.checks), () => []);
     for (const check of checks) {
       const maybeReach = Option.fromUndefinedOr(check.reach);
-      if (Option.isSome(maybeReach) && !reachIncludes(permittedReach, maybeReach.value)) {
+      if (Option.isSome(maybeReach) && !reachIncludes(permittedReach, maybeReach.value, ignoresCaseForType(check.resourceType))) {
         return refusedBecause(`the connection doesn't reach "${maybeReach.value}"`);
       }
       if (!enables(found, check.resourceType)) return refusedBecause(`${labelOf(check.resourceType)} isn't enabled on this connection`);
@@ -902,9 +973,11 @@ function buildConnector<
     const applicableSteps = setupSteps.filter((declared) => setupStepAppliesToMethod(declared, maybeMethod));
     if (applicableSteps.length === 0) return [];
     const needsPasskeySigner = applicableSteps.some((declared) => declared._tag === "OrganizationPasskey");
-    const [maybeSigner, completed] = await Promise.all([
+    const needsReach = applicableSteps.some((declared) => declared._tag === "ResourcePicker");
+    const [maybeSigner, completed, maybeOrgReach] = await Promise.all([
       needsPasskeySigner ? signerOf(ctx, organization) : Promise.resolve(Option.none()),
       completedStepsOf(ctx, found._id, organization),
+      needsReach ? reachOf(ctx, found, organization) : Promise.resolve(Option.none<Array<string>>()),
     ]);
     return applicableSteps.map((declared): SetupStepState => {
       const maybeDone = Arr.findFirst(completed, (one) => one.step === declared.step);
@@ -918,6 +991,22 @@ function buildConnector<
           instructions,
           signerConfigured: Option.isSome(maybeSigner),
           ...Option.match(maybeUrl, { onNone: () => ({}), onSome: (url) => ({ url }) }),
+          ...done,
+        };
+      }
+      if (declared._tag === "ResourcePicker") {
+        const pickedCount = Option.match(maybeOrgReach, {
+          onNone: () => 0,
+          onSome: (reach) => reach.filter((entry) => entry !== REACH_EVERYTHING).length,
+        });
+        return {
+          _tag: declared._tag,
+          step: declared.step,
+          resourceType: declared.resourceType,
+          label: declared.label,
+          instructions: declared.instructions,
+          authorization: declared.authorization,
+          pickedCount,
           ...done,
         };
       }
@@ -979,9 +1068,15 @@ function buildConnector<
     }
   }
 
+  const normalizedConnectedBy = (maybeConnectedBy: Option.Option<string>): Result.Result<Option.Option<string>, Refused> => {
+    if (Option.isNone(maybeConnectedBy)) return Result.succeed(Option.none());
+    const trimmed = maybeConnectedBy.value.trim();
+    return trimmed.length === 0 ? Result.fail(refusedBecause("connectedBy must be a non-empty string")) : Result.succeed(Option.some(trimmed));
+  };
+
   async function connect(
     ctx: ActionCtx,
-    args: ConnectionMethod & {
+    args: ConnectionMeta & {
       readonly organization: string;
       readonly reach: ReadonlyArray<string>;
       readonly blob: string;
@@ -991,6 +1086,9 @@ function buildConnector<
   ) {
     const requested = requestedOf(args.requested);
     if (isRefused(requested)) return requested;
+    const checkedConnectedBy = normalizedConnectedBy(Option.fromUndefinedOr(args.connectedBy));
+    if (Result.isFailure(checkedConnectedBy)) return checkedConnectedBy.failure;
+    const connectedByField = Option.match(checkedConnectedBy.success, { onNone: () => ({}), onSome: (value) => ({ connectedBy: value }) });
     if (isLocalSystem(system)) {
       const account = { id: args.organization, name: args.organization };
       const stored = await ctx
@@ -1001,6 +1099,7 @@ function buildConnector<
           reach: [...args.reach],
           resources: [...requested],
           ...Struct.pick(args, ["method"]),
+          ...connectedByField,
           ...Option.match(args.maybeUses, { onNone: () => ({}), onSome: (uses) => ({ uses: [...uses] }) }),
           sealed: `auth:none:${crypto.randomUUID()}`,
           keyVersion: 0,
@@ -1049,6 +1148,7 @@ function buildConnector<
       reach: args.reach,
       maybeUses: args.maybeUses,
       ...Struct.pick(args, ["method"]),
+      ...connectedByField,
       account,
       resources: requested,
       opened: issuedNow,
@@ -1064,7 +1164,7 @@ function buildConnector<
    */
   async function keep(
     ctx: ActionCtx,
-    args: ConnectionMethod & {
+    args: ConnectionMeta & {
       readonly organization: string;
       readonly reach: ReadonlyArray<string>;
       readonly maybeUses: Option.Option<ReadonlyArray<ConnectionUse>>;
@@ -1086,7 +1186,7 @@ function buildConnector<
         account: args.account,
         reach: [...args.reach],
         resources: [...args.resources],
-        ...Struct.pick(args, ["method"]),
+        ...Struct.pick(args, ["method", "connectedBy"]),
         ...Option.match(args.maybeUses, { onNone: () => ({}), onSome: (uses) => ({ uses: [...uses] }) }),
         sealed: sealed.sealed,
         keyVersion: sealed.keyVersion,
@@ -1110,12 +1210,13 @@ function buildConnector<
    * Reads a list of organizations a shared sign-in serves, or refuses it. One serves at most `MOST_ROWS`, so that the
    * organizations it serves can always be read whole and any of them taken off it.
    */
-  const usesOf = (asked: ReadonlyArray<ConnectionUse>): Array<ConnectionUse> | Refused => {
+  const usesOf = (asked: ReadonlyArray<ConnectionUse>, pickerBacked: boolean): Array<ConnectionUse> | Refused => {
     if (asked.length > MOST_ROWS) return refusedBecause(`a sign-in serves at most ${MOST_ROWS} organizations`);
     const uses: ConnectionUse[] = [];
     const seen = new Set<string>();
     for (const use of asked) {
-      const maybeReach = Option.filter(parsedReach(use.reach), (reach) => !reach.includes(REACH_EVERYTHING));
+      const maybeReach = parsedReach(use.reach, { allowEmpty: pickerBacked, allowWildcard: false, ignoresCase: !anyTypeCaseSensitive });
+      if (pickerBacked && use.reach.includes(REACH_EVERYTHING)) return refusedBecause(PICKER_WILDCARD_REACH);
       if (!use.organization || seen.has(use.organization) || Option.isNone(maybeReach)) {
         return refusedBecause("the sign-in needs distinct organizations with a named reach");
       }
@@ -1134,6 +1235,9 @@ function buildConnector<
     const maybeStep = stepNamed(step);
     if (Option.isNone(maybeStep)) return refusedBecause(`${system.system} has no setup step "${step}"`);
     const declared = maybeStep.value;
+    if (declared._tag === "ResourcePicker") {
+      return refusedBecause("use startResourcePicker and confirmResourcePicker for resource picker setup steps");
+    }
     const maybeAutomate = declared._tag === "OrganizationSshKey" ? Option.fromUndefinedOr(declared.automate) : Option.none();
     if (operation !== "prove" && Option.isNone(maybeAutomate)) {
       return refusedBecause(`the setup step "${step}" does not support automated setup`);
@@ -1186,23 +1290,28 @@ function buildConnector<
       args: connectionConnectArgs.fields,
       returns: v.union(connected, refused),
       handler: async (ctx, args) => {
-        const maybeReach = parsedReach(args.reach);
-        if (Option.isNone(maybeReach)) return refusedBecause("the connection's reach is empty or isn't a list of names");
+        const pickerBacked = hasResourcePickerFor(Option.fromUndefinedOr(args.method));
+        const maybeReach = parsedReach(args.reach, { allowEmpty: pickerBacked, allowWildcard: !pickerBacked, ignoresCase: !anyTypeCaseSensitive });
+        if (Option.isNone(maybeReach)) {
+          if (pickerBacked && args.reach.includes(REACH_EVERYTHING)) return refusedBecause(PICKER_WILDCARD_REACH);
+          return refusedBecause("the connection's reach is empty or isn't a list of names");
+        }
         return await connect(ctx, { ...args, reach: maybeReach.value, maybeUses: Option.none() });
       },
     }),
     /** One sign-in for an account, serving only the organizations and reach the installing app authorizes. */
     connectShared: action({
-      args: { owner: v.string(), uses: v.array(connectionUse), ...Struct.pick(connectionConnectArgs.fields, ["blob", "requested", "method"]) },
+      args: { owner: v.string(), uses: v.array(connectionUse), ...Struct.pick(connectionConnectArgs.fields, ["blob", "requested", "method", "connectedBy"]) },
       returns: v.union(connected, refused),
       handler: async (ctx, args) => {
-        const uses = usesOf(args.uses);
+        const pickerBacked = hasResourcePickerFor(Option.fromUndefinedOr(args.method));
+        const uses = usesOf(args.uses, pickerBacked);
         if (isRefused(uses)) return uses;
         if (!args.owner) return refusedBecause("the sign-in needs an owner and at least one organization");
         return await connect(ctx, {
           organization: `account:${args.owner}`,
           reach: [],
-          ...Struct.pick(args, ["blob", "requested", "method"]),
+          ...Struct.pick(args, ["blob", "requested", "method", "connectedBy"]),
           maybeUses: Option.some(uses),
         });
       },
@@ -1270,7 +1379,7 @@ function buildConnector<
         const id = Option.isSome(maybeExisting)
           ? maybeExisting.value._id
           : await ctx.db.insert("connections", { ...stored, organization, ...(shared ? { shared: true as const } : {}) });
-        if (Option.isSome(maybeExisting)) await ctx.db.replace(id, { ...Struct.omit(accepted(maybeExisting.value), ["method"]), ...stored });
+        if (Option.isSome(maybeExisting)) await ctx.db.replace(id, { ...Struct.omit(accepted(maybeExisting.value), ["method", "connectedBy"]), ...stored });
         if (requiresActivation) {
           for (const served of organizations) await rememberIncumbent(ctx, served, id);
         }
@@ -1343,11 +1452,13 @@ function buildConnector<
       handler: async (ctx, { organization }) => {
         const listed = (await connectionsOf(ctx, organization)).map(async (found) => {
           const maybeMethod = methodOf(found);
+          const maybeConnectedBy = Option.fromUndefinedOr(found.connectedBy);
           const setup = await setupOf(ctx, found, organization, maybeMethod);
           return {
             connection: found._id,
             ...Struct.pick(found, ["account", "expiresAt"]),
             ...Option.match(maybeMethod, { onNone: () => ({}), onSome: (method) => ({ method }) }),
+            ...Option.match(maybeConnectedBy, { onNone: () => ({}), onSome: (connectedBy) => ({ connectedBy }) }),
             resources: [...enabledOf(found)],
             status: accountStatusOf({ signInExpired: isExpired(found), setup }),
             setup,
@@ -1483,7 +1594,11 @@ function buildConnector<
         const maybeParsed = idOf(maybeType.value.id, instance);
         if (Option.isNone(maybeParsed)) return badId(resourceType);
         const parsed = maybeParsed.value;
-        const asked: AccessRequest = { connection: args.connection, organization: args.organization, checks: [{ resourceType, reach: parsed.reach }] };
+        const asked: AccessRequest = {
+          connection: args.connection,
+          organization: args.organization,
+          checks: [{ resourceType, reach: parsedReachOf(maybeType.value.id, parsed) }],
+        };
         if (isLocalSystem(system)) {
           const allowed = await storedOf(ctx, { connection: asked.connection, organization: asked.organization, checks: [...asked.checks] });
           if (isRefused(allowed)) return allowed;
@@ -1510,13 +1625,15 @@ function buildConnector<
      */
     exportSealed: query({
       args: { connection, organization: v.string() },
-      returns: v.union(exportedConnection, v.null()),
+      returns: v.union(connectionExported, v.null()),
       handler: async (ctx, args) => {
         const maybeConnection = await connectionOf(ctx, args.connection, args.organization);
         if (Option.isNone(maybeConnection)) return;
         const { found } = maybeConnection.value;
+        const maybeConnectedBy = Option.fromUndefinedOr(found.connectedBy);
         const exported = {
           ...Struct.pick(found, ["organization", "system", "sealed", "keyVersion", "expiresAt", "refreshable", "account", "reach"]),
+          ...Option.match(maybeConnectedBy, { onNone: () => ({}), onSome: (connectedBy) => ({ connectedBy }) }),
           resources: [...enabledOf(found)],
         };
         if (!isShared(found)) return exported;
@@ -1538,13 +1655,21 @@ function buildConnector<
         if (isLocalSystem(system)) return refusedBecause(`${system.system} is an org-local connector and cannot import sealed external credentials`);
         const resources = requestedOf(args.resources);
         if (isRefused(resources)) return resources;
+        const checkedConnectedBy = normalizedConnectedBy(Option.fromUndefinedOr(args.connectedBy));
+        if (Result.isFailure(checkedConnectedBy)) return checkedConnectedBy.failure;
+        const pickerBacked = hasResourcePickerFor(Option.fromUndefinedOr(args.method));
         const maybeAsked = Option.fromUndefinedOr(args.uses);
-        const uses = Option.isSome(maybeAsked) ? usesOf(maybeAsked.value) : [];
+        const uses = Option.isSome(maybeAsked) ? usesOf(maybeAsked.value, pickerBacked) : [];
         if (isRefused(uses)) return uses;
         const maybeUses = Option.map(maybeAsked, () => uses);
         // A shared sign-in has no reach of its own: each organization it serves has one.
-        const maybeReach = Option.isSome(maybeUses) ? Option.some([]) : parsedReach(args.reach);
-        if (Option.isNone(maybeReach)) return refusedBecause("the connection's reach is empty or isn't a list of names");
+        const maybeReach = Option.isSome(maybeUses)
+          ? Option.some([])
+          : parsedReach(args.reach, { allowEmpty: pickerBacked, allowWildcard: !pickerBacked, ignoresCase: !anyTypeCaseSensitive });
+        if (Option.isNone(maybeReach)) {
+          if (pickerBacked && args.reach.includes(REACH_EVERYTHING)) return refusedBecause(PICKER_WILDCARD_REACH);
+          return refusedBecause("the connection's reach is empty or isn't a list of names");
+        }
         const opened = await openCredential(
           maybeConnectionKey(),
           { sealed: args.sealed, keyVersion: args.keyVersion },
@@ -1562,6 +1687,7 @@ function buildConnector<
           reach: maybeReach.value,
           maybeUses,
           ...Struct.pick(args, ["method"]),
+          ...Option.match(checkedConnectedBy.success, { onNone: () => ({}), onSome: (value) => ({ connectedBy: value }) }),
           account,
           resources,
           opened: credential,
@@ -1651,6 +1777,215 @@ function buildConnector<
         if (!isDone) await ctx.db.insert("completedSetupSteps", { connection: id, organization, step, completedAt: Date.now() });
       },
     }),
+    /** Starts a vendor resource-picker setup step, enforcing `"connected-user-only"` authorization before opening any credential. */
+    startResourcePicker: action({
+      args: startResourcePickerArgs.fields,
+      returns: startResourcePickerAnswer,
+      handler: async (ctx, args) => {
+        const { connection: id, organization, step } = args;
+        const maybeStep = stepNamed(step);
+        if (Option.isNone(maybeStep)) return refusedBecause(`${system.system} has no setup step "${step}"`);
+        if (maybeStep.value._tag !== "ResourcePicker") return refusedBecause(`the setup step "${step}" is not a resource picker step`);
+        const declared = maybeStep.value;
+        const accounts = await ctx.runQuery(own.forOrganization, { organization });
+        const maybeAccount = Arr.findFirst(accounts, (one) => one.connection === id);
+        if (Option.isNone(maybeAccount)) return { status: "missing" as const };
+        const account = maybeAccount.value;
+        if (!setupStepAppliesToMethod(declared, Option.fromUndefinedOr(account.method))) {
+          return refusedBecause(`the setup step "${step}" does not apply to this connection`);
+        }
+        if (declared.authorization === "connected-user-only") {
+          const maybeConnectedBy = Option.fromUndefinedOr(account.connectedBy);
+          if (Option.isNone(maybeConnectedBy)) {
+            return refusedBecause(`this connection has no recorded user; reconnect this account before running resource picker step "${step}"`);
+          }
+          const maybeActor = Option.filter(Option.fromUndefinedOr(args.actor), (value) => value.trim().length > 0);
+          if (Option.isNone(maybeActor) || maybeActor.value.trim() !== maybeConnectedBy.value) {
+            return refusedBecause(`only the user who connected this account may run resource picker step "${step}"`);
+          }
+        }
+        const current = await openCurrent({ ctx, connection: id, read: () => storedOf(ctx, { connection: id, organization }) });
+        if (isRefused(current)) return current;
+        const ran = await runResourcePickerStart({
+          step: declared,
+          input: {
+            token: current.opened.token,
+            connection: id,
+            organization,
+            account: account.account,
+            currentReach: current.allowed.reach,
+          },
+          tokenSecrets: current.opened.secrets,
+        });
+        if (!ran.ok) return await refusalOf(ctx, id, current.allowed.connection, ran);
+        const encoded = encodeResourcePickerSessionDescriptor(ran.value);
+        return { status: "ready" as const, session: { ...encoded, allowedKinds: [...encoded.allowedKinds] } };
+      },
+    }),
+    /**
+     * Confirms a person's picker selection, validates every confirmed ID against the target resource type's ID format,
+     * and additively appends the derived reach entries (never removing prior picks).
+     */
+    confirmResourcePicker: action({
+      args: confirmResourcePickerArgs.fields,
+      returns: confirmResourcePickerAnswer,
+      handler: async (ctx, args) => {
+        const { connection: id, organization, step } = args;
+        const maybeStep = stepNamed(step);
+        if (Option.isNone(maybeStep)) return refusedBecause(`${system.system} has no setup step "${step}"`);
+        if (maybeStep.value._tag !== "ResourcePicker") return refusedBecause(`the setup step "${step}" is not a resource picker step`);
+        const declared = maybeStep.value;
+        const maybeTargetType = typeNamed(declared.resourceType);
+        if (Option.isNone(maybeTargetType)) return refusedBecause(`${system.system} has no resource type "${declared.resourceType}"`);
+        const targetType = maybeTargetType.value;
+        const decodedPicked: Array<PickedResource> = [];
+        for (const rawItem of args.picked) {
+          const checked = validatePickedResource(rawItem);
+          if (Result.isFailure(checked)) return refusedBecause(`invalid picked resource: ${checked.failure}`);
+          decodedPicked.push(checked.success);
+        }
+        if (decodedPicked.length === 0) return refusedBecause("at least one resource must be selected");
+        const accounts = await ctx.runQuery(own.forOrganization, { organization });
+        const maybeAccount = Arr.findFirst(accounts, (one) => one.connection === id);
+        if (Option.isNone(maybeAccount)) return { status: "missing" as const };
+        const account = maybeAccount.value;
+        if (!setupStepAppliesToMethod(declared, Option.fromUndefinedOr(account.method))) {
+          return refusedBecause(`the setup step "${step}" does not apply to this connection`);
+        }
+        if (declared.authorization === "connected-user-only") {
+          const maybeConnectedBy = Option.fromUndefinedOr(account.connectedBy);
+          if (Option.isNone(maybeConnectedBy)) {
+            return refusedBecause(`this connection has no recorded user; reconnect this account before running resource picker step "${step}"`);
+          }
+          const maybeActor = Option.filter(Option.fromUndefinedOr(args.actor), (value) => value.trim().length > 0);
+          if (Option.isNone(maybeActor) || maybeActor.value.trim() !== maybeConnectedBy.value) {
+            return refusedBecause(`only the user who connected this account may run resource picker step "${step}"`);
+          }
+        }
+        const current = await openCurrent({ ctx, connection: id, read: () => storedOf(ctx, { connection: id, organization }) });
+        if (isRefused(current)) return current;
+        const ignoresCase = typeIgnoresCase(targetType);
+        const maxItems = Option.getOrElse(Option.fromUndefinedOr(declared.maxItems), () => MAX_PICKED_RESOURCES);
+        const ran = await runResourcePickerConfirm(
+          {
+            step: declared,
+            input: {
+              token: current.opened.token,
+              connection: id,
+              organization,
+              account: account.account,
+              currentReach: current.allowed.reach,
+              picked: decodedPicked,
+            },
+            tokenSecrets: current.opened.secrets,
+          },
+          { maxItems, ignoresCase },
+        );
+        if (!ran.ok) return await refusalOf(ctx, id, current.allowed.connection, ran);
+        const reachPicks: Array<PickedResource> = [];
+        for (const item of ran.value.picked) {
+          const maybeParsed = idOf(targetType.id, item.id);
+          if (Option.isNone(maybeParsed)) return badId(declared.resourceType);
+          reachPicks.push({ ...item, id: parsedReachOf(targetType.id, maybeParsed.value) });
+        }
+        const checkedAdded = canonicalPickedReach(reachPicks, { maxItems, ignoresCase });
+        if (Result.isFailure(checkedAdded)) return refusedBecause(checkedAdded.failure);
+        const checkedMerged = mergePickedReach(current.allowed.reach, reachPicks, "add", { maxItems, ignoresCase });
+        if (Result.isFailure(checkedMerged)) return refusedBecause(checkedMerged.failure);
+        const updated = await ctx.runMutation(own.addPickedReach, {
+          connection: id,
+          organization,
+          step,
+          entries: [...checkedAdded.success],
+          maxItems,
+          ignoresCase,
+        });
+        if (isRefused(updated)) return updated;
+        return {
+          status: "confirmed" as const,
+          picked: ran.value.picked.map((item) => encodePickedResource(item)),
+          addedReach: [...checkedAdded.success],
+          reach: updated.reach,
+        };
+      },
+    }),
+    /**
+     * Explicitly removes specific picked resource IDs from a connection's narrowed `reach`. Strictly narrows access
+     * and never mints a browser token, so organization servers (after checking bindings) may invoke it for any
+     * authorized organization admin or the connected user.
+     */
+    removePickedResources: mutation({
+      args: removePickedResourcesArgs.fields,
+      returns: removePickedResourcesAnswer,
+      handler: async (ctx, { connection: connectionId, organization, step, ids }) => {
+        const maybeStep = stepNamed(step);
+        if (Option.isNone(maybeStep)) return refusedBecause(`${system.system} has no setup step "${step}"`);
+        if (maybeStep.value._tag !== "ResourcePicker") return refusedBecause(`the setup step "${step}" is not a resource picker step`);
+        const declared = maybeStep.value;
+        const maybeConnection = await connectionOf(ctx, connectionId, organization);
+        if (Option.isNone(maybeConnection)) return { status: "missing" as const };
+        const { found, reach: currentReach } = maybeConnection.value;
+        if (!setupStepAppliesToMethod(declared, methodOf(found))) {
+          return refusedBecause(`the setup step "${step}" does not apply to this connection`);
+        }
+        const maybeTargetType = typeNamed(declared.resourceType);
+        if (Option.isNone(maybeTargetType)) return refusedBecause(`${system.system} has no resource type "${declared.resourceType}"`);
+        const ignoresCase = typeIgnoresCase(maybeTargetType.value);
+        const removedResult = removePickedReach(currentReach, ids, { ignoresCase });
+        if (Result.isFailure(removedResult)) return refusedBecause(removedResult.failure);
+        const updatedReach = [...removedResult.success];
+        if (isShared(found)) {
+          const maybeUse = await useOfConnection(ctx, organization, found._id);
+          if (Option.isNone(maybeUse)) return { status: "missing" as const };
+          await ctx.db.patch(maybeUse.value._id, { reach: updatedReach });
+        } else {
+          await ctx.db.patch(found._id, { reach: updatedReach });
+        }
+        if (updatedReach.length === 0) {
+          const completed = await completedStepsOf(ctx, found._id, organization);
+          for (const done of completed) {
+            if (done.step === step) await ctx.db.delete(done._id);
+          }
+        }
+        return { status: "removed" as const, reach: updatedReach };
+      },
+    }),
+    /** Atomically appends newly confirmed picker reach entries to a connection without ever removing prior picks. */
+    addPickedReach: internalMutation({
+      args: addPickedReachArgs.fields,
+      returns: addPickedReachResult,
+      handler: async (ctx, { connection: connectionId, organization, step, entries, maxItems, ignoresCase }) => {
+        const maybeConnection = await connectionOf(ctx, connectionId, organization);
+        if (Option.isNone(maybeConnection)) return refusedBecause(NO_CONNECTION);
+        const { found, reach: currentReach } = maybeConnection.value;
+        const maybeStep = stepNamed(step);
+        if (Option.isNone(maybeStep) || maybeStep.value._tag !== "ResourcePicker") {
+          return refusedBecause(`${system.system} has no resource picker setup step "${step}"`);
+        }
+        if (!setupStepAppliesToMethod(maybeStep.value, methodOf(found))) {
+          return refusedBecause(`the setup step "${step}" does not apply to this connection`);
+        }
+        const nextPicked: ReadonlyArray<PickedResource> = entries.map((id) => ({
+          id,
+          label: id,
+          maybeUrl: Option.none(),
+          maybeKind: Option.none(),
+        }));
+        const mergedResult = mergePickedReach(currentReach, nextPicked, "add", { maxItems, ignoresCase });
+        if (Result.isFailure(mergedResult)) return refusedBecause(mergedResult.failure);
+        const nextReach = [...mergedResult.success];
+        if (isShared(found)) {
+          const maybeUse = await useOfConnection(ctx, organization, found._id);
+          if (Option.isNone(maybeUse)) return refusedBecause(NO_CONNECTION);
+          await ctx.db.patch(maybeUse.value._id, { reach: nextReach });
+        } else {
+          await ctx.db.patch(found._id, { reach: nextReach });
+        }
+        const isDone = (await completedStepsOf(ctx, found._id, organization)).some((one) => one.step === step);
+        if (!isDone) await ctx.db.insert("completedSetupSteps", { connection: found._id, organization, step, completedAt: Date.now() });
+        return { status: "updated" as const, reach: nextReach };
+      },
+    }),
     /** The organization's server gives this connector its passkey signer and the connector's own key to it, replacing any before. */
     configurePasskeySigner: mutation({
       args: { organization: v.string(), signer: v.string(), key: v.string() },
@@ -1697,7 +2032,14 @@ function buildConnector<
     const foundResult = v.object({ status: v.literal("found"), resource: type.resource });
     const ensured = ensuredOf(type.resource);
 
-    const onResource = (resourceType: string, parsed: ParsedId): AccessCheck => ({ resourceType, reach: parsed.reach });
+    const onResourceWith = (resourceType: string, format: AnyIdFormat, parsed: ParsedId): AccessCheck => ({
+      resourceType,
+      reach: parsedReachOf(format, parsed),
+    });
+    const onResource = (resourceType: string, parsed: ParsedId): AccessCheck => ({
+      resourceType,
+      reach: Option.match(typeNamed(resourceType), { onNone: () => parsed.reach, onSome: (found) => parsedReachOf(found.id, parsed) }),
+    });
     /** The connection and organization a call acts under. */
     type Named = { readonly connection: Connection; readonly organization: string };
     type ResolvedTarget = { readonly kind: "parsed"; readonly parsed: ParsedId } | { readonly kind: "opaque"; readonly id: string };
@@ -1707,10 +2049,11 @@ function buildConnector<
       if (!atParent && hasResolve && isSafeOpaqueId(rawId)) return Option.some({ kind: "opaque", id: rawId });
       return Option.none();
     };
-    const accessCheckOf = (resourceType: string, target: ResolvedTarget): AccessCheck =>
-      target.kind === "parsed" ? onResource(resourceType, target.parsed) : { resourceType };
+    const accessCheckOf = (resourceType: string, target: ResolvedTarget, atParent: boolean): AccessCheck =>
+      target.kind === "parsed" ? onResourceWith(resourceType, atParent ? type.createdIn.id : type.id, target.parsed) : { resourceType };
     const idFieldsOf = (target: ResolvedTarget): { readonly id: string; readonly parts: Readonly<Record<string, string>> } =>
       target.kind === "parsed" ? { id: target.parsed.id, parts: target.parsed.parts } : { id: target.id, parts: {} };
+    const ignoresCase = typeIgnoresCase(type);
     const outOfReachResource = (functionName: string, answer: unknown, reached: ReadonlyArray<string>): Option.Option<Refused> => {
       if (functionName !== "get" && functionName !== "update") return Option.none();
       if (!Predicate.isObject(answer) || !Predicate.hasProperty(answer, "status")) return Option.none();
@@ -1718,9 +2061,11 @@ function buildConnector<
       if (answer.status !== expectedStatus || !Predicate.hasProperty(answer, "resource")) return Option.none();
       const { resource } = answer;
       if (!Predicate.isObject(resource) || !Predicate.hasProperty(resource, "id") || typeof resource.id !== "string") return Option.none();
-      return Option.flatMap(idOf(type.id, resource.id), (parsed) =>
-        reachIncludes(reached, parsed.reach) ? Option.none() : Option.some(refusedBecause(`the connection doesn't reach "${parsed.reach}"`)),
-      );
+      return Option.flatMap(idOf(type.id, resource.id), (parsed) => {
+        const targetReach = parsedReachOf(type.id, parsed);
+        if (reachIncludes(reached, targetReach, ignoresCase)) return Option.none();
+        return Option.some(refusedBecause(`the connection doesn't reach "${targetReach}"`));
+      });
     };
     const wireAnswer = (functionName: string, answer: unknown): unknown => {
       if (functionName === "create" || functionName === "update") return ensuredOnWire(answer);
@@ -1762,7 +2107,7 @@ function buildConnector<
       const target = maybeTarget.value;
       const maybeAlso = target.kind === "parsed" ? alsoOn(target.parsed) : Option.some<ReadonlyArray<AccessCheck>>([]);
       if (Option.isNone(maybeAlso)) return badId(name);
-      const checks = [accessCheckOf(name, target), ...maybeAlso.value];
+      const checks = [accessCheckOf(name, target, atParent), ...maybeAlso.value];
       return await call(ctx, args, functionName, checks, { ...given, ...idFieldsOf(target) }, validator);
     };
     const nothingElse = () => Option.some([]);
@@ -1773,7 +2118,7 @@ function buildConnector<
       if (listedIn === "everything") return Option.some({ parent: asked, reach: REACH_EVERYTHING });
       return Option.flatMap(safe(listedIn.id, listedIn.readId(asked)), (place) => {
         const parent: unknown = listedIn.write(asked, place);
-        return samePlace(place, listedIn.readId(parent)) ? Option.some({ parent, reach: place.reach }) : Option.none();
+        return samePlace(place, listedIn.readId(parent)) ? Option.some({ parent, reach: parsedReachOf(listedIn.id, place) }) : Option.none();
       });
     };
 
@@ -1811,7 +2156,7 @@ function buildConnector<
       const maybeTarget = parseTargetId(atParent, args.id);
       if (Option.isNone(maybeTarget)) return badId(name);
       const target = maybeTarget.value;
-      const checks = [accessCheckOf(name, target), ...otherIds];
+      const checks = [accessCheckOf(name, target, atParent), ...otherIds];
       return { ...idFieldsOf(target), given, checks };
     };
 
@@ -1893,7 +2238,7 @@ function buildConnector<
           const parsed = maybeParsed.value;
           const spec: unknown = type.createdIn.write(args.spec, parsed);
           if (!samePlace(parsed, type.createdIn.readId(spec))) return badId(name);
-          return await call(ctx, args, "create", [onResource(name, parsed)], { spec }, ensured);
+          return await call(ctx, args, "create", [onResourceWith(name, type.createdIn.id, parsed)], { spec }, ensured);
         },
       }),
       get: action({
@@ -1912,7 +2257,8 @@ function buildConnector<
           const asked: AccessRequest = { connection: args.connection, organization: args.organization, checks: [{ resourceType: name, reach }] };
           const runList = (systemCall: SystemCall<Token> | SystemLocalCall) => systemFunction("list")({ parent, ...systemCall });
           const finishList = (listed: unknown, reached: ReadonlyArray<string>) => {
-            const withinReach = ({ id }: { readonly id: string }) => Option.exists(idOf(type.id, id), (parsed) => reachIncludes(reached, parsed.reach));
+            const withinReach = ({ id }: { readonly id: string }) =>
+              Option.exists(idOf(type.id, id), (parsed) => reachIncludes(reached, parsedReachOf(type.id, parsed), ignoresCase));
             // The reach is read from each resource's id, so nothing is shown of an answer that isn't a list of resources with ids.
             return {
               answer: areIdentified(listed) ? { status: "listed", resources: listed.filter(withinReach) } : NOT_AN_ANSWER,

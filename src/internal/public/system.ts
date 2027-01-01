@@ -19,6 +19,7 @@ import type {
   TypesOf,
 } from "jive-abstract-resource-provider";
 import type { SetupStepFlowOutcome } from "./account";
+import type { ResourcePickerStepDefinition } from "./resource-picker";
 import type { connectionTables } from "./tables";
 
 export type { TypesOf };
@@ -304,8 +305,11 @@ export interface OrganizationSshKeySetupStep<Token> extends OptionalKeys<
   prove(input: SshKeySetupInput<Token>): Effect.Effect<void, SystemError>;
 }
 
+/** A setup step letting a person choose specific vendor resources in the vendor's own picker. */
+export type ResourcePickerSetupStep<Token> = ResourcePickerStepDefinition<Token>;
+
 /** A step a person takes after signing in before the account is ready. */
-export type SetupStep<Token> = OrganizationPasskeySetupStep<Token> | OrganizationSshKeySetupStep<Token>;
+export type SetupStep<Token> = OrganizationPasskeySetupStep<Token> | OrganizationSshKeySetupStep<Token> | ResourcePickerSetupStep<Token>;
 
 /** The parsed id a call is on. */
 export interface OnId {
