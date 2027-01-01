@@ -1791,7 +1791,8 @@ function buildConnector<
           tokenSecrets: current.opened.secrets,
         });
         if (!ran.ok) return await refusalOf(ctx, id, current.allowed.connection, ran);
-        return { status: "ready" as const, session: encodeResourcePickerSessionDescriptor(ran.value) };
+        const encoded = encodeResourcePickerSessionDescriptor(ran.value);
+        return { status: "ready" as const, session: { ...encoded, allowedKinds: [...encoded.allowedKinds] } };
       },
     }),
     /**
@@ -1872,7 +1873,7 @@ function buildConnector<
         if (isRefused(updated)) return updated;
         return {
           status: "confirmed" as const,
-          picked: ran.value.picked.map(encodePickedResource),
+          picked: ran.value.picked.map((item) => encodePickedResource(item)),
           addedReach: [...checkedAdded.success],
           reach: updated.reach,
         };
