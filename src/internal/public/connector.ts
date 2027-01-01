@@ -1459,7 +1459,10 @@ function buildConnector<
       handler: async (ctx, args) => {
         const requested = Option.getOrElse(Option.fromUndefinedOr(args.limit), () => 256);
         const batchSize = Number.isFinite(requested) ? Math.min(512, Math.max(1, Math.floor(requested))) : 256;
-        const rows = await ctx.db.query("grants").withIndex("by_creation_time").take(batchSize + 1);
+        const rows = await ctx.db
+          .query("grants")
+          .withIndex("by_creation_time")
+          .take(batchSize + 1);
         const toDelete = rows.slice(0, batchSize);
         for (const row of toDelete) await ctx.db.delete(row._id);
         return { deleted: toDelete.length, done: rows.length <= batchSize };
