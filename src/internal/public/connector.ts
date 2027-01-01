@@ -25,7 +25,6 @@ import {
   disconnected,
   ensuredOf,
   exportedConnection,
-  isSafeId,
   issued,
   listedOf,
   missing,
@@ -41,7 +40,6 @@ import {
   type ParsedId,
   type ProviderDefinition,
   type ResourceEvent,
-  type ResourceTypeDefinition,
   type ResourceTypeRef,
   type SetupDefinition,
   type TypesOf,
@@ -61,7 +59,49 @@ import {
   type StartSetupStepArgs,
 } from "./account";
 import { answered, conforms, inDeclaredWords, inItsWords, isRefused, refusedBecause, runLocalSystem, runSystem, type NotRan, type Refused } from "./answers";
-import { DEFAULT_CONNECTION_OPTION_ID, validateConnectionOptions, type ConnectorConnectionOption } from "./declaration";
+import {
+  ACCOUNT_ADMISSION_CLOSED,
+  badId,
+  bindingOf as bindingOfSystem,
+  canonicalReach,
+  DISCONNECT_TRIES,
+  endCredential,
+  endMalformedCredential,
+  EVERY_INSTANCE,
+  idOf,
+  isExpiry,
+  isSafeOpaqueId,
+  isSystemCredential,
+  NO_CONNECTION,
+  NOT_AN_ANSWER,
+  openBlob,
+  openCurrent as coreOpenCurrent,
+  openSealedCredential,
+  REACH_EVERYTHING,
+  reachIncludes,
+  REFRESH_LEASE_MS,
+  refusalOf as coreRefusalOf,
+  requestedOf as requestedForSystem,
+  resolvedMethodOf as resolvedMethodForSystem,
+  safe,
+  samePlace,
+  SEALING_REASONS,
+  validateProviders,
+  withToken as coreWithToken,
+  type CredentialOperations,
+  type FinishedAnswer,
+  type OpenedCredential,
+  type TokenExecutionMode,
+} from "./core-engine";
+import { validateConnectionOptions, type ConnectorConnectionOption } from "./declaration";
+import type {
+  AllowedConnectionAccess,
+  ConnectionAccessCheck,
+  ConnectionAccessQuery,
+  ConnectionSecretsStore,
+  RefreshLockCoordinator,
+  SealedConnectionRecord,
+} from "./ports";
 import {
   clearGrantsArgs,
   clearGrantsResult,
@@ -83,7 +123,7 @@ import {
   webhookReceiveArgs,
   webhookReceiveResult,
 } from "./provider-schema";
-import { openCredential, sealCredential, type SealingFailure } from "./sealing";
+import { openCredential, sealCredential } from "./sealing";
 import { assertValidSetupStepMethods, setupStepAppliesToMethod, setupStepDescriptor } from "./setup-flow";
 import { ScopedIssuance } from "./system";
 import type {
@@ -91,12 +131,13 @@ import type {
   ConnectorSystem,
   LocalConnectorSystem,
   SystemCall,
-  SystemCredential,
   SystemCtx,
   SystemError,
   SystemJobCredential,
   SystemLocalCall,
 } from "./system";
+
+export { reachIncludes };
 
 /**
  * A connector's Convex functions. The component keeps every connection sealed under `CONNECTION_KEY`.
@@ -118,8 +159,6 @@ import type {
  */
 
 type Connection = Infer<typeof connection>;
-type AnyType = ResourceTypeDefinition;
-type AnyIdFormat = AnyType["id"];
 
 type DataModel = ConnectorDataModel;
 type ActionCtx = GenericActionCtx<DataModel>;
@@ -134,15 +173,6 @@ const query: QueryBuilder<DataModel, "public"> = queryGeneric;
 const mutation: MutationBuilder<DataModel, "public"> = mutationGeneric;
 const internalQuery: QueryBuilder<DataModel, "internal"> = internalQueryGeneric;
 const internalMutation: MutationBuilder<DataModel, "internal"> = internalMutationGeneric;
-
-/** How long one refresh holds its turn: four times what answers.ts lets a call to a system take. */
-const REFRESH_LOCK_MS = 120_000;
-/** How long before its end a credential is refreshed. */
-const REFRESH_BEFORE_MS = 60_000;
-const REFRESH_WAIT_MS = 500;
-const REFRESH_WAITS = 60;
-/** How often a disconnect starts again because the credential it ended was replaced meanwhile. */
-const DISCONNECT_TRIES = 5;
 
 /** The credential a call uses: the sealed blob as stored, what it is bound to, and what decides whether it must be refreshed. */
 const sealedConnection = v.object({
@@ -223,87 +253,10 @@ const encodeAnswer = Schema.encodeSync(Schema.OptionFromNullOr(Schema.Unknown));
 /** An operation that answers nothing answers null, which is what `v.null()` describes. */
 const answeredOnWire = (answer: unknown): unknown => encodeAnswer(Option.fromUndefinedOr(answer));
 
-/** A part of a connection's reach: an organization's name, or "*" for all of it. */
-const REACH_EVERYTHING = "*";
-/** Wildcard target refused by `issue`, since a job credential is made for one resource. */
-const EVERY_INSTANCE = "*";
-
-const NO_CONNECTION = "the connection doesn't exist";
-const NOTHING_REQUESTED = "a sign-in requests at least one resource type";
-const ACCOUNT_ADMISSION_CLOSED = "additional accounts are unavailable until activated for this organization";
-
-const SEALING_REASONS: Readonly<Record<SealingFailure, string>> = {
-  keyUnusable: "CONNECTION_KEY isn't a usable key on this component",
-  keyVersionDiffers: "the credential is sealed under another version of CONNECTION_KEY",
-  unreadable: "the sealed credential can't be opened with CONNECTION_KEY",
-};
-
-/** The names every type's functions and calls already use, which an operation may not redefine. */
-const TYPE_FUNCTIONS = ["create", "get", "list", "update", "remove", "resolve", SETUP_ACTION];
-const CALL_ARGUMENTS = ["id", "parts", "connection", "organization", "reach", "token", "ctx", "spec", "changes", "parent"];
-
-const MAX_OPAQUE_ID_LENGTH = 256;
-
-/** Whether `part` (case-insensitive) falls within a connection's `reach` (`"*"` reaches every name). */
-export const reachIncludes = (reach: ReadonlyArray<string>, part: string): boolean =>
-  reach.some((entry) => entry === REACH_EVERYTHING || entry.toLowerCase() === part.toLowerCase());
-
-/** Whether an opaque immutable ID is safe to pass through to a resource type implementing `resolve`. */
-const isSafeOpaqueId = (id: string): boolean => {
-  if (id.length === 0 || id.length > MAX_OPAQUE_ID_LENGTH) return false;
-  if (id !== id.trim() || id === "." || id === REACH_EVERYTHING) return false;
-  if (id.includes("..") || id.includes("?") || id.includes("#") || id.includes("\\")) return false;
-  for (let index = 0; index < id.length; index += 1) {
-    const code = id.charCodeAt(index);
-    if (code <= 0x20 || code === 0x7f) return false;
-    if (code >= 0x80 && code <= 0x9f) return false;
-  }
-  return !/\s/.test(id);
-};
-
-/** The reach as stored, or none when it isn't one: "*" alone, or names. */
-const parsedReach = (reach: ReadonlyArray<string>): Option.Option<Array<string>> => {
-  const parts = reach.map((part) => part.toLowerCase());
-  if (parts.length === 0 || parts.some((part) => part === "" || part !== part.trim())) return Option.none();
-  return parts.includes(REACH_EVERYTHING) && parts.length > 1 ? Option.none() : Option.some(parts);
-};
-
-const isSameText = (a: string, b: string): boolean => a === b;
-const areSameParts = Record.makeEquivalence<string, string>(isSameText);
-
-/** Whether what a type wrote back reads as the very id that was checked. */
-const samePlace = (checked: ParsedId, maybeRead: Option.Option<ParsedId>): boolean =>
-  Option.exists(maybeRead, (read) => read.id === checked.id && read.reach === checked.reach && areSameParts(read.parts, checked.parts));
-
-/** A type's own parse, checked again: for what no id may hold, and that its parts make the id and the reach it claims. */
-const safe = (format: AnyIdFormat, maybeParsed: Option.Option<ParsedId>): Option.Option<ParsedId> =>
-  Option.filter(maybeParsed, (parsed) => isSafeId(parsed) && samePlace(parsed, format.fromParts(parsed.parts)));
-
-/** The id `text` is, or none where the format refuses it. */
-const idOf = (format: AnyIdFormat, text: string): Option.Option<ParsedId> => safe(format, format.parseId(text));
-
-const badId = (typeName: string): Refused => refusedBecause(`that is no ${typeName} id`);
-
 const sealedFields = (found: Sealed): Sealed => Struct.pick(found, ["organization", "sealed", "keyVersion", "expiresAt", "refreshable", "shared"]);
-
-/**
- * Whether an operation says what its id names and which arguments are ids. A provider built with
- * jive-abstract-resource-provider before 0.2.0 says so under another name, `authorizeAt`. Read as an operation on a
- * resource, one on a creation parent would take a grant on every resource, so such a provider is no definition at all. That
- * holds with `authorizeOn` beside the old name too: an operation that spreads the defaults has both.
- */
-const isIdentified = Schema.is(Schema.Struct({ authorizeOn: Schema.Literals(["resource", "createdIn"]), idArguments: Schema.Array(Schema.Unknown) }));
-const saysItsIds = (operation: unknown): boolean => isIdentified(operation) && !Predicate.hasProperty(operation, "authorizeAt");
 
 const areIdentified = (listed: unknown): listed is ReadonlyArray<{ readonly id: string }> =>
   Array.isArray(listed) && listed.every((resource: unknown) => Predicate.hasProperty(resource, "id") && typeof resource.id === "string");
-
-/**
- * What stands for an answer the contract doesn't allow. No shape the component answers with is a text, so it is always
- * refused, whatever the type's own validators take. A malformed answer is never wrapped or passed on in its place: a
- * validator can take what the checks here haven't read.
- */
-const NOT_AN_ANSWER = "not an answer";
 
 const decodeScopedIssuance = Schema.decodeUnknownSync(ScopedIssuance);
 
@@ -434,94 +387,13 @@ function buildConnector<
   const serializedSetupStepDescriptors = serializeSetupStepDescriptors(setupSteps);
   const serializedOptions = serializeConnectionOptions(declaredConnectionOptions, serializedSetupStepDescriptors);
   const refusals = isLocalSystem(system) ? {} : system.refusals;
-  const types = new Map<string, AnyType>();
-  const typeByProviderAndName = new Map<string, AnyType>();
-  const typeNamed = (name: string): Option.Option<AnyType> => Option.fromUndefinedOr(types.get(name));
-  for (const provider of providers) {
-    for (const [name, type] of Object.entries<AnyType>(provider.resourceTypes)) {
-      if (types.has(name)) throw new Error(`two providers of one connector have the resource type "${name}"`);
-      typeByProviderAndName.set(`${provider.kind}\0${name}`, type);
-      for (const [operationName, operation] of Object.entries(type.operations)) {
-        if (!saysItsIds(operation))
-          throw new Error(
-            `the operation "${operationName}" of "${name}" doesn't say what its id names (authorizeOn) and which arguments are ids (idArguments): build its provider with jive-abstract-resource-provider 0.2.0 or later`,
-          );
-        if (TYPE_FUNCTIONS.includes(operationName)) throw new Error(`the operation "${operationName}" of "${name}" has the name of a function every type has`);
-        if (
-          Predicate.hasProperty(operation, "execution") &&
-          operation.execution !== "action" &&
-          operation.execution !== "mutation" &&
-          operation.execution !== "query"
-        ) {
-          throw new Error(`the operation "${operationName}" of "${name}" has invalid execution: expected "action", "mutation", or "query"`);
-        }
-        const execution = operationExecutionOf(operation);
-        if (Predicate.hasProperty(operation, "watchable")) {
-          if (typeof operation.watchable !== "boolean") {
-            throw new Error(`the operation "${operationName}" of "${name}" has non-boolean watchable`);
-          }
-          if (execution !== "query") {
-            throw new Error(`the operation "${operationName}" of "${name}" sets watchable, which is only allowed when execution is "query"`);
-          }
-        }
-        for (const argument of Object.keys(operation.args)) {
-          if (argument === "spec" && isAtCreationParent(operation)) continue;
-          if (CALL_ARGUMENTS.includes(argument))
-            throw new Error(`the operation "${operationName}" of "${name}" has an argument named "${argument}", which every call has`);
-        }
-      }
-      types.set(name, type);
-    }
-  }
-  for (const [name, type] of types) {
-    for (const [operationName, operation] of Object.entries(type.operations)) {
-      const idArguments = new Set<string>();
-      for (const { argument, resourceType: argumentType, permission } of operation.idArguments) {
-        if (idArguments.has(argument)) throw new Error(`the operation "${operationName}" declares the id argument "${argument}" more than once`);
-        idArguments.add(argument);
-        // It holds one id's text, so it is a string or an optional one.
-        if (!Option.exists(Record.get(operation.args, argument), (validator) => validator.kind === "string"))
-          throw new Error(`the operation "${operationName}" of "${name}" has no text argument "${argument}"`);
-        if (!Option.exists(typeNamed(argumentType), (type) => type.permissions.includes(permission)))
-          throw new Error(`the argument "${argument}" of "${operationName}" is of no resource type with the permission "${permission}"`);
-      }
-    }
-  }
-  /** Each resource type a sign-in may request, in the providers' order: the single list every other list here follows. */
-  const resourceTypes: ReadonlyArray<{
-    readonly provider: string;
-    readonly resourceType: string;
-    readonly label: string;
-    readonly description: string;
-    readonly permissions: ReadonlyArray<string>;
-  }> = providers.flatMap((provider) =>
-    Object.entries<AnyType>(provider.resourceTypes).map(([resourceType, type]) => ({
-      provider: provider.kind,
-      resourceType,
-      label: type.label,
-      description: type.description,
-      permissions: [...type.permissions],
-    })),
-  );
+  const { typeByProviderAndName, resourceTypes, typeNamed, resourceTypeNamed, labelOf } = validateProviders(providers);
   /** Serialized providers and resource types with Convex validator JSON, served by `connection.schema`. */
   const providerSchemas = serializeProviderSchemas(providers);
-  const hasResourceType = (asked: ResourceTypeRef): boolean =>
-    resourceTypes.some((one) => one.provider === asked.provider && one.resourceType === asked.resourceType);
-  /** A resource type's metadata by its name alone: names are unique across providers. */
-  const resourceTypeNamed = (resourceType: string) => Arr.findFirst(resourceTypes, (one) => one.resourceType === resourceType);
-  /** A resource type as a person is shown it. */
-  const labelOf = (resourceType: string): string => Option.match(resourceTypeNamed(resourceType), { onNone: () => resourceType, onSome: ({ label }) => label });
 
   /** The requested types, in providers' order: refused when empty, when one isn't provided, or when one is asked twice. */
-  const requestedOf = (requested: ReadonlyArray<ResourceTypeRef>): Array<ResourceTypeRef> | Refused => {
-    if (requested.length === 0) return refusedBecause(NOTHING_REQUESTED);
-    const maybeUnknown = Arr.findFirst(requested, (asked) => !hasResourceType(asked));
-    if (Option.isSome(maybeUnknown))
-      return refusedBecause(`${system.system} provides no resource type "${maybeUnknown.value.resourceType}" of "${maybeUnknown.value.provider}"`);
-    const chosen = resourceTypes.filter((one) => requested.some((asked) => asked.provider === one.provider && asked.resourceType === one.resourceType));
-    if (chosen.length !== requested.length) return refusedBecause("a resource type is requested more than once");
-    return chosen.map(({ provider, resourceType }) => ({ provider, resourceType }));
-  };
+  const requestedOf = (requested: ReadonlyArray<ResourceTypeRef>): Array<ResourceTypeRef> | Refused =>
+    requestedForSystem(system.system, resourceTypes, requested);
 
   const legacyResources = isLocalSystem(system)
     ? resourceTypes.map(({ provider, resourceType }) => ({ provider, resourceType }))
@@ -546,24 +418,8 @@ function buildConnector<
     );
 
   /** Resolves an optional `method` argument against declared connection options, or refuses naming valid option IDs. */
-  const resolvedMethodOf = (maybeMethod: Option.Option<string>): Option.Option<string> | Refused => {
-    if (declaredConnectionOptions.length === 0) {
-      if (Option.isNone(maybeMethod) || maybeMethod.value === DEFAULT_CONNECTION_OPTION_ID) return Option.none();
-      return refusedBecause(`${system.system} does not support connection option "${maybeMethod.value}"`);
-    }
-    if (declaredConnectionOptions.length === 1) {
-      const only = Option.getOrThrow(Arr.head(optionIds));
-      if (Option.isNone(maybeMethod) || maybeMethod.value === only) return Option.some(only);
-      return refusedBecause(`${system.system} has no connection option "${maybeMethod.value}"; valid options: ${only}`);
-    }
-    if (Option.isNone(maybeMethod)) {
-      return refusedBecause(`${system.system} requires a connection option (method); valid options: ${optionIds.join(", ")}`);
-    }
-    if (!optionIds.includes(maybeMethod.value)) {
-      return refusedBecause(`${system.system} has no connection option "${maybeMethod.value}"; valid options: ${optionIds.join(", ")}`);
-    }
-    return maybeMethod;
-  };
+  const resolvedMethodOf = (maybeMethod: Option.Option<string>): Option.Option<string> | Refused =>
+    resolvedMethodForSystem(system.system, optionIds, maybeMethod);
 
   /** What the system is asked for to cover `requested`, checked: the system's code is a connector's, so its answer is checked before use. */
   const request = (
@@ -590,110 +446,95 @@ function buildConnector<
     }
   };
 
-  const bindingOf = (organization: string): string => JSON.stringify([organization, system.system]);
+  const bindingOf = (organization: string): string => bindingOfSystem(organization, system.system);
   const maybeConnectionKey = () => Option.fromUndefinedOr(process.env["CONNECTION_KEY"]);
   const sealedFor = (organization: string, blob: string) => sealCredential(maybeConnectionKey(), blob, bindingOf(organization));
 
-  /** The whole blob is protected even when the connector reports only individual secrets inside it. */
-  interface Opened {
-    readonly blob: string;
-    readonly token: Token;
-    readonly tokenSecrets: ReadonlyArray<string>;
-    readonly secrets: ReadonlyArray<string>;
-  }
+  const maybeCredentials: Option.Option<CredentialOperations<Token>> = isLocalSystem(system)
+    ? Option.none()
+    : Option.some({
+        system: system.system,
+        refusals: system.refusals,
+        maybeConnectionKey,
+        tokenOf: (blob) => system.tokenOf(blob),
+        secretsOf: (token) => system.secretsOf(token),
+        refresh: (refreshInput) => system.refresh(refreshInput),
+        end: (endInput) => system.end(endInput),
+      });
 
-  /** The token of a blob. A connector's own parsing throws with the blob in its words, so nothing of it gets out. */
-  const openedBlob = (blob: string): Opened | Refused => {
-    if (isLocalSystem(system)) return refusedBecause(`${system.system} is an org-local connector with no external credential`);
-    try {
-      const token = system.tokenOf(blob);
-      const tokenSecrets = [...system.secretsOf(token)];
-      return { blob, token, tokenSecrets, secrets: [blob, ...tokenSecrets] };
-    } catch {
-      return refusedBecause("the credential can't be read");
-    }
-  };
+  const fromConvexSealed = (found: Sealed): SealedConnectionRecord => ({
+    organization: found.organization,
+    sealed: found.sealed,
+    keyVersion: found.keyVersion,
+    maybeExpiresAt: Option.fromNullOr(found.expiresAt),
+    refreshable: found.refreshable,
+    shared: isShared(found),
+  });
 
-  async function openedOf(value: Sealed): Promise<Opened | Refused> {
-    const opened = await openCredential(maybeConnectionKey(), value, bindingOf(value.organization));
-    return typeof opened === "string" ? refusedBecause(SEALING_REASONS[opened]) : openedBlob(opened.plaintext);
-  }
+  const toConvexAccessCheck = (check: ConnectionAccessCheck): AccessCheck => ({
+    resourceType: check.resourceType,
+    ...Option.match(check.maybeReach, { onNone: () => ({}), onSome: (reach) => ({ reach }) }),
+  });
 
-  /** Ends a sign-in at the system. A refusal says why it couldn't, and the credential may still be valid. */
-  const end = async (opened: Opened): Promise<Option.Option<Refused>> => {
-    if (isLocalSystem(system)) return Option.none();
-    const ended = await runSystem("ending the sign-in", inItsWords("ending the sign-in", opened.secrets), () => system.end({ token: opened.token }));
-    return ended.ok ? Option.none() : Option.some(ended.refusal);
-  };
+  const fromConvexAccessCheck = (check: AccessCheck): ConnectionAccessCheck => ({
+    resourceType: check.resourceType,
+    maybeReach: Option.fromUndefinedOr(check.reach),
+  });
 
-  /** An end that is a time, or none for a credential that has none. */
-  const isExpiry = (value: unknown): value is Option.Option<number> => Option.isOption(value) && (Option.isNone(value) || Number.isFinite(value.value));
+  /** Thin Convex adapter implementing the runtime-neutral `ConnectionSecretsStore` port. */
+  const convexSecretsStore = (ctx: ConnectionCtx): ConnectionSecretsStore => ({
+    readAllowed: async (asked) => {
+      const result = await ctx.runQuery(own.sealedOf, {
+        connection: asked.connection,
+        organization: asked.organization,
+        ...Option.match(asked.maybeTarget, { onNone: () => ({}), onSome: (target) => ({ target }) }),
+        ...(asked.checks.length > 0 ? { checks: asked.checks.map(toConvexAccessCheck) } : {}),
+      });
+      if (isRefused(result)) return result;
+      return { status: "allowed", connection: fromConvexSealed(result.connection), reach: result.reach };
+    },
+    reseal: (resealInput) =>
+      ctx.runMutation(own.reseal, {
+        connection: resealInput.connection,
+        was: resealInput.was,
+        sealed: resealInput.sealed,
+        keyVersion: resealInput.keyVersion,
+        ...encodeExpiry({ expiresAt: resealInput.maybeExpiresAt }),
+        refreshable: resealInput.refreshable,
+      }),
+    expireSignIn: (expireInput) => ctx.runMutation(own.expireSignIn, { connection: expireInput.connection, was: expireInput.was }),
+  });
 
-  const hasBlob = (value: unknown): value is { readonly blob: string } => Predicate.hasProperty(value, "blob") && typeof value.blob === "string";
+  /** Thin Convex adapter implementing the runtime-neutral `RefreshLockCoordinator` port. */
+  const convexRefreshLock = (ctx: ConnectionCtx): RefreshLockCoordinator => ({
+    acquire: ({ connection: id, sealed, now }) => ctx.runMutation(own.beginRefresh, { connection: id, sealed, now }),
+    release: ({ connection: id, sealed }) => ctx.runMutation(own.releaseRefresh, { connection: id, sealed }),
+  });
 
-  const isCredential = (value: unknown): value is SystemCredential =>
-    hasBlob(value) &&
-    Predicate.hasProperty(value, "maybeExpiresAt") &&
-    isExpiry(value.maybeExpiresAt) &&
-    Predicate.hasProperty(value, "refreshable") &&
-    typeof value.refreshable === "boolean";
+  const openedBlob = (blob: string): OpenedCredential<Token> | Refused =>
+    Option.match(maybeCredentials, {
+      onNone: () => refusedBecause(`${system.system} is an org-local connector with no external credential`),
+      onSome: (credentials) => openBlob(credentials, blob),
+    });
 
-  /** A usable blob can still have invalid metadata. End it before refusing to store the credential. */
-  const endMalformedCredential = async (value: unknown): Promise<void> => {
-    if (!hasBlob(value)) return;
-    const opened = openedBlob(value.blob);
-    if (!isRefused(opened)) await end(opened);
+  const openedOf = (value: Sealed): Promise<OpenedCredential<Token> | Refused> =>
+    Option.isNone(maybeCredentials)
+      ? Promise.resolve(refusedBecause(`${system.system} is an org-local connector with no external credential`))
+      : openSealedCredential(maybeCredentials.value, value);
+
+  const end = (opened: OpenedCredential<Token>): Promise<Option.Option<Refused>> =>
+    Option.isNone(maybeCredentials) ? Promise.resolve(Option.none()) : endCredential(maybeCredentials.value, opened);
+
+  const endMalformed = async (value: unknown): Promise<void> => {
+    if (Option.isSome(maybeCredentials)) await endMalformedCredential(maybeCredentials.value, value);
   };
 
   /**
    * The refusal of a call that used `used`. When the system no longer accepts that sign-in, the account is marked
    * expired first, unless another credential was stored since the call read it.
    */
-  async function refusalOf(ctx: ConnectionCtx, id: Connection, used: Sealed, ran: NotRan): Promise<Refused> {
-    if (ran.signInExpired) await ctx.runMutation(own.expireSignIn, { connection: id, was: used.sealed });
-    return ran.refusal;
-  }
-
-  /** Renews a credential whose turn this call has, and stores it before anyone uses it. A refusal says why it couldn't. */
-  async function refresh(ctx: ConnectionCtx, id: Connection, stored: Sealed): Promise<Option.Option<Refused>> {
-    const refreshed = await refreshOrRefuse(ctx, id, stored);
-    if (refreshed === "stored") return Option.none();
-    // Nothing else will move the connection on, so the next call may try at once.
-    await ctx.runMutation(own.releaseRefresh, { connection: id, sealed: stored.sealed }).catch(() => {});
-    return Option.some(refreshed);
-  }
-
-  async function refreshOrRefuse(ctx: ConnectionCtx, id: Connection, stored: Sealed): Promise<"stored" | Refused> {
-    if (isLocalSystem(system)) return refusedBecause(`${system.system} is an org-local connector with no external credential`);
-    const previous = await openedOf(stored);
-    if (isRefused(previous)) return previous;
-    const ran = await runSystem("refreshing the sign-in", inDeclaredWords("refreshing the sign-in", refusals), () => system.refresh({ blob: previous.blob }));
-    if (!ran.ok) return await refusalOf(ctx, id, stored, ran);
-    const renewed = ran.value;
-    if (!isCredential(renewed)) {
-      await endMalformedCredential(renewed);
-      return refusedBecause("refreshing the sign-in gave no credential");
-    }
-    const abandon = async (reason: string): Promise<Refused> => {
-      const opened = openedBlob(renewed.blob);
-      if (!isRefused(opened)) await end(opened);
-      return refusedBecause(reason);
-    };
-    const sealed = await sealedFor(stored.organization, renewed.blob);
-    if (typeof sealed === "string") return await abandon(SEALING_REASONS[sealed]);
-    const kept = await ctx
-      .runMutation(own.reseal, {
-        connection: id,
-        was: stored.sealed,
-        sealed: sealed.sealed,
-        keyVersion: sealed.keyVersion,
-        ...encodeExpiry({ expiresAt: renewed.maybeExpiresAt }),
-        refreshable: renewed.refreshable,
-      })
-      .catch(() => "unstored" as const);
-    if (kept === "unstored") return await abandon("the refreshed credential couldn't be stored");
-    return kept === "kept" ? "stored" : await abandon("the connection was replaced or ended while its credential was refreshed");
-  }
+  const refusalOf = (ctx: ConnectionCtx, id: Connection, used: Pick<SealedConnectionRecord, "sealed">, ran: NotRan): Promise<Refused> =>
+    coreRefusalOf(convexSecretsStore(ctx), id, used, ran);
 
   type Allowed = Extract<Infer<typeof sealedOfResult>, { status: "allowed" }>;
   type AccessRequest = { readonly connection: Connection; readonly organization: string; readonly checks: ReadonlyArray<AccessCheck> };
@@ -717,39 +558,22 @@ function buildConnector<
     return { status: "allowed" as const, connection: sealedFields(found), reach: permittedReach };
   }
 
-  /** Repeat the same ownership, reach, and enabled-resource checks after every wait and refresh before opening the credential. */
-  async function openCurrent<A extends { readonly connection: Sealed }>({
-    ctx,
-    connection,
-    read,
-  }: {
-    readonly ctx: ConnectionCtx;
-    readonly connection: Connection;
-    readonly read: () => Promise<A | Refused>;
-  }): Promise<{ readonly opened: Opened; readonly allowed: A } | Refused> {
-    let refreshedOnce = false;
-    for (let waits = 0; ; waits += 1) {
-      const allowed = await read();
-      if (isRefused(allowed)) return allowed;
-      const { refreshable, sealed } = allowed.connection;
-      const lasts = Option.match(Option.fromNullOr(allowed.connection.expiresAt), {
-        onNone: () => true,
-        onSome: (expiresAt) => expiresAt - Date.now() >= REFRESH_BEFORE_MS,
-      });
-      if (refreshedOnce || !refreshable || lasts) {
-        const opened = await openedOf(allowed.connection);
-        return isRefused(opened) ? opened : { opened, allowed };
-      }
-      const claim = await ctx.runMutation(own.beginRefresh, { connection, sealed, now: Date.now() });
-      if (claim === "mine") {
-        const maybeFailed = await refresh(ctx, connection, allowed.connection);
-        if (Option.isSome(maybeFailed)) return maybeFailed.value;
-        refreshedOnce = true;
-      } else {
-        if (waits >= REFRESH_WAITS) return refusedBecause("another call is refreshing the connection's credential");
-        await new Promise((resolve) => setTimeout(resolve, REFRESH_WAIT_MS));
-      }
+  /** Opens and refreshes (when needed) a connection through the runtime-neutral core engine over Convex ports. */
+  async function openCurrentFor(
+    ctx: ConnectionCtx,
+    accessQuery: ConnectionAccessQuery,
+  ): Promise<{ readonly opened: OpenedCredential<Token>; readonly allowed: AllowedConnectionAccess } | Refused> {
+    if (Option.isNone(maybeCredentials)) {
+      return refusedBecause(`${system.system} is an org-local connector with no external credential`);
     }
+    const secretsStore = convexSecretsStore(ctx);
+    return await coreOpenCurrent({
+      secretsStore,
+      refreshLock: convexRefreshLock(ctx),
+      credentials: maybeCredentials.value,
+      connection: accessQuery.connection,
+      read: () => secretsStore.readAllowed(accessQuery),
+    });
   }
 
   /** The credential of a connection the organization may use. */
@@ -765,10 +589,11 @@ function buildConnector<
     run: (input: { readonly token: Token }) => Effect.Effect<void, SystemError>,
   ): Promise<{ readonly status: "maintained" } | Refused> {
     if (isLocalSystem(system)) return refusedBecause(`${system.system} is an org-local connector with no external credential`);
-    const current = await openCurrent({
-      ctx,
+    const current = await openCurrentFor(ctx, {
       connection,
-      read: () => storedOf(ctx, { connection, organization, target: { resourceType, id } }),
+      organization,
+      maybeTarget: Option.some({ resourceType, id }),
+      checks: [],
     });
     if (isRefused(current)) return current;
     const doing = "maintaining a stored resource";
@@ -776,9 +601,6 @@ function buildConnector<
     if (!ran.ok) return await refusalOf(ctx, connection, current.allowed.connection, ran);
     return Predicate.isUndefined(ran.value) ? { status: "maintained" } : refusedBecause(`${doing} gave an unexpected answer`);
   }
-
-  type WithAnswer<Shape extends GenericValidator> = { readonly answer: unknown; readonly validator: Shape | typeof refused };
-  type Finished<Shape extends GenericValidator> = WithAnswer<Shape> & typeof ScopedIssuance.Type;
 
   /**
    * Checks organization ownership, reach, and enabled resource types for `asked`, then gives the opened token (or local
@@ -789,43 +611,28 @@ function buildConnector<
     asked: AccessRequest,
     doing: string,
     run: (call: SystemCall<Token> | SystemLocalCall) => Effect.Effect<Answer, SystemError>,
-    finish: (answer: Answer, reach: ReadonlyArray<string>) => Finished<Shape>,
+    finish: (answer: Answer, reach: ReadonlyArray<string>) => FinishedAnswer<Shape>,
   ): Promise<Infer<Shape> | Refused> {
-    const accessArgs = { connection: asked.connection, organization: asked.organization, checks: [...asked.checks] };
-    if (isLocalSystem(system)) {
-      const allowed = await storedOf(ctx, accessArgs);
-      if (isRefused(allowed)) return allowed;
-      const localCall: SystemLocalCall = { ctx, connection: asked.connection, organization: asked.organization, reach: allowed.reach };
-      const ran = await runSystem(doing, inItsWords(doing, []), () => run(localCall));
-      if (!ran.ok) return ran.refusal;
-      try {
-        if (isRefused(ran.value)) return answered(doing, refused, [], refusedBecause(ran.value.reason));
-        const finished = finish(ran.value, allowed.reach);
-        return answered(doing, finished.validator, [], finished.answer);
-      } catch {
-        return refusedBecause(`${doing} gave an answer that can't be returned`);
-      }
-    }
-    const current = await openCurrent({ ctx, connection: asked.connection, read: () => storedOf(ctx, accessArgs) });
-    if (isRefused(current)) return current;
-    const {
-      allowed,
-      opened: { token, secrets },
-    } = current;
-    const externalCall: SystemCall<Token> = { token, ctx, connection: asked.connection, organization: asked.organization, reach: allowed.reach };
-    const ran = await runSystem(doing, inItsWords(doing, secrets), () => run(externalCall));
-    if (!ran.ok) return await refusalOf(ctx, asked.connection, allowed.connection, ran);
-    try {
-      // A refusal the system answers with is built anew, so nothing else it put there goes with it.
-      if (isRefused(ran.value)) return answered(doing, refused, secrets, refusedBecause(ran.value.reason));
-      const finished = finish(ran.value, allowed.reach);
-      return answered(doing, finished.validator, secrets, finished.answer, {
-        names: Option.getOrElse(Option.fromUndefinedOr(finished.allowScopedSecrets), () => []),
-        tokenSecrets: current.opened.tokenSecrets,
-      });
-    } catch {
-      return refusedBecause(`${doing} gave an answer that can't be returned`);
-    }
+    const mode: TokenExecutionMode<Token> = Option.match(maybeCredentials, {
+      onNone: () => ({ kind: "local" }),
+      onSome: (credentials) => ({ kind: "external", credentials }),
+    });
+    const accessQuery: ConnectionAccessQuery = {
+      connection: asked.connection,
+      organization: asked.organization,
+      maybeTarget: Option.none(),
+      checks: asked.checks.map(fromConvexAccessCheck),
+    };
+    return await coreWithToken({
+      mode,
+      secretsStore: convexSecretsStore(ctx),
+      refreshLock: convexRefreshLock(ctx),
+      query: accessQuery,
+      doing,
+      runLocal: (reach) => run({ ctx, connection: asked.connection, organization: asked.organization, reach }),
+      runExternal: ({ token, reach }) => run({ token, ctx, connection: asked.connection, organization: asked.organization, reach }),
+      finish,
+    });
   }
 
   /** The connection an id's text names, or none: text that is no id of one, or one that is gone. */
@@ -1021,8 +828,8 @@ function buildConnector<
     if (!ran.ok) return ran.refusal;
     const exchanged = ran.value;
     if (!Predicate.isObject(exchanged)) return refusedBecause("connecting gave no credential");
-    if (!isCredential(exchanged.credential)) {
-      await endMalformedCredential(exchanged.credential);
+    if (!isSystemCredential(exchanged.credential)) {
+      await endMalformed(exchanged.credential);
       return refusedBecause("connecting gave no credential");
     }
     const issuedNow = openedBlob(exchanged.credential.blob);
@@ -1070,7 +877,7 @@ function buildConnector<
       readonly maybeUses: Option.Option<ReadonlyArray<ConnectionUse>>;
       readonly account: { readonly id: string; readonly name: string };
       readonly resources: ReadonlyArray<ResourceTypeRef>;
-      readonly opened: Opened;
+      readonly opened: OpenedCredential<Token>;
       readonly maybeExpiresAt: Option.Option<number>;
       readonly refreshable: boolean;
       readonly abandon: (reason: string) => Promise<Refused>;
@@ -1115,7 +922,7 @@ function buildConnector<
     const uses: ConnectionUse[] = [];
     const seen = new Set<string>();
     for (const use of asked) {
-      const maybeReach = Option.filter(parsedReach(use.reach), (reach) => !reach.includes(REACH_EVERYTHING));
+      const maybeReach = Option.filter(canonicalReach(use.reach), (reach) => !reach.includes(REACH_EVERYTHING));
       if (!use.organization || seen.has(use.organization) || Option.isNone(maybeReach)) {
         return refusedBecause("the sign-in needs distinct organizations with a named reach");
       }
@@ -1152,7 +959,7 @@ function buildConnector<
         return refusedBecause(`the setup step "${step}" does not apply to this connection`);
       }
     }
-    const current = await openCurrent({ ctx, connection: id, read: () => storedOf(ctx, { connection: id, organization }) });
+    const current = await openCurrentFor(ctx, { connection: id, organization, maybeTarget: Option.none(), checks: [] });
     if (isRefused(current)) return current;
     const { token, secrets } = current.opened;
     const input = { token, ctx, connection: id, organization, account: found.account };
@@ -1186,7 +993,7 @@ function buildConnector<
       args: connectionConnectArgs.fields,
       returns: v.union(connected, refused),
       handler: async (ctx, args) => {
-        const maybeReach = parsedReach(args.reach);
+        const maybeReach = canonicalReach(args.reach);
         if (Option.isNone(maybeReach)) return refusedBecause("the connection's reach is empty or isn't a list of names");
         return await connect(ctx, { ...args, reach: maybeReach.value, maybeUses: Option.none() });
       },
@@ -1543,7 +1350,7 @@ function buildConnector<
         if (isRefused(uses)) return uses;
         const maybeUses = Option.map(maybeAsked, () => uses);
         // A shared sign-in has no reach of its own: each organization it serves has one.
-        const maybeReach = Option.isSome(maybeUses) ? Option.some([]) : parsedReach(args.reach);
+        const maybeReach = Option.isSome(maybeUses) ? Option.some([]) : canonicalReach(args.reach);
         if (Option.isNone(maybeReach)) return refusedBecause("the connection's reach is empty or isn't a list of names");
         const opened = await openCredential(
           maybeConnectionKey(),
@@ -1581,7 +1388,7 @@ function buildConnector<
           (found) => found.sealed === args.sealed && found.refreshLockedUntil <= args.now,
         );
         if (Option.isNone(maybeFound)) return "waiting" as const;
-        await ctx.db.patch(maybeFound.value._id, { refreshLockedUntil: args.now + REFRESH_LOCK_MS });
+        await ctx.db.patch(maybeFound.value._id, { refreshLockedUntil: args.now + REFRESH_LEASE_MS });
         return "mine" as const;
       },
     }),
@@ -1739,7 +1546,7 @@ function buildConnector<
     ) => {
       const asked: AccessRequest = { connection: args.connection, organization: args.organization, checks };
       const runCall = (systemCall: SystemCall<Token> | SystemLocalCall) => systemFunction(functionName)({ ...given, ...systemCall });
-      const finishCall = (answer: unknown, reached: ReadonlyArray<string>): Finished<Shape> => {
+      const finishCall = (answer: unknown, reached: ReadonlyArray<string>): FinishedAnswer<Shape> => {
         const maybeOutOfReach = outOfReachResource(functionName, answer, reached);
         if (Option.isSome(maybeOutOfReach)) return { answer: maybeOutOfReach.value, validator: refused };
         return { answer: wireAnswer(functionName, answer), validator };
@@ -2168,11 +1975,7 @@ function buildConnector<
 
         const maybeExternalPoll = Predicate.hasProperty(system, "pollEvents") ? Option.fromUndefinedOr(system.pollEvents) : Option.none();
         if (Option.isNone(maybeExternalPoll)) return refusedBecause(`${system.system} does not support event polling`);
-        const current = await openCurrent({
-          ctx,
-          connection: args.connection,
-          read: () => storedOf(ctx, { connection: args.connection, organization: args.organization }),
-        });
+        const current = await openCurrentFor(ctx, { connection: args.connection, organization: args.organization, maybeTarget: Option.none(), checks: [] });
         if (isRefused(current)) return current;
         const {
           allowed,
