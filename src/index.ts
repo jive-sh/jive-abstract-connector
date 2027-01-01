@@ -336,7 +336,7 @@ export {
   type GatewayVerificationKey,
   type SignGatewayRequestInput,
   type VerifyGatewayRequestInput,
-} from "./internal/gateway/auth";
+} from "./internal/public/gateway/auth";
 export {
   ConnectionProjectionDeltaSchema,
   ConnectionProjectionRecordSchema,
@@ -407,4 +407,4 @@ export {
   type GatewaySyncProjectionRequest,
   type GatewaySyncProjectionResponse,
   type RpcCallContext,
-} from "./internal/gateway/protocol";
+} from "./internal/public/gateway/protocol";

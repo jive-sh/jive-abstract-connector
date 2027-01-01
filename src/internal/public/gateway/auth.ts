@@ -213,16 +213,16 @@ const readHeader = (headers: Headers | Readonly<Record<string, string>>, name: s
     return Option.fromNullOr(headers.get(name));
   }
   const target = name.toLowerCase();
-  let matched = Option.none<string>();
+  let maybeMatched = Option.none<string>();
   for (const [key, value] of Object.entries(headers)) {
     if (key.toLowerCase() === target) {
-      if (Option.isSome(matched)) {
+      if (Option.isSome(maybeMatched)) {
         return Option.none();
       }
-      matched = Option.some(value);
+      maybeMatched = Option.some(value);
     }
   }
-  return matched;
+  return maybeMatched;
 };
 
 const parseScheme = (value: string): Option.Option<GatewayAuthScheme> => (value === "hmac-sha256" || value === "ed25519" ? Option.some(value) : Option.none());
@@ -531,7 +531,7 @@ export async function verifyGatewayRequest(input: VerifyGatewayRequestInput): Pr
   });
 
   const algorithm = scheme === "hmac-sha256" ? "HMAC" : { name: "Ed25519" };
-  let isSignatureValid = false;
+  let isSignatureValid: boolean;
   try {
     isSignatureValid = await crypto.subtle.verify(algorithm, maybeCryptoKey.value, signatureBytes, toArrayBufferBytes(signingPayload));
   } catch {
