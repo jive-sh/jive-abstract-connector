@@ -64,15 +64,7 @@ import {
   serializeProviderSchemas,
   type SerializedConnectionOption,
 } from "../provider-schema";
-import {
-  ScopedIssuance,
-  type OnId,
-  type OnName,
-  type SystemError,
-  type SystemIssueGrant,
-  type SystemJobCredential,
-  type SystemResolveResult,
-} from "../system";
+import { ScopedIssuance, type OnId, type OnName, type SystemError, type SystemIssueGrant, type SystemJobCredential, type SystemResolveResult } from "../system";
 import { WEBHOOK_CONNECTOR_SLUG_PATTERN } from "../webhook-ingress";
 import type { WorkerPasskeySignerClientOptions } from "./passkey-rpc";
 import type { RefreshLockStubResolver } from "./refresh-lock";
