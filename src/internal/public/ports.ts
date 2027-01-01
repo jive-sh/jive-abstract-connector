@@ -65,7 +65,7 @@ function validateMetadataObject(value: Readonly<Record<string, unknown>>, seen: 
     const checked = validateMetadataValue(entry, seen);
     if (Result.isFailure(checked)) {
       seen.delete(value);
-      return checked;
+      return Result.fail(checked.failure);
     }
     result[key] = checked.success;
   }
