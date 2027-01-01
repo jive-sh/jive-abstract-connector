@@ -42,6 +42,7 @@ import {
 } from "../../testing/sample/system";
 import { answered, conforms } from "./answers";
 import { defineConnector, reachIncludes } from "./connector";
+import type { ConnectorConnectionOption } from "./declaration";
 import type { SystemJobCredential } from "./system";
 
 /** A connector's functions on an in-memory Convex, with a system that records every call that reached it. */
@@ -1676,12 +1677,7 @@ describe("connection.enableResources", () => {
       }>;
       readonly omitCoversOf?: boolean;
       readonly credentialFor?: typeof sampleSystem.credentialFor;
-      readonly connectionOptions?: ReadonlyArray<{
-        readonly id: string;
-        readonly label: string;
-        readonly description: string;
-        readonly declaration: { readonly inputs: ReadonlyArray<never>; readonly steps: ReadonlyArray<{ readonly kind: "done" }> };
-      }>;
+      readonly connectionOptions?: ReadonlyArray<ConnectorConnectionOption>;
     } = {},
   ) => {
     const defaultCoversOf = ({ blob }: { readonly blob: string; readonly maybeMethod: Option.Option<string> }) => {
