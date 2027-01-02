@@ -5,7 +5,9 @@ export interface RunInput {
   readonly args: ReadonlyArray<string>;
   /** Directory the command runs in, relative to the working directory or absolute. */
   readonly cwd: string;
-  /** Variables added to the inherited environment for this one command. */
+  /** Use false to pass only the supplied environment to the child. */
+  readonly extendEnv?: boolean;
+  /** Variables supplied for this one command. */
   readonly env: Readonly<Record<string, string>>;
   /** What running it achieves, e.g. "regenerate the component's code"; failures are reported as "Could not <purpose>". */
   readonly purpose: string;

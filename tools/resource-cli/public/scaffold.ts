@@ -38,11 +38,10 @@ function packageJson(abstract: ResourceAbstract, input: ScaffoldInput): string {
       codegen: `${cliName} codegen`,
       dev: `${cliName} dev`,
     },
-    peerDependencies: { convex: CONVEX_VERSION_RANGE },
-    ...(abstract.dependency === "runtime" ? { dependencies: { effect: "^4.0.0" } } : {}),
+    peerDependencies: { convex: CONVEX_VERSION_RANGE, ...(abstract.dependency === "runtime" ? { effect: "^4.1.7" } : {}) },
     devDependencies: {
       "@types/bun": BUN_TYPES_VERSION_RANGE,
-      convex: CONVEX_VERSION_RANGE,
+      ...(abstract.dependency === "runtime" ? { convex: "1.51.0", effect: "4.1.7" } : { convex: CONVEX_VERSION_RANGE }),
       typescript: TYPESCRIPT_VERSION_RANGE,
     },
     jive: {},
@@ -132,6 +131,13 @@ function readme(abstract: ResourceAbstract, input: ScaffoldInput): string {
     "```",
     "",
     `The app then calls its functions through \`components.${input.componentName}\`. \`${EXAMPLE_APP_DIR}\` is a working example.`,
+    ...(abstract.dependency === "runtime"
+      ? [
+          "",
+          "The app supplies Convex and Effect. Keep their ranges in `peerDependencies` and pin the versions used for",
+          "tests in `devDependencies`.",
+        ]
+      : []),
     "",
     "## Work on it",
     "",

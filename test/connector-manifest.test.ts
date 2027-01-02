@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { join, resolve } from "node:path";
 import type { WebhookIngressDescriptor } from "../src/index";
 import { connectorAbstract } from "../src/internal/cli/abstract";
+import template from "../src/template/package.json";
 import { exampleConnectorIdentity } from "../src/template/src/client/index";
 import { layerLive } from "../tools/resource-cli/common/layer";
 import { publishedManifestOf } from "../tools/resource-cli/modules/component-package/published-manifest";
@@ -323,6 +324,20 @@ describe("the published manifest", () => {
   const files = commonScaffoldFiles(connectorAbstract, { packageName: "jive-connector-sample", componentName: "sample" });
   const source = Schema.decodeUnknownSync(Schema.fromJsonString(Source))(fileIn(files, "package.json"));
   const packageJson = Schema.decodeUnknownSync(PackageJsonSchema)(source);
+
+  test.each([
+    { name: "jive create connector", input: template },
+    { name: "jive-connector create", input: source },
+  ])("$name shares the app's runtimes and keeps test versions out of the published package", ({ input }) => {
+    const decoded = Schema.decodeUnknownSync(PackageJsonSchema)(input);
+    expect(Option.getOrThrow(decoded.devDependencies)).toMatchObject({ convex: "1.51.0", effect: "4.1.7" });
+    const connector = { identity: "sampleIdentity", component: "sample", environment: [] };
+    const manifest = publishedManifestOf({ packageJson: decoded, version: "0.1.0-local", rootFiles: [], hasConnect: false, connector });
+    expect(manifest["peerDependencies"]).toEqual({ convex: "^1.48.0", effect: "^4.1.7" });
+    expect(manifest).not.toHaveProperty("devDependencies");
+    expect(manifest).not.toHaveProperty("dependencies.convex");
+    expect(manifest).not.toHaveProperty("dependencies.effect");
+  });
 
   test("carries jive.connector, the main entry and sideEffects false", () => {
     const connector = { identity: "sampleIdentity", component: "sample", environment: ["CONNECTION_KEY"] };

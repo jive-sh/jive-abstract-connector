@@ -16,6 +16,9 @@ export default app;
 
 The app then calls its functions through `components.exampleConnector`. `example/convex` is a working example.
 
+The app supplies Convex and Effect. Keep their ranges in `peerDependencies` and pin the versions used for
+tests in `devDependencies`.
+
 ## Work on it
 
 - `src/component/` is the component. After changing its functions, run `bun run codegen`, which regenerates

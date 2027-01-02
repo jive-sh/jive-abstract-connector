@@ -5,6 +5,7 @@ import type { IContract } from "./contract/interface";
 import type { IConvexCli } from "./convex-cli/interface";
 import type { IExampleApp } from "./example-app/interface";
 import type { IPackage } from "./package/interface";
+import type { IPeerAudit } from "./peer-audit/interface";
 import type { IProcess } from "./process/interface";
 import type { IRelease } from "./release/interface";
 import type { IScaffold } from "./scaffold/interface";
@@ -20,6 +21,7 @@ export enum ResourceModules {
   ConnectorManifest = "ConnectorManifest",
   Contract = "Contract",
   ExampleApp = "ExampleApp",
+  PeerAudit = "PeerAudit",
   Release = "Release",
   Scaffold = "Scaffold",
   SignInProbe = "SignInProbe",
@@ -36,6 +38,7 @@ export const resourceModules = interfaces<
     ConnectorManifest: IConnectorManifest;
     Contract: IContract;
     ExampleApp: IExampleApp;
+    PeerAudit: IPeerAudit;
     Release: IRelease;
     Scaffold: IScaffold;
     SignInProbe: ISignInProbe;
