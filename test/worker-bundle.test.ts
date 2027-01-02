@@ -21,6 +21,7 @@ import {
   computeWorkerBundleSha256,
   emitWorkerBundle,
   isNodeBuiltinSpecifier,
+  MAX_WORKER_BUNDLE_BYTES,
   normalizeWorkerMainModule,
   validateWorkerBundleSource,
   WORKER_BUNDLE_RELATIVE_PATH,
@@ -126,6 +127,31 @@ describe("Worker ESM bundle pure helpers", () => {
       const checked = validateWorkerBundleSource(unbundled);
       expect(Result.isFailure(checked) && checked.failure).toContain("not self-contained");
     }
+  });
+
+  test("enforces the 10 MiB (10_485_760-byte) maximum Worker ESM bundle size boundary", () => {
+    expect(MAX_WORKER_BUNDLE_BYTES).toBe(10_485_760);
+
+    const prefix = "export default { fetch() { return new Response('ok'); } };\n// ";
+    const atLimit = `${prefix}${"a".repeat(MAX_WORKER_BUNDLE_BYTES - prefix.length)}`;
+    expect(new TextEncoder().encode(atLimit).byteLength).toBe(MAX_WORKER_BUNDLE_BYTES);
+    expect(validateWorkerBundleSource(atLimit)).toEqual(Result.succeed(computeWorkerBundleSha256(atLimit)));
+
+    const overLimit = `${prefix}${"a".repeat(MAX_WORKER_BUNDLE_BYTES - prefix.length + 1)}`;
+    expect(new TextEncoder().encode(overLimit).byteLength).toBe(MAX_WORKER_BUNDLE_BYTES + 1);
+    const overLimitChecked = validateWorkerBundleSource(overLimit);
+    expect(Result.isFailure(overLimitChecked)).toBe(true);
+    expect(Result.isFailure(overLimitChecked) && overLimitChecked.failure).toContain("10485761");
+    expect(Result.isFailure(overLimitChecked) && overLimitChecked.failure).toContain("10485760");
+
+    // Multi-byte UTF-8 characters count by encoded byte length rather than UTF-16 string length.
+    const utf8OverLimit = `${prefix}${"é".repeat((MAX_WORKER_BUNDLE_BYTES - prefix.length) / 2)}a`;
+    expect(utf8OverLimit.length).toBeLessThan(MAX_WORKER_BUNDLE_BYTES);
+    expect(new TextEncoder().encode(utf8OverLimit).byteLength).toBe(MAX_WORKER_BUNDLE_BYTES + 1);
+    const utf8Checked = validateWorkerBundleSource(utf8OverLimit);
+    expect(Result.isFailure(utf8Checked)).toBe(true);
+    expect(Result.isFailure(utf8Checked) && utf8Checked.failure).toContain("10485761");
+    expect(Result.isFailure(utf8Checked) && utf8Checked.failure).toContain("10485760");
   });
 
   test("checks package.json files array inclusion for dist/worker.mjs", () => {
@@ -378,6 +404,51 @@ describe("emitWorkerBundle and auditBuiltWorkerBundle", () => {
     );
     expect(Result.isFailure(tamperedBundle) && tamperedBundle.failure).toContain("disallowed Node-only built-in");
   });
+
+  test("enforces the 10 MiB size cap during both emitWorkerBundle and auditBuiltWorkerBundle", async () => {
+    const sizeDir = join(root, "size-cap");
+    const auditPkgDir = join(sizeDir, "audit-pkg");
+    mkdirSync(join(auditPkgDir, "dist"), { recursive: true });
+    const auditBundlePath = join(auditPkgDir, "dist/worker.mjs");
+
+    const prefix = "export default { fetch() { return new Response('ok'); } };\n// ";
+    const atLimit = `${prefix}${"a".repeat(MAX_WORKER_BUNDLE_BYTES - prefix.length)}`;
+    writeFileSync(auditBundlePath, atLimit);
+    const atLimitAudit = await Effect.runPromise(
+      pipe(
+        auditBuiltWorkerBundle({ packageDir: auditPkgDir, manifestFiles: ["dist", "dist/worker.mjs", "src"], worker: SAMPLE_WORKER }),
+        Effect.provide(BunFileSystem.layer),
+        Effect.result,
+      ),
+    );
+    expect(atLimitAudit).toEqual(Result.succeed({ path: auditBundlePath, sha256: computeWorkerBundleSha256(atLimit), byteLength: MAX_WORKER_BUNDLE_BYTES }));
+
+    const overLimit = `${prefix}${"a".repeat(MAX_WORKER_BUNDLE_BYTES - prefix.length + 1)}`;
+    writeFileSync(auditBundlePath, overLimit);
+    const overLimitAudit = await Effect.runPromise(
+      pipe(
+        auditBuiltWorkerBundle({ packageDir: auditPkgDir, manifestFiles: ["dist", "dist/worker.mjs", "src"], worker: SAMPLE_WORKER }),
+        Effect.provide(BunFileSystem.layer),
+        Effect.result,
+      ),
+    );
+    expect(Result.isFailure(overLimitAudit)).toBe(true);
+    expect(Result.isFailure(overLimitAudit) && overLimitAudit.failure).toContain("10485761");
+    expect(Result.isFailure(overLimitAudit) && overLimitAudit.failure).toContain("10485760");
+
+    const oversizedDir = join(sizeDir, "oversized-emit");
+    mkdirSync(join(oversizedDir, "src/worker"), { recursive: true });
+    const oversizedEntry = join(oversizedDir, "src/worker/index.ts");
+    const oversizedOutfile = join(oversizedDir, "dist/package/dist/worker.mjs");
+    const oversizedSource = `const payload = "${"a".repeat(MAX_WORKER_BUNDLE_BYTES)}";\nexport default { fetch() { return new Response(payload); } };\n`;
+    writeFileSync(oversizedEntry, oversizedSource);
+    const oversizedEmit = await Effect.runPromise(
+      pipe(emitWorkerBundle({ entrypoint: oversizedEntry, outfile: oversizedOutfile }), Effect.provide(BunFileSystem.layer), Effect.result),
+    );
+    expect(Result.isFailure(oversizedEmit)).toBe(true);
+    expect(Result.isFailure(oversizedEmit) && oversizedEmit.failure).toMatch(/\(\d+ bytes > 10485760 bytes\)/);
+    expect(existsSync(oversizedOutfile)).toBe(false);
+  }, 30_000);
 });
 
 describe("end-to-end ComponentPackage build and audit for cloudflare-worker and convex-component", () => {

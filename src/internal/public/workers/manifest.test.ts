@@ -272,13 +272,37 @@ describe("jive.connector.runtime and jive.connector.worker Dynamic Workers manif
       "localhost",
       "api.localhost",
       "*.localhost",
+      "*.sub.localhost",
       "metadata.google.internal",
       "service.internal",
       "*.internal",
       "*.corp.internal",
+      "*.sub.internal",
       "printer.local",
       "*.local",
+      "*.sub.local",
+      "host.localdomain",
+      "*.localdomain",
+      "*.sub.localdomain",
       "intranet",
+      "portal.intranet",
+      "*.intranet",
+      "*.sub.intranet",
+      "sso.corp",
+      "*.corp",
+      "*.sub.corp",
+      "api.printer.lan",
+      "*.lan",
+      "*.sub.lan",
+      "router.home",
+      "*.home",
+      "*.sub.home",
+      "1.0.0.127.in-addr.arpa",
+      "*.arpa",
+      "*.sub.arpa",
+      "foo.invalid",
+      "*.invalid",
+      "*.sub.invalid",
       "127.0.0.1",
       "169.254.169.254",
       "10.0.0.1",
@@ -316,6 +340,21 @@ describe("jive.connector.runtime and jive.connector.worker Dynamic Workers manif
     expect(isHostAllowedForWorker(VALID_FULL_WORKER, "deep.acme.atlassian.net")).toBe(false);
     expect(isHostAllowedForWorker(VALID_FULL_WORKER, "127.0.0.1")).toBe(false);
     expect(isHostAllowedForWorker(VALID_FULL_WORKER, "metadata.google.internal")).toBe(false);
+    for (const reservedHost of [
+      "api.localhost",
+      "service.internal",
+      "printer.local",
+      "host.localdomain",
+      "portal.intranet",
+      "sso.corp",
+      "api.printer.lan",
+      "router.home",
+      "1.0.0.127.in-addr.arpa",
+      "foo.invalid",
+    ]) {
+      expect({ reservedHost, validPublic: isValidPublicHostname(reservedHost) }).toEqual({ reservedHost, validPublic: false });
+      expect({ reservedHost, allowed: isHostAllowedForWorker(VALID_FULL_WORKER, reservedHost) }).toEqual({ reservedHost, allowed: false });
+    }
   });
 
   test("enforces cross-field consistency between runtime, worker, and webhookIngress.connector", () => {

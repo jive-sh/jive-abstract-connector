@@ -43,24 +43,36 @@ const BUNDLE_SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const ISO_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const MAX_HOSTNAME_LENGTH = 253;
 const CONTROL_OR_WHITESPACE_PATTERN = /[\s\p{Cc}]/u;
+const RESERVED_HOSTNAME_TLDS: ReadonlySet<string> = new Set([
+  "localhost",
+  "internal",
+  "local",
+  "localdomain",
+  "intranet",
+  "corp",
+  "lan",
+  "home",
+  "arpa",
+  "invalid",
+]);
 
 /**
  * Whether `value` is a strict lowercase public DNS hostname (no wildcards): rejects schemes, paths, ports, userinfo,
- * wildcards, IPv4/IPv6/hex/decimal IPs, `localhost`, `.localhost`, `.internal`, `.local`, uppercase, whitespace/CRLF,
+ * wildcards, IPv4/IPv6/hex/decimal IPs, reserved private/special-use TLDs (`localhost`, `.localhost`, `.internal`,
+ * `.local`, `.localdomain`, `.intranet`, `.corp`, `.lan`, `.home`, `.arpa`, `.invalid`), uppercase, whitespace/CRLF,
  * empty labels, leading/trailing dots or hyphens, underscores, and oversized labels.
  */
 export const isValidPublicHostname = (value: string): boolean => {
   if (value.length === 0 || value.length > MAX_HOSTNAME_LENGTH) return false;
   if (value !== value.trim() || value !== value.toLowerCase()) return false;
   if (CONTROL_OR_WHITESPACE_PATTERN.test(value)) return false;
-  if (value === "localhost" || value.endsWith(".localhost") || value.endsWith(".internal") || value.endsWith(".local")) return false;
   const labels = value.split(".");
   if (labels.length < 2) return false;
   for (const label of labels) {
     if (!HOST_LABEL_PATTERN.test(label)) return false;
   }
   const maybeTld = Arr.last(labels);
-  if (Option.isNone(maybeTld) || !HOST_TLD_PATTERN.test(maybeTld.value)) return false;
+  if (Option.isNone(maybeTld) || !HOST_TLD_PATTERN.test(maybeTld.value) || RESERVED_HOSTNAME_TLDS.has(maybeTld.value)) return false;
   try {
     const parsed = new URL(`https://${value}`);
     return parsed.hostname === value && parsed.host === value;
@@ -72,7 +84,8 @@ export const isValidPublicHostname = (value: string): boolean => {
 /**
  * Whether `value` is a valid `jive.connector.worker.allowedHosts` entry: either a strict lowercase public DNS hostname
  * (`api.github.com`) or a single-level wildcard (`*.example.com`, `*.atlassian.net`). Rejects bare `*`, `*.tld`,
- * multi-level or partial wildcards (`*.*.example.com`, `a.*.example.com`), IPs, `localhost`, `.internal`, `.local`,
+ * multi-level or partial wildcards (`*.*.example.com`, `a.*.example.com`), IPs, reserved private/special-use TLDs
+ * (`localhost`, `.internal`, `.local`, `.localdomain`, `.intranet`, `.corp`, `.lan`, `.home`, `.arpa`, `.invalid`),
  * schemes, paths, ports, uppercase, and whitespace/CRLF.
  */
 export const isValidAllowedHost = (value: string): boolean => {

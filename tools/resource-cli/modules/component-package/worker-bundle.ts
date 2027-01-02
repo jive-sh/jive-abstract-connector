@@ -6,6 +6,9 @@ import { WORKER_BUNDLE_RELATIVE_PATH } from "../../common/constants";
 
 export { WORKER_BUNDLE_RELATIVE_PATH };
 
+/** Maximum permitted byte size for a pre-bundled `dist/worker.mjs` ESM bundle (`10 MiB` = `10_485_760` bytes). */
+export const MAX_WORKER_BUNDLE_BYTES = 10 * 1024 * 1024;
+
 /** Node.js built-in module base names disallowed inside self-contained Dynamic Worker ESM bundles. */
 const NODE_ONLY_BUILTIN_MODULES: ReadonlySet<string> = new Set([
   "assert",
@@ -102,12 +105,17 @@ export const scanWorkerBundleImports = (source: string): ReadonlyArray<string> =
 };
 
 /**
- * Validates that a Worker ESM bundle source is non-empty, valid ESM JavaScript, free of Node-only built-in leakage,
- * and self-contained (zero unresolved external or relative imports). Returns its SHA-256 hex digest on success.
+ * Validates that a Worker ESM bundle source is non-empty, within the `10 MiB` (`10_485_760`-byte) size cap, valid ESM
+ * JavaScript, free of Node-only built-in leakage, and self-contained (zero unresolved external or relative imports).
+ * Returns its SHA-256 hex digest on success.
  */
 export const validateWorkerBundleSource = (source: string): Result.Result<string, string> => {
   if (source.trim().length === 0) {
     return Result.fail("Worker ESM bundle is empty");
+  }
+  const byteLength = utf8Encoder.encode(source).byteLength;
+  if (byteLength > MAX_WORKER_BUNDLE_BYTES) {
+    return Result.fail(`Worker ESM bundle exceeds maximum size (${byteLength} bytes > ${MAX_WORKER_BUNDLE_BYTES} bytes)`);
   }
   const scanned = Result.try({
     try: () => scanWorkerBundleImports(source),
@@ -152,7 +160,8 @@ const fsOp = <A>(operation: Effect.Effect<A, { readonly message: string }>): Eff
 
 /**
  * Compiles a Dynamic Worker connector source entrypoint into a single self-contained browser-targeted ESM bundle at
- * `outfile` (`dist/package/dist/worker.mjs`), enforcing zero Node-only built-in leakage and returning its SHA-256 digest.
+ * `outfile` (`dist/package/dist/worker.mjs`), enforcing the `10 MiB` size cap and zero Node-only built-in leakage, and
+ * returning its SHA-256 digest.
  */
 export function emitWorkerBundle(input: {
   readonly entrypoint: string;
@@ -200,8 +209,13 @@ export function emitWorkerBundle(input: {
       try: () => maybeArtifact.value.text(),
       catch: (error) => `Failed to read bundled Worker ESM output: ${error instanceof Error ? error.message : String(error)}`,
     });
-    const sha256 = yield* Effect.fromResult(validateWorkerBundleSource(bundleText));
     const bytes = utf8Encoder.encode(bundleText);
+    if (bytes.byteLength > MAX_WORKER_BUNDLE_BYTES) {
+      return yield* Effect.fail(
+        `Worker ESM bundle from ${input.entrypoint} exceeds maximum size (${bytes.byteLength} bytes > ${MAX_WORKER_BUNDLE_BYTES} bytes)`,
+      );
+    }
+    const sha256 = yield* Effect.fromResult(validateWorkerBundleSource(bundleText));
     yield* fsOp(fs.makeDirectory(dirname(input.outfile), { recursive: true }));
     yield* fsOp(fs.writeFileString(input.outfile, bundleText));
     return { path: input.outfile, sha256, byteLength: bytes.byteLength };
@@ -210,8 +224,8 @@ export function emitWorkerBundle(input: {
 
 /**
  * Audits a built `cloudflare-worker` package directory (`dist/package`): verifies `package.json`'s `files` list includes
- * `"dist/worker.mjs"`, that the bundle file exists and is non-empty valid self-contained UTF-8 ESM with zero Node-only
- * built-in leakage, and computes its verified SHA-256 hex digest.
+ * `"dist/worker.mjs"`, that the bundle file exists, is non-empty, within the `10 MiB` size cap, and valid self-contained
+ * UTF-8 ESM with zero Node-only built-in leakage, and computes its verified SHA-256 hex digest.
  */
 export function auditBuiltWorkerBundle(input: {
   readonly packageDir: string;
@@ -235,6 +249,9 @@ export function auditBuiltWorkerBundle(input: {
     const bytes = yield* fsOp(fs.readFile(bundlePath));
     if (bytes.byteLength === 0) {
       return yield* Effect.fail(`${bundlePath} is empty: Worker ESM bundle must be non-empty`);
+    }
+    if (bytes.byteLength > MAX_WORKER_BUNDLE_BYTES) {
+      return yield* Effect.fail(`${bundlePath} exceeds maximum Worker bundle size (${bytes.byteLength} bytes > ${MAX_WORKER_BUNDLE_BYTES} bytes)`);
     }
     const decoded = yield* Effect.fromResult(
       Result.try({
