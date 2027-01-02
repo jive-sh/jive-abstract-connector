@@ -66,18 +66,7 @@ const NUMERIC_LABEL_PATTERN = /^[0-9]+$/;
 const HEX_NUMERIC_LABEL_PATTERN = /^0x[0-9a-f]+$/;
 const MAX_HOSTNAME_LENGTH = 253;
 
-const FORBIDDEN_HOST_SUFFIXES: ReadonlyArray<string> = [
-  ".localhost",
-  ".local",
-  ".internal",
-  ".home.arpa",
-  ".localdomain",
-  ".invalid",
-  ".intranet",
-  ".lan",
-  ".corp",
-  ".arpa",
-];
+const FORBIDDEN_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa", ".localdomain", ".invalid", ".intranet", ".lan", ".corp", ".arpa"];
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const parseJsonUnknown = (text: string): unknown => JSON.parse(text);
@@ -175,10 +164,7 @@ export interface BuildDynamicWorkerConfigInput {
 
 /** Builds a Cloudflare `DynamicWorkerConfig` with strictly `env: {}`, hard `limits`, and scoped or disabled `globalOutbound`. */
 export function buildDynamicWorkerConfig(input: BuildDynamicWorkerConfigInput): DynamicWorkerConfig {
-  const globalOutbound: unknown = Option.match(input.maybeGlobalOutbound, {
-    onNone: () => DISABLED_GLOBAL_OUTBOUND,
-    onSome: (proxy) => proxy,
-  });
+  const globalOutbound: unknown = Option.isSome(input.maybeGlobalOutbound) ? input.maybeGlobalOutbound.value : DISABLED_GLOBAL_OUTBOUND;
   return {
     compatibilityDate: input.bundle.compatibilityDate,
     compatibilityFlags: [...input.bundle.compatibilityFlags],
@@ -404,14 +390,15 @@ export interface GlobalOutboundProxyDeps {
   readonly upstreamFetch: (request: Request) => Promise<Response>;
 }
 
-const jsonResponse = (status: number, body: unknown, extraHeaders: Readonly<Record<string, string>> = {}): Response =>
-  new Response(JSON.stringify(body), {
+function jsonResponse(status: number, body: unknown, extraHeaders: Readonly<Record<string, string>> = {}): Response {
+  return new Response(JSON.stringify(body), {
     status,
     headers: {
       "Content-Type": "application/json",
       ...extraHeaders,
     },
   });
+}
 
 const forbiddenOutboundResponse = (reason: GlobalOutboundRefusalReason): Response => {
   return jsonResponse(403, { ok: false, error: "outbound_host_forbidden", reason });
@@ -944,22 +931,16 @@ export async function invokeSandboxedConnector(input: InvokeSandboxedConnectorIn
     maybeGlobalOutbound: Option.some(outboundProxy),
   });
 
-  const invocationPayload = Option.match(maybeUnsealedSecret, {
-    onNone: () => ({
-      context: encodeRpcCallContext(input.context),
-      args: input.args,
-    }),
-    onSome: (credential) => ({
-      context: encodeRpcCallContext(input.context),
-      args: input.args,
-      credential,
-    }),
-  });
+  const encodedContext = encodeRpcCallContext(input.context);
+  let serializedInvocationBody = JSON.stringify({ context: encodedContext, args: input.args });
+  if (Option.isSome(maybeUnsealedSecret)) {
+    serializedInvocationBody = JSON.stringify({ context: encodedContext, args: input.args, credential: maybeUnsealedSecret.value });
+  }
 
   const isolateRequest = new Request(`${GATEWAY_DYNAMIC_ISOLATE_ORIGIN}${GATEWAY_DYNAMIC_INVOKE_PATH}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(invocationPayload),
+    body: serializedInvocationBody,
   });
 
   let isolateResponse: Response;
@@ -1526,21 +1507,26 @@ export interface ConnectorBundleRecord {
   readonly updatedAt: number;
 }
 
-const BundlePackageNameSchema = Schema.String.check(
-  Schema.makeFilter((value) => (isValidBundlePackageName(value) ? true : `package_name ${JSON.stringify(value)} is invalid`)),
-);
+const filterBundlePackageName = (value: string): boolean | string => {
+  return isValidBundlePackageName(value) ? true : `package_name ${JSON.stringify(value)} is invalid`;
+};
 
-const BundleVersionSchema = Schema.String.check(
-  Schema.makeFilter((value) => (isValidBundleVersion(value) ? true : `version ${JSON.stringify(value)} is invalid`)),
-);
+const filterBundleVersion = (value: string): boolean | string => {
+  return isValidBundleVersion(value) ? true : `version ${JSON.stringify(value)} is invalid`;
+};
 
-const BundleConnectorSlugSchema = Schema.String.check(
-  Schema.makeFilter((value) => (WEBHOOK_CONNECTOR_SLUG_PATTERN.test(value) ? true : `connector ${JSON.stringify(value)} is invalid`)),
-);
+const filterBundleConnector = (value: string): boolean | string => {
+  return WEBHOOK_CONNECTOR_SLUG_PATTERN.test(value) ? true : `connector ${JSON.stringify(value)} is invalid`;
+};
 
-const BundleSha256Schema = Schema.String.check(
-  Schema.makeFilter((value) => (GATEWAY_BUNDLE_SHA256_PATTERN.test(value) ? true : `bundle_sha256 ${JSON.stringify(value)} must be 64 lowercase hex chars`)),
-);
+const filterBundleSha256 = (value: string): boolean | string => {
+  return GATEWAY_BUNDLE_SHA256_PATTERN.test(value) ? true : `bundle_sha256 ${JSON.stringify(value)} must be 64 lowercase hex chars`;
+};
+
+const BundlePackageNameSchema = Schema.String.check(Schema.makeFilter(filterBundlePackageName));
+const BundleVersionSchema = Schema.String.check(Schema.makeFilter(filterBundleVersion));
+const BundleConnectorSlugSchema = Schema.String.check(Schema.makeFilter(filterBundleConnector));
+const BundleSha256Schema = Schema.String.check(Schema.makeFilter(filterBundleSha256));
 
 const BundleNonBlankStringSchema = Schema.String.check(Schema.makeFilter((value) => (value.trim().length > 0 ? true : "must be a non-empty string")));
 
@@ -1697,8 +1683,9 @@ export interface D1R2ConnectorBundleStoreDeps {
 
 const isRowAbsent = (row: unknown): boolean => Option.isNone(Option.fromNullishOr(row));
 
-const isR2BundleObject = (value: unknown): value is R2BundleObject =>
-  Predicate.isObject(value) && Predicate.hasProperty(value, "arrayBuffer") && typeof value.arrayBuffer === "function";
+const isR2BundleObject = (value: unknown): value is R2BundleObject => {
+  return Predicate.isObject(value) && Predicate.hasProperty(value, "arrayBuffer") && typeof value.arrayBuffer === "function";
+};
 
 const manifestAllowsDynamicConnectionHost = (manifestJson: string): boolean => {
   try {
