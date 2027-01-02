@@ -1,7 +1,7 @@
 import { Effect, FileSystem, Formatter, Option, Predicate, Record, Schema, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { relative, resolve } from "node:path";
-import { WORKER_MANIFEST_STRICT_PARSE_OPTIONS } from "jive-abstract-connector";
+import { connectorRuntimeOf, WORKER_MANIFEST_STRICT_PARSE_OPTIONS } from "jive-abstract-connector";
 import { LOCAL_ENVIRONMENT, releaseVersion } from "jive-abstract-library";
 import {
   BUILD_TSCONFIG_FILE,
@@ -11,12 +11,15 @@ import {
   CONNECT_ENTRYPOINT,
   OUTDIR,
   PACKAGE_OUTDIR,
+  WORKER_ENTRYPOINT,
+  WORKER_ENTRYPOINT_FALLBACK,
 } from "../../common/constants";
 import { CONNECTOR_MANIFEST_KEY, ConnectorManifestSchema } from "../../public/connector-manifest";
 import type { PackageJson } from "../../public/manifest";
 import { resourceModules } from "../index";
 import type { IComponentPackage } from "./interface";
 import { publishedManifestOf } from "./published-manifest";
+import { auditBuiltWorkerBundle, emitWorkerBundle, normalizeWorkerMainModule } from "./worker-bundle";
 
 /** Files copied into the published package when the source package has them. */
 const ROOT_FILES = ["README.md", "LICENSE"] as const;
@@ -91,6 +94,21 @@ export class ComponentPackageImpl
 
     const version = releaseVersion(packageJson.version, LOCAL_ENVIRONMENT, "");
     const connector = yield* this.dependencies.ConnectorManifest.read({ entry: BUILT_ENTRY, componentConfig: BUILT_COMPONENT_CONFIG });
+    if (connectorRuntimeOf(connector) === "cloudflare-worker") {
+      const maybeWorker = Option.fromUndefinedOr(connector.worker);
+      if (Option.isNone(maybeWorker)) {
+        return yield* Effect.fail(`jive.${CONNECTOR_MANIFEST_KEY}.worker is required when jive.${CONNECTOR_MANIFEST_KEY}.runtime is "cloudflare-worker"`);
+      }
+      const workerEntrypoint = yield* this.resolveWorkerEntrypoint();
+      const workerOutfile = `${PACKAGE_OUTDIR}/${normalizeWorkerMainModule(maybeWorker.value.mainModule)}`;
+      const emitted = yield* pipe(emitWorkerBundle({ entrypoint: workerEntrypoint, outfile: workerOutfile }), Effect.provideService(FileSystem.FileSystem, fs));
+      const manifest = publishedManifestOf({ packageJson, version, rootFiles, hasConnect, connector });
+      yield* this.fsOp(fs.writeFileString(`${PACKAGE_OUTDIR}/package.json`, `${Formatter.formatJson(manifest, { space: 2 })}\n`));
+      yield* Effect.log(
+        `Built ${packageJson.name}@${version}: identity ${connector.identity}, component ${connector.component}, worker ${emitted.path} (sha256: ${emitted.sha256})`,
+      );
+      return;
+    }
     const manifest = publishedManifestOf({ packageJson, version, rootFiles, hasConnect, connector });
     yield* this.fsOp(fs.writeFileString(`${PACKAGE_OUTDIR}/package.json`, `${Formatter.formatJson(manifest, { space: 2 })}\n`));
     yield* Effect.log(`Built ${packageJson.name}@${version}: identity ${connector.identity}, component ${connector.component}`);
@@ -128,14 +146,37 @@ export class ComponentPackageImpl
     if (Option.isNone(maybeConnector)) {
       return yield* Effect.fail(`${manifestPath} is missing jive.${CONNECTOR_MANIFEST_KEY}: run jive:cicd:build first`);
     }
-    yield* pipe(
+    const connector = yield* pipe(
       Schema.decodeUnknownEffect(ConnectorManifestSchema, WORKER_MANIFEST_STRICT_PARSE_OPTIONS)(maybeConnector.value),
       Effect.mapError((error) => `${manifestPath} has invalid jive.${CONNECTOR_MANIFEST_KEY}: ${error.message}`),
     );
     if ((yield* this.exists(BUILT_ENTRY)) && (yield* this.exists(BUILT_COMPONENT_CONFIG))) {
       yield* this.dependencies.ConnectorManifest.read({ entry: BUILT_ENTRY, componentConfig: BUILT_COMPONENT_CONFIG });
     }
+    if (connectorRuntimeOf(connector) === "cloudflare-worker") {
+      const maybeWorker = Option.fromUndefinedOr(connector.worker);
+      if (Option.isNone(maybeWorker)) {
+        return yield* Effect.fail(`${manifestPath} is missing jive.${CONNECTOR_MANIFEST_KEY}.worker for runtime "cloudflare-worker"`);
+      }
+      const audited = yield* pipe(
+        auditBuiltWorkerBundle({
+          packageDir: PACKAGE_OUTDIR,
+          manifestFiles: Option.getOrElse(Record.get(parsed, "files"), () => []),
+          worker: maybeWorker.value,
+        }),
+        Effect.provideService(FileSystem.FileSystem, fs),
+      );
+      yield* Effect.log(`${audited.path} is valid (sha256: ${audited.sha256}, ${audited.byteLength} bytes)`);
+    }
     yield* Effect.log(`${manifestPath} jive.${CONNECTOR_MANIFEST_KEY} manifest is valid`);
+  }
+
+  private *resolveWorkerEntrypoint(): EffectGen<string, string> {
+    if (yield* this.exists(WORKER_ENTRYPOINT)) return WORKER_ENTRYPOINT;
+    if (yield* this.exists(WORKER_ENTRYPOINT_FALLBACK)) return WORKER_ENTRYPOINT_FALLBACK;
+    return yield* Effect.fail(
+      `Worker entrypoint is missing (${WORKER_ENTRYPOINT}): a connector with jive.${CONNECTOR_MANIFEST_KEY}.runtime "cloudflare-worker" must provide ${WORKER_ENTRYPOINT}`,
+    );
   }
 
   /** The text of each generated file, by its name. */
