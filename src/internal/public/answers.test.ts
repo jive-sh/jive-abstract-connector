@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { type GenericValidator, v } from "convex/values";
 import { codedFailure, failure, untyped } from "../../testing/sample/system";
-import { answered, conforms, inDeclaredWords, inItsWords } from "./answers";
+import { answered, conforms, inDeclaredWords, inItsWords, retryAfterFields } from "./answers";
 
 const SECRET = "a-secret-in-memory";
 const cannotBeReturned = { status: "refused", reason: "reading gave an answer that can't be returned" };
@@ -41,6 +41,14 @@ describe("an answer", () => {
 });
 
 describe("why a system failed", () => {
+  test.each([
+    { name: "header text", value: "3750" },
+    { name: "null", value: null },
+    { name: "an absent delay", value: undefined },
+  ])("omits $name from retry fields", ({ value }) => {
+    expect(retryAfterFields(value)).toEqual({});
+  });
+
   test("is its own words, unless they hold a secret or aren't text", () => {
     const explain = inItsWords("reading", [SECRET]);
     expect(explain(failure("the account is suspended"))).toBe("the account is suspended");

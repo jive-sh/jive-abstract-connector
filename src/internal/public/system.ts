@@ -38,6 +38,8 @@ export interface SystemFailure {
    * `message`: the component can't know the token a system just issued, so it can't look for it there.
    */
   readonly maybeCode: Option.Option<string>;
+  /** On exchange, a declared refusal can delay the next device poll once, in whole milliseconds. */
+  readonly retryAfterMs?: number;
 }
 
 /**
