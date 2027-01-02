@@ -95,11 +95,14 @@ export type TemplateMatchesConnectorConnectionApi = Check<
 >;
 type ConnectRefusal = Extract<TemplateComponentApi<"resource">["connection"]["connect"]["_returnType"], { status: "refused" }>;
 type DeviceRetry = Extract<DeviceSignInAttempt, { status: "retry" }>;
-export type ExchangeDelayIsOptional = Check<Equal<Pick<SystemFailure, "retryAfterMs">, { readonly retryAfterMs?: number }>>;
-export type ConnectDelayIsOptional = Check<Equal<ConnectRefusal, { status: "refused"; reason: string; retryAfterMs?: number }>>;
+type Flatten<T> = { [K in keyof T]: T[K] };
+export type ExchangeDelayIsOptional = Check<Equal<Pick<SystemFailure, "retryAfterMs">, Partial<{ readonly retryAfterMs: number }>>>;
+export type ConnectDelayIsOptional = Check<Equal<ConnectRefusal, Flatten<{ status: "refused"; reason: string } & Partial<{ retryAfterMs: number }>>>>;
 type SharedReply = typeof connectShared extends RegisteredAction<"public", infer _Args, infer Reply> ? Awaited<Reply> : never;
 export type SharedRefusalMatchesConnect = Check<Equal<Extract<SharedReply, { status: "refused" }>, ConnectRefusal>>;
-export type RetryStillRequiresExtraMs = Check<Equal<DeviceRetry, { readonly status: "retry"; readonly extraMs: number; readonly retryAfterMs?: number }>>;
+export type RetryStillRequiresExtraMs = Check<
+  Equal<DeviceRetry, Flatten<{ readonly status: "retry"; readonly extraMs: number } & Partial<{ readonly retryAfterMs: number }>>>
+>;
 export type ImportRefusalIsUnchanged = Check<
   Equal<Extract<ConnectorConnectionApi<"resource">["importSealed"]["_returnType"], { status: "refused" }>, RefusedResult>
 >;

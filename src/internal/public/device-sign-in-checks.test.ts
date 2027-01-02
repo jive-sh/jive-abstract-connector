@@ -87,8 +87,7 @@ function deviceBackend(input: {
     cancelStart: (requestId: string) => call("cancelStart", { requestId }),
     activate: (requestId: string) => call("activate", { requestId, userCode: "A", intervalMs: 1000, expiresAt: now + MINUTE, sealed: "x.y", keyVersion: 1 }),
     claim: (requestId: string, claimId: string) => call("claim", { requestId, claimId, organizations: ["org-1"] }),
-    finish: (requestId: string, claimId: string, result: Retry = { status: "retry", extraMs: 0 }) =>
-      call("finishPoll", { requestId, claimId, result }),
+    finish: (requestId: string, claimId: string, result: Retry = { status: "retry", extraMs: 0 }) => call("finishPoll", { requestId, claimId, result }),
   };
 }
 const usual = { grant: {}, attempt: connected, maybeKey: Option.some(CONNECTION_KEY) };

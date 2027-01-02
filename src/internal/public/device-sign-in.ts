@@ -277,7 +277,12 @@ const defaultUrlOf = (verification: DeviceVerification): Option.Option<string> =
   DeviceVerification.$match(verification, { Page: ({ url }) => Option.some(url), Origins: ({ maybeDefaultUrl }) => maybeDefaultUrl });
 /** An attempt as `finishPoll` takes it and the row keeps it: a field that is none is left out. */
 const attemptOnWire = (attempt: DeviceSignInAttempt): Infer<typeof finishArgs>["result"] => {
-  if (attempt.status === "retry") return { ...Struct.pick(attempt, ["status", "extraMs"]), ...retryAfterFields(attempt.retryAfterMs) };
+  if (attempt.status === "retry") {
+    return {
+      ...Struct.pick(attempt, ["status", "extraMs"]),
+      ...Option.match(Option.fromUndefinedOr(attempt.retryAfterMs), { onNone: () => ({}), onSome: retryAfterFields }),
+    };
+  }
   if (attempt.status === "refused" || attempt.status === "denied") return { status: attempt.status, reason: attempt.reason };
   if (attempt.status === "expired") return expired;
   const { maybeConnectionId, maybePreviousNotEnded } = attempt;
@@ -559,10 +564,10 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
         return terminalResult;
       }
       const base = row.state.intervalMs;
-      const { retryAfterMs: delay, extraMs } = result;
-      const hinted = isRetryAfterMs(delay);
-      const intervalMs = !hinted && extraMs > 0 ? base + Math.min(extraMs, Number.MAX_SAFE_INTEGER - base) : base;
-      const pollAt = nextPollAt(now, hinted ? Math.max(base, delay) : intervalMs, row.expiresAt);
+      const maybeDelay = Option.filter(Option.fromUndefinedOr(result.retryAfterMs), isRetryAfterMs);
+      const hinted = Option.isSome(maybeDelay);
+      const intervalMs = !hinted && result.extraMs > 0 ? base + Math.min(result.extraMs, Number.MAX_SAFE_INTEGER - base) : base;
+      const pollAt = nextPollAt(now, Option.match(maybeDelay, { onNone: () => intervalMs, onSome: (delay) => Math.max(base, delay) }), row.expiresAt);
       await ctx.db.patch(row._id, { state: { ...Struct.omit(row.state, ["claim", "lockedUntil"]), intervalMs, pollAt } });
       return { status: "pending" as const, pollAfterMs: pollAt - now };
     },

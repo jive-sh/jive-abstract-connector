@@ -178,13 +178,16 @@ export const isRetryAfterMs = (value: unknown): value is number => typeof value 
 export const retryAfterFields = (value: unknown): Pick<SystemFailure, "retryAfterMs"> => (isRetryAfterMs(value) ? { retryAfterMs: value } : {});
 
 /** Only a refusal the connector declared can give the device adapter a delay. */
-export const exchangeRefusal =
-  (refusals: Readonly<Record<string, string>>) =>
-  (failure: SystemFailure) =>
+export function exchangeRefusal(refusals: Readonly<Record<string, string>>): (failure: SystemFailure) => Refused {
+  return (failure) =>
     Option.match(declaredReason("connecting", refusals, failure), {
       onNone: () => refusedBecause("connecting failed"),
-      onSome: (reason) => ({ ...refusedBecause(reason), ...retryAfterFields(failure.retryAfterMs) }),
+      onSome: (reason) => ({
+        ...refusedBecause(reason),
+        ...Option.match(Option.fromUndefinedOr(failure.retryAfterMs), { onNone: () => ({}), onSome: retryAfterFields }),
+      }),
     });
+}
 
 interface ScopedSecrets {
   readonly names: ReadonlyArray<string>;
