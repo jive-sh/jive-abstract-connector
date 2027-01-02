@@ -40,9 +40,11 @@ import {
   createWorkerConnectorDispatcher,
   createWorkerConnectorFetchHandler,
   defineWorkerConnector,
+  WORKER_CONNECTOR_READINESS_PATH,
   WORKER_CONNECTOR_RPC_PATH,
   type WorkerConnectorDefinition,
 } from "./entrypoint";
+import { decodeWorkerReadinessResponse } from "./manifest";
 import {
   createDurableObjectRefreshLockHandler,
   createWorkerRefreshLockCoordinator,
@@ -1231,6 +1233,138 @@ describe("defineWorkerConnector end-to-end Gateway <-> Worker integration", () =
       } finally {
         leakHarness.sqlite.close();
       }
+    }
+  });
+
+  test("7. readiness/version probe serves default and custom paths without auth or storage while leaving /rpc untouched", async () => {
+    const harness = await createEndToEndHarness({
+      initialToken: INITIAL_TOKEN,
+      maybeExpiresAt: Option.none(),
+      refreshable: false,
+      getMode: "normal",
+      issueMode: "scoped_ok",
+      refreshedToken: REFRESHED_TOKEN,
+      emitProjectionOnSignInExpired: false,
+      useServiceBinding: true,
+    });
+    try {
+      // Without readiness configured, /readiness returns 404.
+      const disabledGet = await harness.workerFetchHandler(new Request(`https://worker.internal${WORKER_CONNECTOR_READINESS_PATH}`, { method: "GET" }));
+      expect(disabledGet.status).toBe(404);
+      const disabledPost = await harness.workerFetchHandler(new Request(`https://worker.internal${WORKER_CONNECTOR_READINESS_PATH}`, { method: "POST" }));
+      expect(disabledPost.status).toBe(404);
+
+      // Spy dispatcher ensures readiness probes never invoke RPC dispatch, auth, or connector storage.
+      let dispatchCalls = 0;
+      const spyDispatcher: ConnectorWorkerDispatcher = {
+        dispatch: async (context, args, mapping) => {
+          dispatchCalls += 1;
+          const rpcRes = await harness.workerFetchHandler(
+            new Request(`https://worker.internal${WORKER_CONNECTOR_RPC_PATH}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ context: encodeRpcCallContext(context), args, mapping }),
+            }),
+          );
+          return decodeConnectorRpcOutcome(await rpcRes.json());
+        },
+      };
+
+      const defaultReadinessHandler = createWorkerConnectorFetchHandler(spyDispatcher, { readiness: { version: "0.42.0", connector: CONNECTOR_SLUG } });
+
+      const getRes = await defaultReadinessHandler(new Request(`https://worker.internal${WORKER_CONNECTOR_READINESS_PATH}?probe=1`, { method: "GET" }));
+      expect(getRes.status).toBe(200);
+      expect(Option.fromNullOr(getRes.headers.get("content-type"))).toEqual(Option.some("application/json"));
+      expect(Option.fromNullOr(getRes.headers.get("cache-control"))).toEqual(Option.some("no-store"));
+      const getRaw = await getRes.text();
+      expect(getRaw).not.toContain(INITIAL_TOKEN.accessToken);
+      expect(getRaw).not.toContain(INITIAL_TOKEN.deployToken);
+      expect(getRaw).not.toContain(TEST_KEY);
+      expect(decodeWorkerReadinessResponse(parseJsonUnknown(getRaw))).toEqual({ ok: true, version: "0.42.0", connector: CONNECTOR_SLUG });
+
+      const postRes = await defaultReadinessHandler(
+        new Request(`https://worker.internal${WORKER_CONNECTOR_READINESS_PATH}`, { method: "POST", body: "ignored" }),
+      );
+      expect(postRes.status).toBe(200);
+      expect(Option.fromNullOr(postRes.headers.get("cache-control"))).toEqual(Option.some("no-store"));
+      expect(decodeWorkerReadinessResponse(await postRes.json())).toEqual({ ok: true, version: "0.42.0", connector: CONNECTOR_SLUG });
+
+      for (const disallowedMethod of ["PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]) {
+        const rejected = await defaultReadinessHandler(
+          new Request(`https://worker.internal${WORKER_CONNECTOR_READINESS_PATH}`, { method: disallowedMethod }),
+        );
+        expect(rejected.status).toBe(405);
+        expect(Option.fromNullOr(rejected.headers.get("allow"))).toEqual(Option.some("GET, POST"));
+      }
+
+      // Zero dispatcher, lock, refresh, or resource handler calls happened during readiness probing.
+      expect(dispatchCalls).toBe(0);
+      expect(harness.stats.handlerCalls).toBe(0);
+      expect(harness.stats.lockAcquireCalls).toBe(0);
+      expect(harness.stats.refreshCalls).toBe(0);
+
+      // /rpc still rejects GET with 405 and handles POST normally.
+      const rpcGet = await defaultReadinessHandler(new Request(`https://worker.internal${WORKER_CONNECTOR_RPC_PATH}`, { method: "GET" }));
+      expect(rpcGet.status).toBe(405);
+      expect(Option.fromNullOr(rpcGet.headers.get("allow"))).toEqual(Option.some("POST"));
+
+      const schemaContext: RpcCallContext = {
+        requestId: "req-after-readiness-1",
+        organization: ORG_A_UUID,
+        connector: CONNECTOR_SLUG,
+        connection: Option.none(),
+        reach: [],
+        method: Option.none(),
+        target: { kind: "connection", action: "types" },
+        receivedAt: BASE_TIME_MS,
+        idempotencyKey: Option.none(),
+      };
+      const rpcPost = await defaultReadinessHandler(
+        new Request(`https://worker.internal${WORKER_CONNECTOR_RPC_PATH}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ context: encodeRpcCallContext(schemaContext), args: {}, mapping: ORG_A_MAPPING }),
+        }),
+      );
+      expect(rpcPost.status).toBe(200);
+      expect(dispatchCalls).toBe(1);
+      expect(decodeConnectorRpcOutcome(await rpcPost.json()).status).toBe("ok");
+
+      // Custom readiness path serves probes there and leaves default /readiness as 404.
+      const customReadinessHandler = createWorkerConnectorFetchHandler(spyDispatcher, {
+        readiness: { version: "1.2.3-rc.1", connector: CONNECTOR_SLUG, path: "/internal/readiness" },
+      });
+      const customGet = await customReadinessHandler(new Request("https://worker.internal/internal/readiness", { method: "GET" }));
+      expect(customGet.status).toBe(200);
+      expect(decodeWorkerReadinessResponse(await customGet.json())).toEqual({ ok: true, version: "1.2.3-rc.1", connector: CONNECTOR_SLUG });
+
+      const customPost = await customReadinessHandler(new Request("https://worker.internal/internal/readiness", { method: "POST" }));
+      expect(customPost.status).toBe(200);
+      expect(decodeWorkerReadinessResponse(await customPost.json())).toEqual({ ok: true, version: "1.2.3-rc.1", connector: CONNECTOR_SLUG });
+
+      const customDisallowed = await customReadinessHandler(new Request("https://worker.internal/internal/readiness", { method: "DELETE" }));
+      expect(customDisallowed.status).toBe(405);
+      expect(Option.fromNullOr(customDisallowed.headers.get("allow"))).toEqual(Option.some("GET, POST"));
+
+      const defaultPathMiss = await customReadinessHandler(new Request(`https://worker.internal${WORKER_CONNECTOR_READINESS_PATH}`, { method: "GET" }));
+      expect(defaultPathMiss.status).toBe(404);
+      expect(dispatchCalls).toBe(1);
+
+      // Invalid readiness configs fail eagerly when constructing the handler.
+      expect(() => createWorkerConnectorFetchHandler(spyDispatcher, { readiness: { version: "   ", connector: CONNECTOR_SLUG } })).toThrow();
+      expect(() => createWorkerConnectorFetchHandler(spyDispatcher, { readiness: { version: "1.0.0", connector: "Bad_Slug" } })).toThrow();
+      expect(() =>
+        createWorkerConnectorFetchHandler(spyDispatcher, { readiness: { version: "1.0.0", connector: CONNECTOR_SLUG, path: "readiness" } }),
+      ).toThrow();
+      expect(() => createWorkerConnectorFetchHandler(spyDispatcher, { readiness: { version: "1.0.0", connector: CONNECTOR_SLUG, path: "/rpc" } })).toThrow();
+      expect(() =>
+        createWorkerConnectorFetchHandler(spyDispatcher, {
+          expectedPath: "/internal/rpc",
+          readiness: { version: "1.0.0", connector: CONNECTOR_SLUG, path: "/internal/rpc" },
+        }),
+      ).toThrow();
+    } finally {
+      harness.sqlite.close();
     }
   });
 });
