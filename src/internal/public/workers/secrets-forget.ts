@@ -56,10 +56,7 @@ const FORGET_RESULT = `SELECT CASE WHEN EXISTS (
 const decodeOutcome = Schema.decodeUnknownOption(Schema.Tuple([Schema.Struct({ outcome: Schema.Literals(["forgotten", "replaced"]) })]));
 
 /** After readAllowed, compare the observed ciphertext and kind again inside the removal transaction. */
-export function forgetWorkerConnection<Statement>(
-  db: AtomicDatabase<Statement>,
-  input: ForgetInput,
-): Effect.Effect<"forgotten" | "replaced", Refused> {
+export function forgetWorkerConnection<Statement>(db: AtomicDatabase<Statement>, input: ForgetInput): Effect.Effect<"forgotten" | "replaced", Refused> {
   return Effect.gen(function* () {
     const { connection, organization, system, was, shared } = input;
     const failure = refusedBecause("could not confirm connection removal");
@@ -81,8 +78,8 @@ export function forgetWorkerConnection<Statement>(
       },
       catch: () => failure,
     });
-    const outcome = Option.flatMap(Arr.last(results), (result) => decodeOutcome(result.results));
-    if (Option.isNone(outcome)) return yield* Effect.fail(failure);
-    return outcome.value[0].outcome;
+    const maybeOutcome = Option.flatMap(Arr.last(results), (result) => decodeOutcome(result.results));
+    if (Option.isNone(maybeOutcome)) return yield* Effect.fail(failure);
+    return maybeOutcome.value[0].outcome;
   });
 }

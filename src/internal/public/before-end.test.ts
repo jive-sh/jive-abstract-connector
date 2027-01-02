@@ -7,14 +7,14 @@ import type { SealedConnectionRecord } from "./ports";
 import { sealCredential } from "./sealing";
 import type { SystemFailure } from "./system";
 
-const key = Option.some(`1:${btoa(String.fromCharCode(...new Uint8Array(32).fill(7)))}`);
+const maybeKey = Option.some(`1:${btoa(String.fromCharCode(...new Uint8Array(32).fill(7)))}`);
 const system = "sample";
 const organization = "org";
 const connection = "account.sample";
 const failure = (message: string): SystemFailure => ({ _tag: "SystemFailure", message, maybeCode: Option.none() });
 
 async function snapshot(token: string): Promise<SealedConnectionRecord> {
-  const sealed = await sealCredential(key, `blob:${token}`, bindingOf(organization, system));
+  const sealed = await sealCredential(maybeKey, `blob:${token}`, bindingOf(organization, system));
   if (typeof sealed === "string") throw new Error(sealed);
   return { ...sealed, organization, shared: false, maybeExpiresAt: Option.none(), refreshable: false };
 }
@@ -25,7 +25,7 @@ function fixture() {
     system,
     maybeConnectionKey: () => {
       calls.push("open");
-      return key;
+      return maybeKey;
     },
     tokenOf: (blob: string) => blob.slice("blob:".length),
     secretsOf: (token: string) => [token],
@@ -35,12 +35,12 @@ function fixture() {
       });
     },
   };
-  const recordCleanup = Option.some(() =>
+  const maybeBeforeEnd = Option.some(() =>
     Effect.sync(() => {
       calls.push("cleanup");
     }),
   );
-  return { calls, credentials, recordCleanup };
+  return { calls, credentials, maybeBeforeEnd };
 }
 
 describe("endForDisconnect", () => {
@@ -68,13 +68,13 @@ describe("endForDisconnect", () => {
   });
 
   test("shared detach skips opening, cleanup and revocation", async () => {
-    const { calls, credentials, recordCleanup } = fixture();
+    const { calls, credentials, maybeBeforeEnd } = fixture();
     const read = { ...(await snapshot("shared")), shared: true };
     const result = await endForDisconnect({
       connection,
       read,
       credentials,
-      maybeBeforeEnd: recordCleanup,
+      maybeBeforeEnd,
     });
     expect(result).toEqual({ status: "shared" });
     expect(calls).toEqual([]);
@@ -112,7 +112,7 @@ describe("endForDisconnect", () => {
   });
 
   test("a refusal keeps the original eligible for a fresh cleanup and revocation attempt", async () => {
-    const { calls, credentials, recordCleanup: maybeBeforeEnd } = fixture();
+    const { calls, credentials, maybeBeforeEnd } = fixture();
     const read = await snapshot("original");
     const refused = await endForDisconnect({
       connection,
@@ -148,13 +148,13 @@ describe("endForDisconnect", () => {
   });
 
   test("an unreadable snapshot is distinct from a revocation refusal and invokes neither hook", async () => {
-    const { calls, credentials, recordCleanup } = fixture();
+    const { calls, credentials, maybeBeforeEnd } = fixture();
     const read = { ...(await snapshot("original")), keyVersion: 2 };
     const result = await endForDisconnect({
       connection,
       read,
       credentials,
-      maybeBeforeEnd: recordCleanup,
+      maybeBeforeEnd,
     });
     expect(result).toEqual({ status: "unreadable", refusal: refusedBecause("the credential is sealed under another version of CONNECTION_KEY") });
     expect(calls).toEqual(["open"]);

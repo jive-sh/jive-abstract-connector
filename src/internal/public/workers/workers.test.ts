@@ -157,7 +157,10 @@ describe("forgetWorkerConnection", () => {
     const execute = sqlite.transaction((statements: Array<() => WorkerSqlAllResult>) => statements.map((run) => run()));
     return {
       prepare: (sql: string) => ({
-        bind: (...values: ReadonlyArray<string | number>) => () => ({ results: sqlite.prepare(sql).all(...values) }),
+        bind: (...values: ReadonlyArray<string | number>) => {
+          const statement = sqlite.prepare(sql);
+          return () => ({ results: statement.all(...values) });
+        },
       }),
       batch: async (statements: Array<() => WorkerSqlAllResult>) => execute(statements),
     };
@@ -300,10 +303,9 @@ describe("forgetWorkerConnection", () => {
       };
       expectEqual(await disconnectWorkerCredential(host, request), refusedBecause("the connection kept being replaced while it was ended"));
       expect(count).toBe(DISCONNECT_TRIES);
-      expectEqual(calls.filter((call) => call.startsWith("end/")), [
-        "end/original",
-        ...Array.from({ length: DISCONNECT_TRIES - 1 }, (_, i) => `end/renewal-${i + 1}`),
-      ]);
+      const endedCalls = calls.filter((call) => call.startsWith("end/"));
+      const expectedEnds = ["end/original", ...Array.from({ length: DISCONNECT_TRIES - 1 }, (_, i) => `end/renewal-${i + 1}`)];
+      expectEqual(endedCalls, expectedEnds);
       expectEqual(credentials(sqlite), [{ sealed: latest }]);
       expectEqual(admission(sqlite), []);
     } finally {
@@ -392,15 +394,14 @@ describe("forgetWorkerConnection", () => {
         const initialSteps = steps(sqlite);
         const replacement = await sealTestBlob(TEST_ORG, "replacement");
         const store = createWorkerConnectionSecretsStore({ db, system: TEST_SYSTEM });
-        expect(
-          await store.reseal({
-            connection: input.connection,
-            was: input.was,
-            ...replacement,
-            maybeExpiresAt: Option.none(),
-            refreshable: false,
-          }),
-        ).toBe("kept");
+        const resealed = await store.reseal({
+          connection: input.connection,
+          was: input.was,
+          ...replacement,
+          maybeExpiresAt: Option.none(),
+          refreshable: false,
+        });
+        expect(resealed).toBe("kept");
         expect(await Effect.runPromise(forgetWorkerConnection(atomicDb(sqlite), input))).toBe("replaced");
         expectEqual(credentials(sqlite), [{ sealed: replacement.sealed }]);
         expectEqual(uses(sqlite), initialUses);
@@ -467,10 +468,9 @@ describe("forgetWorkerConnection", () => {
       const forget = forgetWorkerConnection(atomicDb(sqlite), input);
       expect(await Effect.runPromise(forget)).toBe("forgotten");
       expectEqual(uses(sqlite), [{ organization: THIRD_ORG, reach_json: '["other"]' }]);
-      expectEqual(steps(sqlite), [
-        { organization: THIRD_ORG, step: "key" },
-        { organization: THIRD_ORG, step: "proof" },
-      ]);
+      const firstStep = { organization: THIRD_ORG, step: "key" };
+      const secondStep = { organization: THIRD_ORG, step: "proof" };
+      expectEqual(steps(sqlite), [firstStep, secondStep]);
       const incumbent = { organization: OTHER_ORG, system: TEST_SYSTEM, incumbent: TEST_CONNECTION, active: 0 };
       expectEqual(admission(sqlite), [incumbent]);
       expect(await Effect.runPromise(forget)).toBe("forgotten");

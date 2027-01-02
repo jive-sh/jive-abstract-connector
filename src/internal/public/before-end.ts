@@ -8,11 +8,9 @@ import type { SystemCall, SystemFailure } from "./system";
 type BeforeEnd<Token> = (input: Pick<SystemCall<Token>, "connection" | "token">) => Effect.Effect<void, SystemFailure>;
 
 // Only an opening failure is eligible for the caller's explicit forgetUnreadable path.
-type DisconnectEnd =
-  | { readonly status: "shared" }
-  | { readonly status: "unreadable"; readonly refusal: Refused }
-  | { readonly status: "ended" }
-  | Refused;
+type DisconnectEnd = { readonly status: "shared" } | { readonly status: "unreadable"; readonly refusal: Refused } | { readonly status: "ended" } | Refused;
+
+const cleanupFailure = () => "connection cleanup failed";
 
 /**
  * One authorized external disconnect attempt. Use the same snapshot for cleanup and
@@ -33,11 +31,7 @@ export async function endForDisconnect<Token>(input: {
 
   if (Option.isSome(maybeBeforeEnd)) {
     // Cleanup can fail with secrets outside the credential's known secret set.
-    await runSystem(
-      "cleaning up the connection",
-      () => "connection cleanup failed",
-      () => maybeBeforeEnd.value({ connection, token: opened.token }),
-    );
+    await runSystem("cleaning up the connection", cleanupFailure, () => maybeBeforeEnd.value({ connection, token: opened.token }));
   }
   const maybeNotEnded = await endCredential(credentials, opened);
   return Option.isSome(maybeNotEnded) ? maybeNotEnded.value : { status: "ended" };

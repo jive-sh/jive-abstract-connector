@@ -10,11 +10,11 @@ import type { WorkerExternalCall } from "./entrypoint";
 import { forgetWorkerConnection } from "./secrets-forget";
 import { createWorkerConnectionSecretsStore, type WorkerSqlAllResult, type WorkerSqlStatement } from "./secrets-store";
 
-type Cleanup<Token> = {
+interface Cleanup<Token> {
   readonly beforeEnd: (call: WorkerExternalCall<Token>) => Effect.Effect<void, SystemFailure>;
-};
+}
 
-type Host<Token, Statement extends WorkerSqlStatement> = {
+interface Host<Token, Statement extends WorkerSqlStatement> {
   readonly db: {
     readonly prepare: (sql: string) => Omit<WorkerSqlStatement, "bind"> & { readonly bind: (...values: ReadonlyArray<unknown>) => Statement };
     readonly batch: (statements: Array<Statement>) => Promise<ReadonlyArray<WorkerSqlAllResult>>;
@@ -23,17 +23,21 @@ type Host<Token, Statement extends WorkerSqlStatement> = {
   readonly passkeySigner: PasskeySignerClient;
   readonly credentials: Pick<CredentialOperations<Token>, "system" | "maybeConnectionKey" | "tokenOf" | "secretsOf" | "end">;
   readonly maybeCleanup: Option.Option<Cleanup<Token>>;
-};
+}
 
-type AuthorizedDisconnect = {
+interface AuthorizedDisconnect {
   readonly mapping: Pick<OrgConnectorMapping, "active" | "connector" | "organizationUuid" | "organizationSlug">;
   readonly context: RpcCallContext;
   readonly connection: string;
   /** The organization's explicit owner decision, never copied from unvalidated RPC arguments. */
   readonly forgetUnreadable: boolean;
-};
+}
 
 type Removal = { readonly status: "missing" } | { readonly status: "disconnected" } | { readonly status: "disconnected"; readonly notEnded: string } | Refused;
+
+function bindCleanup<Token>(receiver: Cleanup<Token>, input: Omit<WorkerExternalCall<Token>, "token">) {
+  return ({ token }: { readonly token: Token }) => receiver.beforeEnd({ ...input, token });
+}
 
 /**
  * Private external-credential operation. The caller authenticates the mapping, checks
@@ -63,49 +67,37 @@ export async function disconnectWorkerCredential<Token, Statement extends Worker
   const organization = mapping.organizationSlug;
   const store = createWorkerConnectionSecretsStore({ db: host.db, system });
   for (let attempt = 0; attempt < DISCONNECT_TRIES; attempt += 1) {
-    const lookup = await Effect.runPromise(
-      Effect.result(
-        Effect.tryPromise({
-          try: () => store.readAllowed({ connection, organization, checks: [], maybeTarget: Option.none() }),
-          catch: () => refusedBecause("could not read the connection"),
-        }),
-      ),
-    );
+    const readEffect = Effect.tryPromise({
+      try: () => store.readAllowed({ connection, organization, checks: [], maybeTarget: Option.none() }),
+      catch: () => refusedBecause("could not read the connection"),
+    });
+    const lookup = await Effect.runPromise(Effect.result(readEffect));
     if (Result.isFailure(lookup)) return lookup.failure;
     const access = lookup.success;
     if (isRefused(access)) return { status: "missing" };
     const read = access.connection;
-    const ended = await endForDisconnect<Token>({
+    const cleanupInput: Omit<WorkerExternalCall<Token>, "token"> = {
       connection,
-      read,
-      credentials,
-      maybeBeforeEnd: Option.map(maybeCleanup, (receiver) => ({ token }: { readonly token: Token }) =>
-        receiver.beforeEnd({
-          connection,
-          organization,
-          organizationUuid: mapping.organizationUuid,
-          reach: access.reach,
-          context: { ...context, reach: access.reach, connection: Option.some(connection) },
-          passkeySigner,
-          token,
-        }),
-      ),
-    });
+      organization,
+      organizationUuid: mapping.organizationUuid,
+      reach: access.reach,
+      context: { ...context, reach: access.reach, connection: Option.some(connection) },
+      passkeySigner,
+    };
+    const maybeBeforeEnd = Option.map(maybeCleanup, (receiver) => bindCleanup(receiver, cleanupInput));
+    const ended = await endForDisconnect<Token>({ connection, read, credentials, maybeBeforeEnd });
     if (ended.status === "refused") return ended;
     if (ended.status === "unreadable" && !forgetUnreadable) return ended.refusal;
 
-    const removal = await Effect.runPromise(
-      Effect.result(
-        forgetWorkerConnection<Statement>(host.db, {
-          connection,
-          organization,
-          system,
-          was: read.sealed,
-          shared: read.shared,
-          requireAccountActivation,
-        }),
-      ),
-    );
+    const forgetEffect = forgetWorkerConnection<Statement>(host.db, {
+      connection,
+      organization,
+      system,
+      was: read.sealed,
+      shared: read.shared,
+      requireAccountActivation,
+    });
+    const removal = await Effect.runPromise(Effect.result(forgetEffect));
     if (Result.isFailure(removal)) return removal.failure;
     if (removal.success === "replaced") continue;
     if (ended.status === "unreadable") return { status: "disconnected", notEnded: ended.refusal.reason };
