@@ -39,6 +39,7 @@ export const DEFAULT_RELEASE_WAIT_MAX_ATTEMPTS = 60;
 export const PACKAGE_INDEX_URL_ENV_VAR = "JIVE_PACKAGE_INDEX_URL";
 
 const CONTROL_OR_WHITESPACE_PATTERN = /[\s\p{Cc}]/u;
+const DIAGNOSTIC_CONTROL_PATTERN = /[\r\n\p{Cc}]+/gu;
 const MAX_DIAGNOSTIC_DETAIL_LENGTH = 240;
 
 const parseUrl = Option.liftThrowable((raw: string) => new URL(raw));
@@ -76,31 +77,35 @@ export type PackageIndexSleep = (ms: number) => Promise<void>;
 export type PackageIndexClock = () => number;
 
 /** Whether `value` is a non-empty npm package name without whitespace or control characters. */
-export const isValidIndexedPackageName = (value: string): boolean => {
+export function isValidIndexedPackageName(value: string): boolean {
   return value.length > 0 && value.trim() === value && !CONTROL_OR_WHITESPACE_PATTERN.test(value);
-};
+}
 
 const isLoopbackHost = (hostname: string): boolean => hostname === "127.0.0.1" || hostname === "localhost";
 
 /** Validates the `package-index` URL: requires `https:` (or loopback `http:` only when `allowInsecureLoopback` is `true`). */
-export const isValidPackageIndexUrl = (rawUrl: string, allowInsecureLoopback: boolean): boolean => {
+export function isValidPackageIndexUrl(rawUrl: string, allowInsecureLoopback: boolean): boolean {
   const maybeParsed = parseUrl(rawUrl);
   if (Option.isNone(maybeParsed)) return false;
   const parsed = maybeParsed.value;
   if (parsed.hostname.length === 0 || parsed.username !== "" || parsed.password !== "") return false;
   if (parsed.protocol === "https:") return true;
   return allowInsecureLoopback && parsed.protocol === "http:" && isLoopbackHost(parsed.hostname);
-};
+}
 
 const isRetryableHttpStatus = (status: number): boolean => status === 408 || status === 429 || (status >= 500 && status <= 599);
 
-const sanitizeDetail = (value: string): string => value.replace(/[\r\n\p{Cc}]+/gu, " ").trim().slice(0, MAX_DIAGNOSTIC_DETAIL_LENGTH);
+function sanitizeDetail(value: string): string {
+  return value.replace(DIAGNOSTIC_CONTROL_PATTERN, " ").trim().slice(0, MAX_DIAGNOSTIC_DETAIL_LENGTH);
+}
 
-/** Input to {@link evaluatePackageIndexDocument}. */
-export interface EvaluatePackageIndexDocumentInput extends OptionalKeys<{
+interface EvaluatePackageIndexDocumentOptional {
   /** Optional expected lowercase 64-character hex SHA-256 of `dist/worker.mjs` to enforce fail-closed verification. */
   readonly expectedBundleSha256: string;
-}> {
+}
+
+/** Input to {@link evaluatePackageIndexDocument}. */
+export interface EvaluatePackageIndexDocumentInput extends OptionalKeys<EvaluatePackageIndexDocumentOptional> {
   /** Published npm package name (e.g. `"jive-connector-github"`). */
   readonly packageName: string;
   /** Exact release version string to evaluate (e.g. `"0.42.0"`). */
@@ -160,13 +165,15 @@ export type PackageIndexDocumentEvaluation =
       readonly reason: string;
     };
 
-/** Evaluates a single validated {@link ConnectorReleaseReadiness} entry against exact version & optional SHA-256 expectation. */
-function evaluateReleaseEntry(input: {
+interface EvaluateReleaseEntryInput {
   readonly packageName: string;
   readonly version: string;
   readonly entry: ConnectorReleaseReadiness;
   readonly maybeExpectedBundleSha256: Option.Option<string>;
-}): PackageIndexDocumentEvaluation {
+}
+
+/** Evaluates a single validated {@link ConnectorReleaseReadiness} entry against exact version & optional SHA-256 expectation. */
+function evaluateReleaseEntry(input: EvaluateReleaseEntryInput): PackageIndexDocumentEvaluation {
   const { packageName, version, entry, maybeExpectedBundleSha256 } = input;
   const maybeBundleSha256 = Option.fromUndefinedOr(entry.bundleSha256);
 
@@ -318,16 +325,10 @@ export function evaluatePackageIndexDocument(document: unknown, input: EvaluateP
     };
   }
 
-  return evaluateReleaseEntry({
-    packageName,
-    version,
-    entry: maybeEntry.value,
-    maybeExpectedBundleSha256,
-  });
+  return evaluateReleaseEntry({ packageName, version, entry: maybeEntry.value, maybeExpectedBundleSha256 });
 }
 
-/** Configuration for {@link waitForConnectorReleaseReady}. */
-export interface WaitForConnectorReleaseReadyOptions extends OptionalKeys<{
+interface WaitForConnectorReleaseReadyOptional {
   /** Optional expected lowercase 64-character hex SHA-256 of `dist/worker.mjs` to enforce fail-closed verification. */
   readonly expectedBundleSha256: string;
   /** URL serving `jive-sh/package-index/index.json`. Defaults to {@link DEFAULT_PACKAGE_INDEX_URL}. */
@@ -346,7 +347,10 @@ export interface WaitForConnectorReleaseReadyOptions extends OptionalKeys<{
   readonly now: PackageIndexClock;
   /** Permits `http://127.0.0.1` / `http://localhost` index URLs for loopback tests only. Defaults to `false`. */
   readonly allowInsecureLoopback: boolean;
-}> {
+}
+
+/** Configuration for {@link waitForConnectorReleaseReady}. */
+export interface WaitForConnectorReleaseReadyOptions extends OptionalKeys<WaitForConnectorReleaseReadyOptional> {
   /** Published npm package name (e.g. `"jive-connector-github"`). */
   readonly packageName: string;
   /** Exact published release version to confirm (e.g. `"0.42.0"`). */
@@ -432,41 +436,41 @@ export type ConnectorReleaseWaitOutcome =
       readonly reason: string;
     };
 
-/** Caller policy controlling whether `"superseded"` counts as confirmed immutable ingestion. */
-export type ConnectorReleaseWaitPolicy = OptionalKeys<{
+interface ConnectorReleaseWaitPolicyOptional {
   /** Whether `"superseded"` counts as confirmed (defaults to `true`, because R2 preserves older ingested bundles immutably). */
   readonly acceptSuperseded: boolean;
-}>;
+}
+
+/** Caller policy controlling whether `"superseded"` counts as confirmed immutable ingestion. */
+export type ConnectorReleaseWaitPolicy = OptionalKeys<ConnectorReleaseWaitPolicyOptional>;
 
 /**
  * Returns `true` iff `outcome` confirms the exact connector version was immutably ingested in `package-index`.
  * `"ready"` always confirms; `"superseded"` confirms unless `policy.acceptSuperseded` is `false`.
  */
-export const isConnectorReleaseConfirmed = (
+export function isConnectorReleaseConfirmed(
   outcome: ConnectorReleaseWaitOutcome,
   policy: ConnectorReleaseWaitPolicy = {},
-): outcome is ConnectorReleaseConfirmedOutcome => {
+): outcome is ConnectorReleaseConfirmedOutcome {
   if (outcome.status === "ready") return true;
   const acceptSuperseded = Option.getOrElse(Option.fromUndefinedOr(policy.acceptSuperseded), () => true);
   return acceptSuperseded && outcome.status === "superseded";
-};
+}
 
 /** Formats a concise, secret-free diagnostic line describing any {@link ConnectorReleaseWaitOutcome}. */
 export function formatConnectorReleaseWaitOutcome(outcome: ConnectorReleaseWaitOutcome): string {
   switch (outcome.status) {
     case "ready": {
-      const shaDetail = Option.match(outcome.maybeBundleSha256, {
-        onNone: () => "",
-        onSome: (sha) => ` (bundleSha256=${sha})`,
-      });
-      return `${outcome.packageName}@${outcome.version} is ready in package-index at ${outcome.updatedAt}${shaDetail} after ${outcome.attempts} attempt(s) (${outcome.elapsedMs}ms)`;
+      const shaDetail = Option.match(outcome.maybeBundleSha256, { onNone: () => "", onSome: (sha) => ` (bundleSha256=${sha})` });
+      const target = `${outcome.packageName}@${outcome.version}`;
+      const stats = `${outcome.attempts} attempt(s) (${outcome.elapsedMs}ms)`;
+      return `${target} is ready in package-index at ${outcome.updatedAt}${shaDetail} after ${stats}`;
     }
     case "superseded": {
-      const shaDetail = Option.match(outcome.maybeBundleSha256, {
-        onNone: () => "",
-        onSome: (sha) => ` (bundleSha256=${sha})`,
-      });
-      return `${outcome.packageName}@${outcome.version} was superseded in package-index at ${outcome.updatedAt}${shaDetail} (immutable bundle ingested; ${outcome.attempts} attempt(s), ${outcome.elapsedMs}ms)`;
+      const shaDetail = Option.match(outcome.maybeBundleSha256, { onNone: () => "", onSome: (sha) => ` (bundleSha256=${sha})` });
+      const target = `${outcome.packageName}@${outcome.version}`;
+      const stats = `${outcome.attempts} attempt(s), ${outcome.elapsedMs}ms`;
+      return `${target} was superseded in package-index at ${outcome.updatedAt}${shaDetail} (immutable bundle ingested; ${stats})`;
     }
     case "failed":
     case "sha256_mismatch":
