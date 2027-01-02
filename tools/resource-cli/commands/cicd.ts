@@ -1,6 +1,20 @@
 import { Effect, Option, Record, Schema, pipe } from "effect";
+import { effunct } from "effective-modules";
 import { auditConvexScans } from "jive-abstract-backend-convex";
 import {
+  CONNECTOR_READY_TIMEOUT_MS_ENV_VAR,
+  DEFAULT_PACKAGE_INDEX_URL,
+  DEFAULT_RELEASE_WAIT_MAX_ATTEMPTS,
+  DEFAULT_RELEASE_WAIT_POLL_INTERVAL_MS,
+  DEFAULT_RELEASE_WAIT_TIMEOUT_MS,
+  PACKAGE_INDEX_URL_ENV_VAR,
+  formatConnectorReleaseWaitOutcome,
+  isConnectorReleaseConfirmed,
+  serializeConnectorReleaseWaitOutcome,
+  type WaitForConnectorReleaseReadyOptions,
+} from "jive-abstract-connector";
+import {
+  Cli,
   DeployPlan,
   LATEST_ENVIRONMENT,
   TestSelector,
@@ -13,6 +27,7 @@ import {
   type PipelineContext,
 } from "jive-abstract-library";
 import { makeResourceCicdCommandFactory } from "../common/command";
+import { layerLive } from "../common/layer";
 import { resourceModules } from "../modules";
 import { decideExampleAppPush } from "../modules/example-app/change-scope";
 import type { ResourceAbstract } from "../public/abstract";
@@ -22,6 +37,20 @@ const DEFAULT_CONNECTOR_RUNNER = "ubuntu-latest";
 const MAIN_BRANCH = "main";
 const NPM_TOKEN_SECRET = "NPM_TOKEN";
 const DEPLOY_ENVIRONMENT_ENV_VAR_NAME = "JIVE_DEPLOY_ENVIRONMENT";
+const UNSIGNED_INT_PATTERN = /^\d+$/;
+
+function parseIntFlag(maybeRaw: Option.Option<string>, name: string, min: number): Effect.Effect<Option.Option<number>, string> {
+  if (Option.isNone(maybeRaw)) return Effect.succeed(Option.none());
+  const raw = maybeRaw.value.trim();
+  if (!UNSIGNED_INT_PATTERN.test(raw)) {
+    return Effect.fail(`--${name} must be an integer >= ${min} (got ${JSON.stringify(maybeRaw.value)})`);
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < min) {
+    return Effect.fail(`--${name} must be an integer >= ${min} (got ${JSON.stringify(maybeRaw.value)})`);
+  }
+  return Effect.succeed(Option.some(parsed));
+}
 
 /** Computes the plan-driven CI/CD `BuildPlan` for a connector package (single `base` task on `ubuntu-latest`). */
 export function computeConnectorBuildPlan(): BuildPlan {
@@ -219,6 +248,62 @@ export function cicdCommands(abstract: ResourceAbstract) {
     yield* (yield* resourceModules.Release).publish({ packageJson, ...input });
   });
 
+  const waitReady = Cli.command({
+    description:
+      'wait until the exact connector version reports status "ready" (or "superseded" with matching bundle SHA-256) in jive-sh/package-index/index.json (zero Cloudflare deploy credentials required)',
+    flags: {
+      package: Cli.flag.string({ description: "published npm package name to check (default: package.json name)" }),
+      version: Cli.flag.string({ description: "exact release version to wait for (default: package.json version)" }),
+      "bundle-sha256": Cli.flag.string({ description: "optional expected lowercase 64-char hex SHA-256 of dist/worker.mjs" }),
+      "index-url": Cli.flag.string({ description: `package-index index.json URL (default: ${DEFAULT_PACKAGE_INDEX_URL} or ${PACKAGE_INDEX_URL_ENV_VAR})` }),
+      "timeout-ms": Cli.flag.string({
+        description: `maximum wall-clock wait budget in ms (default: ${DEFAULT_RELEASE_WAIT_TIMEOUT_MS} or ${CONNECTOR_READY_TIMEOUT_MS_ENV_VAR})`,
+      }),
+      "poll-interval-ms": Cli.flag.string({ description: `delay between poll attempts in ms (default: ${DEFAULT_RELEASE_WAIT_POLL_INTERVAL_MS})` }),
+      "max-attempts": Cli.flag.string({ description: `maximum poll attempts (default: ${DEFAULT_RELEASE_WAIT_MAX_ATTEMPTS})` }),
+      "reject-superseded": Cli.flag.boolean({ description: 'fail closed if package-index reports "superseded" instead of "ready"' }),
+      "allow-insecure-loopback": Cli.flag.boolean({ description: "allow http://127.0.0.1 or http://localhost --index-url for local tests" }),
+      json: Cli.flag.boolean({ description: "print the structured wait outcome as JSON on stdout" }),
+    },
+    *run({ flags }) {
+      yield* pipe(
+        effunct(function* () {
+          const maybeLoadedPackage =
+            Option.isNone(flags.package) || Option.isNone(flags.version) ? Option.some(yield* (yield* resourceModules.Package).load()) : Option.none();
+          const packageName = Option.getOrElse(flags.package, () => Option.getOrThrow(maybeLoadedPackage).name);
+          const version = Option.getOrElse(flags.version, () => Option.getOrThrow(maybeLoadedPackage).version);
+          const maybeTimeoutMs = yield* parseIntFlag(flags["timeout-ms"], "timeout-ms", 0);
+          const maybePollIntervalMs = yield* parseIntFlag(flags["poll-interval-ms"], "poll-interval-ms", 0);
+          const maybeMaxAttempts = yield* parseIntFlag(flags["max-attempts"], "max-attempts", 1);
+
+          const waitOptions: WaitForConnectorReleaseReadyOptions = {
+            packageName,
+            version,
+            ...Option.match(flags["bundle-sha256"], { onNone: () => ({}), onSome: (expectedBundleSha256) => ({ expectedBundleSha256 }) }),
+            ...Option.match(flags["index-url"], { onNone: () => ({}), onSome: (indexUrl) => ({ indexUrl }) }),
+            ...Option.match(maybeTimeoutMs, { onNone: () => ({}), onSome: (timeoutMs) => ({ timeoutMs }) }),
+            ...Option.match(maybePollIntervalMs, { onNone: () => ({}), onSome: (pollIntervalMs) => ({ pollIntervalMs }) }),
+            ...Option.match(maybeMaxAttempts, { onNone: () => ({}), onSome: (maxAttempts) => ({ maxAttempts }) }),
+            allowInsecureLoopback: flags["allow-insecure-loopback"],
+          };
+
+          const outcome = yield* (yield* resourceModules.PackageIndexWait).poll(waitOptions);
+          if (flags.json) {
+            process.stdout.write(`${JSON.stringify(serializeConnectorReleaseWaitOutcome(outcome))}\n`);
+          }
+          if (!isConnectorReleaseConfirmed(outcome, { acceptSuperseded: !flags["reject-superseded"] })) {
+            return yield* Effect.fail(formatConnectorReleaseWaitOutcome(outcome));
+          }
+          if (!flags.json) {
+            yield* Effect.log(formatConnectorReleaseWaitOutcome(outcome));
+          }
+        })(),
+        Effect.provide(layerLive),
+        Effect.catch((failure: string) => Effect.andThen(Effect.logError(`✗ ${failure}`), Effect.fail(new Cli.CliError({ message: failure, exitCode: 1 })))),
+      );
+    },
+  });
+
   return {
     "build-plan": buildPlan,
     "get-config": getConfig,
@@ -227,5 +312,6 @@ export function cicdCommands(abstract: ResourceAbstract) {
     "deploy-plan": deployPlan,
     "upload-artifacts": uploadArtifacts,
     deploy,
+    "wait-ready": waitReady,
   };
 }

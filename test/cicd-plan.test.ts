@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { Option, Record, Schema } from "effect";
+import { Effect, Option, Record, Result, Schema } from "effect";
+import { CONNECTOR_READY_TIMEOUT_MS_ENV_VAR } from "jive-abstract-connector";
 import {
   BuildPlan,
   CI_STEP_TIMINGS_ENV,
@@ -16,6 +17,8 @@ import packageJsonSelf from "../package.json";
 import templatePackageJson from "../src/template/package.json";
 import { connectorAbstract } from "../src/internal/cli/abstract";
 import { computeConnectorBuildPlan, isEligibleForNpmPublish, toUnifiedNpmDeployPlan } from "../tools/resource-cli/commands/cicd";
+import type { IPackageIndexWait, WaitForReleaseReadyInput } from "../tools/resource-cli/modules/package-index-wait/interface";
+import { waitForPublishedConnectorReadiness, workerBundleMainModuleOf } from "../tools/resource-cli/modules/release/impl";
 import { PackageJsonSchema } from "../tools/resource-cli/public/manifest";
 import { commonScaffoldFiles } from "../tools/resource-cli/public/scaffold";
 
@@ -117,6 +120,10 @@ const ISOLATED_CI_ENV_VARS = new Set([
   "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
   "JIVE_DEPLOY_ENVIRONMENT",
   "JIVE_PIPELINE_CONTEXT",
+  "JIVE_PACKAGE_INDEX_URL",
+  "JIVE_CONNECTOR_READY_TIMEOUT_MS",
+  "CLOUDFLARE_API_TOKEN",
+  "CLOUDFLARE_ACCOUNT_ID",
   CI_STEP_TIMINGS_ENV,
   CI_TELEMETRY_ACTIVE_ENV,
 ]);
@@ -352,6 +359,364 @@ describe("jive-connector cicd CLI hooks", () => {
       expect(migratedGetConfig.exitCode).toBe(1);
       expect(migratedGetConfig.stdout).toBe("");
       expect(migratedGetConfig.stderr).toContain("jive.cicd is missing from package.json");
+    },
+    TIMEOUT_MS,
+  );
+});
+
+describe("jive-connector cicd wait-ready and worker release detection", () => {
+  const VALID_SHA = "c".repeat(64);
+  const WRONG_SHA = "d".repeat(64);
+  const UPDATED_AT = "2027-01-02T06:25:00.000Z";
+
+  test("workerBundleMainModuleOf detects cloudflare-worker mainModule and ignores legacy convex-component manifests", () => {
+    expect(workerBundleMainModuleOf({ name: "jive-connector-acme", jive: {} })).toEqual(Result.succeed(Option.none()));
+    expect(
+      workerBundleMainModuleOf({
+        name: "jive-connector-acme",
+        jive: {
+          connector: {
+            identity: "acmeIdentity",
+            component: "acme",
+            environment: [],
+          },
+        },
+      }),
+    ).toEqual(Result.succeed(Option.none()));
+    expect(
+      workerBundleMainModuleOf({
+        name: "jive-connector-acme",
+        jive: {
+          connector: {
+            identity: "acmeIdentity",
+            component: "acme",
+            environment: [],
+            runtime: "cloudflare-worker",
+            worker: {
+              connector: "acme",
+              mainModule: "dist/worker.mjs",
+              compatibilityDate: "2026-01-01",
+              allowedHosts: ["api.acme.example"],
+            },
+          },
+        },
+      }),
+    ).toEqual(Result.succeed(Option.some("dist/worker.mjs")));
+    expect(
+      Result.isFailure(
+        workerBundleMainModuleOf({
+          name: "jive-connector-acme",
+          jive: {
+            connector: {
+              identity: "acmeIdentity",
+              component: "acme",
+              environment: [],
+              runtime: "cloudflare-worker",
+            },
+          },
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  test("waitForPublishedConnectorReadiness gates wait on distTag === latest and enforces JIVE_CONNECTOR_READY_TIMEOUT_MS", async () => {
+    const waitCalls: Array<WaitForReleaseReadyInput> = [];
+    const fakePackageIndexWait: IPackageIndexWait = {
+      *poll() {
+        return yield* Effect.die("unexpected poll call");
+      },
+      *waitUntilReady(input) {
+        waitCalls.push(input);
+        return yield* Effect.succeed({
+          status: "ready" as const,
+          packageName: input.packageName,
+          version: input.version,
+          maybeBundleSha256: Option.fromUndefinedOr(input.expectedBundleSha256),
+          updatedAt: UPDATED_AT,
+          attempts: 1,
+          elapsedMs: 0,
+        });
+      },
+    };
+
+    // 1. distTag === "latest" runs package-index readiness wait with default timeout (no explicit timeoutMs override)
+    const waitedLatest = await Effect.runPromise(
+      Effect.gen(() =>
+        waitForPublishedConnectorReadiness({
+          packageName: "jive-connector-acme",
+          version: "0.1.0",
+          distTag: "latest",
+          maybeExpectedBundleSha256: Option.some(VALID_SHA),
+          env: {},
+          packageIndexWait: fakePackageIndexWait,
+        }),
+      ),
+    );
+    expect(waitedLatest).toBe(true);
+    expect(waitCalls).toEqual([
+      {
+        packageName: "jive-connector-acme",
+        version: "0.1.0",
+        expectedBundleSha256: VALID_SHA,
+        acceptSuperseded: true,
+      },
+    ]);
+
+    // 2. Non-"latest" dist-tags ("pr-123", "canary") skip waiting cleanly without calling waitUntilReady
+    waitCalls.length = 0;
+    for (const distTag of ["pr-123", "canary"]) {
+      const waited = await Effect.runPromise(
+        Effect.gen(() =>
+          waitForPublishedConnectorReadiness({
+            packageName: "jive-connector-acme",
+            version: `0.1.0-${distTag}.1`,
+            distTag,
+            maybeExpectedBundleSha256: Option.some(VALID_SHA),
+            env: {},
+            packageIndexWait: fakePackageIndexWait,
+          }),
+        ),
+      );
+      expect(waited).toBe(false);
+    }
+    expect(waitCalls).toEqual([]);
+
+    // 3. Legacy convex-component connectors (Option.none()) skip waiting even for distTag === "latest"
+    const waitedLegacy = await Effect.runPromise(
+      Effect.gen(() =>
+        waitForPublishedConnectorReadiness({
+          packageName: "jive-connector-acme",
+          version: "0.1.0",
+          distTag: "latest",
+          maybeExpectedBundleSha256: Option.none(),
+          env: {},
+          packageIndexWait: fakePackageIndexWait,
+        }),
+      ),
+    );
+    expect(waitedLegacy).toBe(false);
+    expect(waitCalls).toEqual([]);
+
+    // 4. Valid JIVE_CONNECTOR_READY_TIMEOUT_MS is forwarded to waitUntilReady
+    const waitedWithOverride = await Effect.runPromise(
+      Effect.gen(() =>
+        waitForPublishedConnectorReadiness({
+          packageName: "jive-connector-acme",
+          version: "0.1.0",
+          distTag: "latest",
+          maybeExpectedBundleSha256: Option.some(VALID_SHA),
+          env: { [CONNECTOR_READY_TIMEOUT_MS_ENV_VAR]: "1500000" },
+          packageIndexWait: fakePackageIndexWait,
+        }),
+      ),
+    );
+    expect(waitedWithOverride).toBe(true);
+    expect(waitCalls).toEqual([
+      {
+        packageName: "jive-connector-acme",
+        version: "0.1.0",
+        expectedBundleSha256: VALID_SHA,
+        timeoutMs: 1_500_000,
+        acceptSuperseded: true,
+      },
+    ]);
+
+    // 5. Invalid JIVE_CONNECTOR_READY_TIMEOUT_MS fails cleanly before invoking waitUntilReady
+    waitCalls.length = 0;
+    for (const invalid of ["abc", "0", "-500", "12.5"]) {
+      const outcome = await Effect.runPromise(
+        Effect.result(
+          Effect.gen(() =>
+            waitForPublishedConnectorReadiness({
+              packageName: "jive-connector-acme",
+              version: "0.1.0",
+              distTag: "latest",
+              maybeExpectedBundleSha256: Option.some(VALID_SHA),
+              env: { [CONNECTOR_READY_TIMEOUT_MS_ENV_VAR]: invalid },
+              packageIndexWait: fakePackageIndexWait,
+            }),
+          ),
+        ),
+      );
+      expect(Result.isFailure(outcome)).toBe(true);
+      if (Result.isFailure(outcome)) {
+        expect(outcome.failure).toContain(CONNECTOR_READY_TIMEOUT_MS_ENV_VAR);
+      }
+    }
+    expect(waitCalls).toEqual([]);
+  });
+
+  test(
+    "cicd wait-ready confirms ready, retries transient errors, fast-fails failed/sha256 mismatch, and enforces superseded policy with zero Cloudflare credentials",
+    async () => {
+      const connector = makeConnectorDir({ name: "wait-ready-connector", overrides: {} });
+      let step = 0;
+      let scenario: "retry-ready" | "failed" | "sha-mismatch" | "superseded" = "retry-ready";
+
+      const indexServer = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch: () => {
+          step += 1;
+          if (scenario === "retry-ready") {
+            if (step === 1) return new Response("unavailable", { status: 503 });
+            if (step === 2) {
+              return new Response(JSON.stringify({ schemaVersion: 1, updatedAt: UPDATED_AT, packages: [] }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+            }
+            return new Response(
+              JSON.stringify({
+                schemaVersion: 1,
+                updatedAt: UPDATED_AT,
+                packages: [
+                  {
+                    name: "jive-connector-acme",
+                    connectorReleases: {
+                      "0.1.0": { status: "ready", bundleSha256: VALID_SHA, updatedAt: UPDATED_AT },
+                    },
+                  },
+                ],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          if (scenario === "failed") {
+            return new Response(
+              JSON.stringify({
+                schemaVersion: 1,
+                updatedAt: UPDATED_AT,
+                packages: [
+                  {
+                    name: "jive-connector-acme",
+                    connectorReleases: {
+                      "0.1.0": { status: "failed", updatedAt: UPDATED_AT },
+                    },
+                  },
+                ],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          if (scenario === "sha-mismatch") {
+            return new Response(
+              JSON.stringify({
+                schemaVersion: 1,
+                updatedAt: UPDATED_AT,
+                packages: [
+                  {
+                    name: "jive-connector-acme",
+                    connectorReleases: {
+                      "0.1.0": { status: "ready", bundleSha256: WRONG_SHA, updatedAt: UPDATED_AT },
+                    },
+                  },
+                ],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              schemaVersion: 1,
+              updatedAt: UPDATED_AT,
+              packages: [
+                {
+                  name: "jive-connector-acme",
+                  connectorReleases: {
+                    "0.1.0": { status: "superseded", bundleSha256: VALID_SHA, updatedAt: UPDATED_AT },
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        },
+      });
+
+      const runWaitReady = async (extraArgs: ReadonlyArray<string>, extraEnv: Readonly<Record<string, string>> = {}) => {
+        const env: Record<string, string> = {
+          ...Record.filter(currentEnvironment(), (_, name) => !ISOLATED_CI_ENV_VARS.has(name)),
+          [CI_TELEMETRY_DISABLED_ENV]: "1",
+          TMPDIR: scratch,
+          ...extraEnv,
+        };
+        const child = Bun.spawn(
+          [
+            "bun",
+            CLI,
+            "cicd",
+            "wait-ready",
+            "--index-url",
+            `${indexServer.url.href}index.json`,
+            "--allow-insecure-loopback",
+            "--poll-interval-ms",
+            "0",
+            "--max-attempts",
+            "5",
+            "--json",
+            ...extraArgs,
+          ],
+          { cwd: connector, env, stdout: "pipe", stderr: "pipe" },
+        );
+        const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+        return { stdout, stderr, exitCode };
+      };
+
+      try {
+        // 1. Retries 503 + absent package until ready (defaulting package & version from package.json)
+        scenario = "retry-ready";
+        step = 0;
+        const ready = await runWaitReady(["--bundle-sha256", VALID_SHA]);
+        expect(ready.exitCode).toBe(0);
+        const readyJson = Schema.decodeUnknownSync(ManifestFile)(ready.stdout);
+        expect(readyJson["status"]).toBe("ready");
+        expect(readyJson["packageName"]).toBe("jive-connector-acme");
+        expect(readyJson["version"]).toBe("0.1.0");
+        expect(readyJson["bundleSha256"]).toBe(VALID_SHA);
+        expect(readyJson["attempts"]).toBe(3);
+
+        // 2. Fast-fails on status "failed" in 1 attempt
+        scenario = "failed";
+        step = 0;
+        const failed = await runWaitReady([]);
+        expect(failed.exitCode).toBe(1);
+        expect(step).toBe(1);
+        expect(Schema.decodeUnknownSync(ManifestFile)(failed.stdout)["status"]).toBe("failed");
+
+        // 3. Rejects SHA-256 mismatch fail-closed
+        scenario = "sha-mismatch";
+        step = 0;
+        const mismatch = await runWaitReady(["--bundle-sha256", VALID_SHA]);
+        expect(mismatch.exitCode).toBe(1);
+        expect(step).toBe(1);
+        expect(Schema.decodeUnknownSync(ManifestFile)(mismatch.stdout)["status"]).toBe("sha256_mismatch");
+
+        // 4. Accepts superseded by default, rejects with --reject-superseded
+        scenario = "superseded";
+        step = 0;
+        const supersededAllowed = await runWaitReady(["--bundle-sha256", VALID_SHA]);
+        expect(supersededAllowed.exitCode).toBe(0);
+        expect(Schema.decodeUnknownSync(ManifestFile)(supersededAllowed.stdout)["status"]).toBe("superseded");
+
+        const supersededRejected = await runWaitReady(["--bundle-sha256", VALID_SHA, "--reject-superseded"]);
+        expect(supersededRejected.exitCode).toBe(1);
+        expect(Schema.decodeUnknownSync(ManifestFile)(supersededRejected.stdout)["status"]).toBe("superseded");
+
+        // 5. Honors valid JIVE_CONNECTOR_READY_TIMEOUT_MS and fails cleanly on invalid env override
+        scenario = "superseded";
+        step = 0;
+        const validEnvTimeout = await runWaitReady(["--bundle-sha256", VALID_SHA], { [CONNECTOR_READY_TIMEOUT_MS_ENV_VAR]: "60000" });
+        expect(validEnvTimeout.exitCode).toBe(0);
+
+        step = 0;
+        const invalidEnvTimeout = await runWaitReady(["--bundle-sha256", VALID_SHA], { [CONNECTOR_READY_TIMEOUT_MS_ENV_VAR]: "0" });
+        expect(invalidEnvTimeout.exitCode).toBe(1);
+        expect(step).toBe(0);
+        expect(Schema.decodeUnknownSync(ManifestFile)(invalidEnvTimeout.stdout)["status"]).toBe("invalid_config");
+      } finally {
+        indexServer.stop(true);
+      }
     },
     TIMEOUT_MS,
   );
