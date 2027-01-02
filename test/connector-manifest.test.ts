@@ -5,14 +5,14 @@ import { Effect, Formatter, Option, Record, Result, Schema, pipe } from "effect"
 import { CI_TELEMETRY_DISABLED_ENV, currentEnvironment } from "jive-abstract-library";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { WebhookIngressDescriptor } from "../src/index";
+import type { WebhookIngressDescriptor, WorkerBundleManifest } from "../src/index";
 import { connectorAbstract } from "../src/internal/cli/abstract";
 import { exampleConnectorIdentity } from "../src/template/src/client/index";
 import { layerLive } from "../tools/resource-cli/common/layer";
 import { publishedManifestOf } from "../tools/resource-cli/modules/component-package/published-manifest";
 import { ConnectorManifestImpl } from "../tools/resource-cli/modules/connector-manifest/impl";
 import { resourceModules } from "../tools/resource-cli/modules/index";
-import { ConnectorIdentitySchema, connectorManifestOf } from "../tools/resource-cli/public/connector-manifest";
+import { ConnectorIdentitySchema, ConnectorManifestSchema, connectorManifestOf } from "../tools/resource-cli/public/connector-manifest";
 import { PackageJsonSchema } from "../tools/resource-cli/public/manifest";
 import { commonScaffoldFiles } from "../tools/resource-cli/public/scaffold";
 
@@ -343,6 +343,34 @@ describe("the published manifest", () => {
     const connector = { identity: "sampleIdentity", component: "sample", environment: ["CONNECTION_KEY"], webhookIngress };
     const manifest = publishedManifestOf({ packageJson, version: "0.1.0-local", rootFiles: [], hasConnect: false, connector });
     expect(manifest).toMatchObject({ jive: { connector: { identity: "sampleIdentity", webhookIngress } } });
+  });
+
+  test("validates and emits jive.connector.runtime and jive.connector.worker on ConnectorManifestSchema", () => {
+    const worker: WorkerBundleManifest = {
+      connector: "sample",
+      mainModule: "dist/worker/index.js",
+      additionalModules: ["dist/worker/chunk.js"],
+      compatibilityDate: "2026-01-01",
+      compatibilityFlags: ["nodejs_compat"],
+      entrypoint: "SampleConnectorWorker",
+      readinessPath: "/internal/readiness",
+    };
+
+    const legacyConvex = { identity: "sampleIdentity", component: "sample", environment: ["CONNECTION_KEY"] };
+    expect(Schema.is(ConnectorManifestSchema)(legacyConvex)).toBe(true);
+
+    const explicitConvex = { ...legacyConvex, runtime: "convex-component" as const };
+    expect(Schema.is(ConnectorManifestSchema)(explicitConvex)).toBe(true);
+
+    const workerConnector = { ...legacyConvex, runtime: "cloudflare-worker" as const, worker };
+    expect(Schema.is(ConnectorManifestSchema)(workerConnector)).toBe(true);
+    const manifest = publishedManifestOf({ packageJson, version: "0.1.0-local", rootFiles: [], hasConnect: false, connector: workerConnector });
+    expect(manifest).toMatchObject({ jive: { connector: { identity: "sampleIdentity", runtime: "cloudflare-worker", worker } } });
+
+    expect(Schema.is(ConnectorManifestSchema)({ ...legacyConvex, runtime: "cloudflare-worker" })).toBe(false);
+    expect(Schema.is(ConnectorManifestSchema)({ ...legacyConvex, runtime: "convex-component", worker })).toBe(false);
+    expect(Schema.is(ConnectorManifestSchema)({ ...legacyConvex, worker })).toBe(false);
+    expect(Schema.is(ConnectorManifestSchema)({ ...legacyConvex, runtime: "cloudflare-worker", worker: { ...worker, readinessPath: "/rpc" } })).toBe(false);
   });
 
   test.each([

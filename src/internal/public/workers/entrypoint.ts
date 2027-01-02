@@ -66,6 +66,13 @@ import {
 } from "../provider-schema";
 import { ScopedIssuance, type OnId, type OnName, type SystemError, type SystemIssueGrant, type SystemJobCredential, type SystemResolveResult } from "../system";
 import { WEBHOOK_CONNECTOR_SLUG_PATTERN } from "../webhook-ingress";
+import {
+  decodeWorkerReadinessResponse,
+  encodeWorkerReadinessResponse,
+  isValidWorkerReadinessPath,
+  WORKER_CONNECTOR_READINESS_PATH,
+  type WorkerReadinessResponse,
+} from "./manifest";
 import type { WorkerPasskeySignerClientOptions } from "./passkey-rpc";
 import type { RefreshLockStubResolver } from "./refresh-lock";
 import { createWorkerConnectionRuntime } from "./runtime";
@@ -87,6 +94,8 @@ type OptionalKeys<Fields extends object> = Schema.Struct<{
 
 /** Default internal Service Binding pathname handled by {@link createWorkerConnectorFetchHandler}. */
 export const WORKER_CONNECTOR_RPC_PATH = "/rpc";
+
+export { WORKER_CONNECTOR_READINESS_PATH };
 
 /** Default maximum JSON body size (256 KiB) accepted by {@link createWorkerConnectorFetchHandler}. */
 export const WORKER_CONNECTOR_DEFAULT_MAX_BODY_BYTES = 262_144;
@@ -200,11 +209,26 @@ export interface WorkerConnectorPortsDeps extends WorkerConnectorCommonDeps {
 /** Dependencies accepted by {@link createWorkerConnectorDispatcher}. */
 export type WorkerConnectorDispatcherDeps = WorkerConnectorRuntimeDeps | WorkerConnectorPortsDeps;
 
+interface WorkerConnectorReadinessConfigOptional {
+  /** Internal Service Binding pathname for readiness/version probes. Defaults to `"/readiness"`. */
+  readonly path: string;
+}
+
+/** Readiness/version probe configuration served alongside `/rpc` by {@link createWorkerConnectorFetchHandler}. */
+export interface WorkerConnectorReadinessConfig extends OptionalKeys<WorkerConnectorReadinessConfigOptional> {
+  /** Deployed connector package version reported in `{ ok: true, version, connector }`. */
+  readonly version: string;
+  /** Connector slug reported in `{ ok: true, version, connector }`. */
+  readonly connector: string;
+}
+
 interface WorkerConnectorFetchHandlerDepsOptional {
-  /** Internal Service Binding pathname. Defaults to `"/rpc"`. */
+  /** Internal Service Binding pathname for RPC dispatch. Defaults to `"/rpc"`. */
   readonly expectedPath: string;
-  /** Maximum JSON body size in bytes. Defaults to `262_144` (256 KiB). */
+  /** Maximum JSON body size in bytes for RPC dispatch. Defaults to `262_144` (256 KiB). */
   readonly maxBodyBytes: number;
+  /** Optional readiness/version probe served on `path` (default `"/readiness"`) without touching RPC auth or storage. */
+  readonly readiness: WorkerConnectorReadinessConfig;
 }
 
 /** Optional configuration for {@link createWorkerConnectorFetchHandler}. */
@@ -1051,9 +1075,30 @@ const tryDecodeWorkerRpcCall = (rawJson: unknown): Option.Option<DecodedWorkerRp
   }
 };
 
+interface ResolvedWorkerReadiness {
+  readonly path: string;
+  readonly payload: WorkerReadinessResponse;
+}
+
+const resolveWorkerReadiness = (
+  maybeReadiness: Option.Option<WorkerConnectorReadinessConfig>,
+  expectedRpcPath: string,
+): Option.Option<ResolvedWorkerReadiness> =>
+  Option.map(maybeReadiness, (config) => {
+    const path = Option.getOrElse(Option.fromUndefinedOr(config.path), () => WORKER_CONNECTOR_READINESS_PATH);
+    if (!isValidWorkerReadinessPath(path)) {
+      throw new Error(`invalid worker readiness path ${JSON.stringify(path)}`);
+    }
+    if (path === expectedRpcPath) {
+      throw new Error(`worker readiness path ${JSON.stringify(path)} must not collide with RPC path ${JSON.stringify(expectedRpcPath)}`);
+    }
+    const payload = encodeWorkerReadinessResponse(decodeWorkerReadinessResponse({ ok: true, version: config.version, connector: config.connector }));
+    return { path, payload };
+  });
+
 /**
  * Wraps a {@link ConnectorWorkerDispatcher} behind an internal Service Binding HTTP `POST /rpc` handler ready for
- * Cloudflare Worker `export default { fetch }`.
+ * Cloudflare Worker `export default { fetch }`, with an optional secret-free readiness/version probe endpoint.
  */
 export function createWorkerConnectorFetchHandler(
   dispatcher: ConnectorWorkerDispatcher,
@@ -1061,18 +1106,29 @@ export function createWorkerConnectorFetchHandler(
 ): (request: Request) => Promise<Response> {
   const expectedPath = Option.getOrElse(Option.fromUndefinedOr(deps.expectedPath), () => WORKER_CONNECTOR_RPC_PATH);
   const maxBodyBytes = Option.getOrElse(Option.fromUndefinedOr(deps.maxBodyBytes), () => WORKER_CONNECTOR_DEFAULT_MAX_BODY_BYTES);
+  const maybeReadiness = resolveWorkerReadiness(Option.fromUndefinedOr(deps.readiness), expectedPath);
 
   return async (request: Request): Promise<Response> => {
-    if (request.method.toUpperCase() !== "POST") {
-      return jsonResponse(405, { error: "method_not_allowed" }, { Allow: "POST" });
-    }
-
     const maybePathname = parseUrlPathname(request.url);
     if (Option.isNone(maybePathname)) {
       return jsonResponse(400, { error: "invalid_url" });
     }
-    if (maybePathname.value !== expectedPath) {
+    const pathname = maybePathname.value;
+    const method = request.method.toUpperCase();
+
+    if (Option.isSome(maybeReadiness) && pathname === maybeReadiness.value.path) {
+      if (method !== "GET" && method !== "POST") {
+        return jsonResponse(405, { error: "method_not_allowed" }, { Allow: "GET, POST" });
+      }
+      return jsonResponse(200, maybeReadiness.value.payload, { "Cache-Control": "no-store" });
+    }
+
+    if (pathname !== expectedPath) {
       return jsonResponse(404, { error: "not_found" });
+    }
+
+    if (method !== "POST") {
+      return jsonResponse(405, { error: "method_not_allowed" }, { Allow: "POST" });
     }
 
     if (!isJsonContentType(request.headers)) {

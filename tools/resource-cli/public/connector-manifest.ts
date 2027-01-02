@@ -1,5 +1,12 @@
 import { Array as Arr, Option, Predicate, Record, Result, Schema, pipe } from "effect";
-import { CANONICAL_TYPE_PATTERN, sitePageUrl, validateWebhookIngressDescriptor, WebhookIngressDescriptorSchema } from "jive-abstract-connector";
+import {
+  CANONICAL_TYPE_PATTERN,
+  OptionalConnectorRuntimeFields,
+  sitePageUrl,
+  validateConnectorRuntimeConsistency,
+  validateWebhookIngressDescriptor,
+  WebhookIngressDescriptorSchema,
+} from "jive-abstract-connector";
 import { CLIENT_ENTRYPOINT, COMPONENT_CONFIG_FILE } from "../common/constants";
 
 /**
@@ -29,7 +36,8 @@ export const ConnectorManifestSchema = Schema.Struct({
   environment: Schema.Array(VariableName),
   /** Optional validated secret-free webhook ingress contract declared by the connector's identity. */
   webhookIngress: Schema.optionalKey(WebhookIngressDescriptorSchema),
-});
+  ...OptionalConnectorRuntimeFields.fields,
+}).check(Schema.makeFilter(validateConnectorRuntimeConsistency));
 export type ConnectorManifest = typeof ConnectorManifestSchema.Type;
 
 const ConnectorInputSchema = Schema.Struct({
