@@ -3,6 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { v } from "convex/values";
 import { Effect, Option, Schema } from "effect";
 import { defineProvider, defineResourceType, segmentedId } from "jive-abstract-resource-provider";
+import { query, startBackend } from "../../../testing/backend";
+import { ISSUE_TRACKERS, REPOSITORIES, sampleHost } from "../../../testing/sample/system";
 import { isRefused } from "../answers";
 import { bindingOf, REFRESH_BEFORE_MS, type CredentialOperations, type RefreshTiming } from "../core-engine";
 import type { ConnectorIdentity } from "../declaration";
@@ -22,6 +24,7 @@ import {
   encodeRpcCallContext,
   GATEWAY_NO_CONNECTION_REFUSAL,
   GATEWAY_PROTOCOL_VERSION,
+  GATEWAY_STRICT_PARSE_OPTIONS,
   type ConnectionProjectionDelta,
   type ConnectorRpcOutcome,
   type RpcCallContext,
@@ -361,6 +364,7 @@ const SchemaResultShape = Schema.Struct({
 const OptionIdArrayShape = Schema.Array(Schema.Struct({ id: Schema.String }));
 
 async function createEndToEndHarness(options: {
+  readonly maybeProvider: Option.Option<typeof sampleGitProvider | typeof sampleHost>;
   readonly initialToken: SampleToken;
   readonly maybeExpiresAt: Option.Option<number>;
   readonly refreshable: boolean;
@@ -371,6 +375,7 @@ async function createEndToEndHarness(options: {
   readonly useServiceBinding: boolean;
 }) {
   const nowMs = BASE_TIME_MS;
+  const provider = Option.getOrElse(options.maybeProvider, () => sampleGitProvider);
   const { sqlite, db } = createSqliteWorkerDb();
   const sealedInitial = await sealLegacyBlob(ORG_A_SLUG, options.initialToken);
   const initialRow: StoredConnectionRow = {
@@ -386,7 +391,7 @@ async function createEndToEndHarness(options: {
     refreshable: options.refreshable,
     shared: false,
     connectedAt: BASE_TIME_MS - 60_000,
-    maybeResources: Option.some([{ provider: "git-host", resourceType: "repository" }]),
+    maybeResources: Option.some([{ provider: provider.kind, resourceType: "repository" }]),
     signInExpired: false,
     metadata: { accountLogin: "octocat" },
   };
@@ -436,7 +441,7 @@ async function createEndToEndHarness(options: {
   const definition: WorkerConnectorDefinition<SampleToken> = {
     mode: "external",
     system: CONNECTOR_SLUG,
-    providers: [sampleGitProvider],
+    providers: [provider],
     declaration: SAMPLE_DECLARATION,
     credentials,
     issue: ({ token }) => {
@@ -567,7 +572,7 @@ async function createEndToEndHarness(options: {
             account: { id: "12345", name: "octocat" },
             method: Option.some("personal-account"),
             reach: ["acme"],
-            resources: [{ provider: "git-host", resourceType: "repository" }],
+            resources: [{ provider: provider.kind, resourceType: "repository" }],
             status: { _tag: "SignInExpired" },
             setup: [],
             connectedAt: BASE_TIME_MS - 60_000,
@@ -660,9 +665,25 @@ const ORG_C_SIGNING_KEY: GatewaySigningKey = { keyId: "org-c-k1", scheme: "hmac-
 const INITIAL_TOKEN: SampleToken = { accessToken: "gho_initial_secret_token_alpha", deployToken: "ghs_scoped_deploy_token_beta" };
 const REFRESHED_TOKEN: SampleToken = { accessToken: "gho_fresh_secret_token_gamma", deployToken: "ghs_fresh_deploy_token_delta" };
 
+const typesRequest = {
+  orgUuid: ORG_A_UUID,
+  signingKey: ORG_A_SIGNING_KEY,
+  nonce: "nonce-e2e-meta-types-001",
+  timestampMs: BASE_TIME_MS,
+  body: {
+    version: GATEWAY_PROTOCOL_VERSION,
+    requestId: "req-types",
+    connector: CONNECTOR_SLUG,
+    organization: ORG_A_UUID,
+    target: { kind: "connection", action: "types" },
+    args: {},
+  },
+};
+
 describe("defineWorkerConnector end-to-end Gateway <-> Worker integration", () => {
   test("1. signed Org -> Gateway -> resource:get opens legacy AAD [organizationSlug, system] with 0 refresh-lock calls", async () => {
     const harness = await createEndToEndHarness({
+      maybeProvider: Option.none(),
       initialToken: INITIAL_TOKEN,
       maybeExpiresAt: Option.some(BASE_TIME_MS + 3_600_000),
       refreshable: true,
@@ -710,6 +731,7 @@ describe("defineWorkerConnector end-to-end Gateway <-> Worker integration", () =
 
   test("2. expired token refresh through Gateway acquires single-flight DO lock, CAS-reseals SQLite, and returns fresh result", async () => {
     const harness = await createEndToEndHarness({
+      maybeProvider: Option.none(),
       initialToken: INITIAL_TOKEN,
       maybeExpiresAt: Option.some(BASE_TIME_MS + REFRESH_BEFORE_MS - 1_000),
       refreshable: true,
@@ -782,6 +804,7 @@ describe("defineWorkerConnector end-to-end Gateway <-> Worker integration", () =
 
   test("3. SignInExpired CAS-marks SQLite row expired, emits markSignInExpired side effect, and signs outbound callback", async () => {
     const harness = await createEndToEndHarness({
+      maybeProvider: Option.none(),
       initialToken: INITIAL_TOKEN,
       maybeExpiresAt: Option.none(),
       refreshable: false,
@@ -849,6 +872,7 @@ describe("defineWorkerConnector end-to-end Gateway <-> Worker integration", () =
 
   test("4. secret leak attempt in resource handler or failure message is scrubbed and refused before leaving Worker", async () => {
     const leakResultHarness = await createEndToEndHarness({
+      maybeProvider: Option.none(),
       initialToken: INITIAL_TOKEN,
       maybeExpiresAt: Option.none(),
       refreshable: false,
@@ -888,6 +912,7 @@ describe("defineWorkerConnector end-to-end Gateway <-> Worker integration", () =
     }
 
     const leakFailureHarness = await createEndToEndHarness({
+      maybeProvider: Option.none(),
       initialToken: INITIAL_TOKEN,
       maybeExpiresAt: Option.none(),
       refreshable: false,
@@ -929,6 +954,7 @@ describe("defineWorkerConnector end-to-end Gateway <-> Worker integration", () =
 
   test("5. cross-org isolation returns uniform GATEWAY_NO_CONNECTION_REFUSAL and never invokes upstream handler", async () => {
     const harness = await createEndToEndHarness({
+      maybeProvider: Option.none(),
       initialToken: INITIAL_TOKEN,
       maybeExpiresAt: Option.none(),
       refreshable: false,
@@ -994,8 +1020,49 @@ describe("defineWorkerConnector end-to-end Gateway <-> Worker integration", () =
     }
   });
 
+  test("signed Worker discovery preserves Convex connection.types and adds the provider's labels and descriptions", async () => {
+    const convexTypes = await startBackend({}).query(query("connection:types"), {});
+    const harness = await createEndToEndHarness({
+      maybeProvider: Option.some(sampleHost),
+      initialToken: INITIAL_TOKEN,
+      maybeExpiresAt: Option.none(),
+      refreshable: false,
+      getMode: "normal",
+      issueMode: "scoped_ok",
+      refreshedToken: REFRESHED_TOKEN,
+      emitProjectionOnSignInExpired: false,
+      useServiceBinding: true,
+    });
+    try {
+      const response = await harness.gatewayHandler(await signRpcRequest(typesRequest));
+      expect(response.status).toBe(200);
+      const reply = decodeGatewayRpcResponse(await response.json());
+      expect(reply.status).toBe("ok");
+      if (reply.status !== "ok") return;
+
+      const WorkerType = Schema.Struct({
+        provider: Schema.String,
+        resourceType: Schema.String,
+        permissions: Schema.Array(Schema.String),
+        label: Schema.String,
+        description: Schema.String,
+      });
+      const [repo, tracker] = Schema.decodeUnknownSync(Schema.Tuple([WorkerType, WorkerType]), GATEWAY_STRICT_PARSE_OPTIONS)(reply.result);
+      const { repository, issueTracker } = sampleHost.resourceTypes;
+      expectEqual(repo, { ...REPOSITORIES, permissions: repository.permissions, label: repository.label, description: repository.description });
+      expectEqual(tracker, { ...ISSUE_TRACKERS, permissions: issueTracker.permissions, label: issueTracker.label, description: issueTracker.description });
+      expectEqual(convexTypes, [
+        { provider: repo.provider, type: repo.resourceType, permissions: repo.permissions },
+        { provider: tracker.provider, type: tracker.resourceType, permissions: tracker.permissions },
+      ]);
+    } finally {
+      harness.sqlite.close();
+    }
+  });
+
   test("6. connection:schema, types, options, issue (allowScopedSecrets), and Service Binding HTTP /rpc round-trip", async () => {
     const harness = await createEndToEndHarness({
+      maybeProvider: Option.none(),
       initialToken: INITIAL_TOKEN,
       maybeExpiresAt: Option.none(),
       refreshable: false,
@@ -1034,20 +1101,7 @@ describe("defineWorkerConnector end-to-end Gateway <-> Worker integration", () =
       }
 
       // connection:types
-      const typesReq = await signRpcRequest({
-        orgUuid: ORG_A_UUID,
-        signingKey: ORG_A_SIGNING_KEY,
-        nonce: "nonce-e2e-meta-types-001",
-        timestampMs: BASE_TIME_MS,
-        body: {
-          version: GATEWAY_PROTOCOL_VERSION,
-          requestId: "req-types",
-          connector: CONNECTOR_SLUG,
-          organization: ORG_A_UUID,
-          target: { kind: "connection", action: "types" },
-          args: {},
-        },
-      });
+      const typesReq = await signRpcRequest(typesRequest);
       const typesHttp = await harness.gatewayHandler(typesReq);
       expect(typesHttp.status).toBe(200);
       const typesRes = decodeGatewayRpcResponse(await typesHttp.json());
@@ -1194,6 +1248,7 @@ describe("defineWorkerConnector end-to-end Gateway <-> Worker integration", () =
     const leakModes: ReadonlyArray<"leak_unlisted" | "leak_embedded"> = ["leak_unlisted", "leak_embedded"];
     for (const issueMode of leakModes) {
       const leakHarness = await createEndToEndHarness({
+        maybeProvider: Option.none(),
         initialToken: INITIAL_TOKEN,
         maybeExpiresAt: Option.none(),
         refreshable: false,
