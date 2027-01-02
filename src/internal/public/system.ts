@@ -30,7 +30,10 @@ export type ConnectorDataModel = DataModelFromSchemaDefinition<SchemaDefinition<
 export type SystemRequest = Infer<typeof systemRequest>;
 
 /** The outside system failed or refused. `message` says what, and never carries a credential. */
-export interface SystemFailure {
+/** On exchange, a declared refusal can delay the next device poll once, in whole milliseconds. */
+type OptionalRetryAfter = Schema.Struct<{ readonly retryAfterMs: Schema.optionalKey<Schema.Number> }>["Type"];
+
+export type SystemFailure = {
   readonly _tag: "SystemFailure";
   readonly message: string;
   /**
@@ -38,7 +41,7 @@ export interface SystemFailure {
    * `message`: the component can't know the token a system just issued, so it can't look for it there.
    */
   readonly maybeCode: Option.Option<string>;
-}
+} & OptionalRetryAfter;
 
 /**
  * The system said it no longer accepts this sign-in, so nothing works until a person signs in again. Only that answer is

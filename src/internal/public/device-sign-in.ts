@@ -13,6 +13,7 @@ import {
 } from "convex/server";
 import { v, type Infer } from "convex/values";
 import { Array as Arr, Data, Option, Predicate, Record, Struct } from "effect";
+import { isRetryAfterMs, retryAfterFields, retryAfterMs } from "./answers";
 import { DEFAULT_CONNECTION_OPTION_ID, isValidConnectionOptionId } from "./declaration";
 import { openCredential, sealCredential } from "./sealing";
 import type { SystemCtx } from "./system";
@@ -107,11 +108,12 @@ const claimAnswer = v.union(
   terminal,
 );
 const pollAnswer = v.union(pending, terminal);
+const retry = v.object({ status: v.literal("retry"), extraMs: v.number(), retryAfterMs });
 const finishArgs = v.object({
   owner: v.string(),
   requestId: v.string(),
   claimId: v.string(),
-  result: v.union(terminal, v.object({ status: v.literal("retry"), extraMs: v.number() })),
+  result: v.union(terminal, retry),
 });
 
 export interface DeviceCodeGrant {
@@ -140,7 +142,8 @@ export type DeviceSignInAttempt =
   | { readonly status: "denied"; readonly reason: string }
   | { readonly status: "expired" }
   | Infer<typeof refused>
-  | { readonly status: "retry"; readonly extraMs: number };
+  /** A valid retryAfterMs applies once. Otherwise extraMs increases the interval for all subsequent polls. */
+  | Readonly<Infer<typeof retry>>;
 
 /**
  * The pages a sign-in may send a person to. Each origin is HTTPS and carries no user or password, and a page on any other
@@ -267,12 +270,21 @@ const newestOf = async (ctx: DatabaseCtx, owner: string) =>
 const requestOf = async (ctx: DatabaseCtx, owner: string, requestId: string) => Option.filter(await newestOf(ctx, owner), (row) => row.requestId === requestId);
 /** Whether a poll holds the sign-in now. */
 const isLocked = (state: Infer<typeof waiting>, now: number): boolean => Option.exists(Option.fromUndefinedOr(state.lockedUntil), (until) => until > now);
+// Bound the delay before adding it to the clock. Only expiry can be observed beyond the deadline.
+const nextPollAt = (now: number, delay: number, expiresAt: number) => now + Math.min(delay, expiresAt - now);
 const requestedOf = (row: DeviceRow): Array<ResourceTypeRef> => Option.getOrElse(Option.fromUndefinedOr(row.requested), () => []);
 const defaultUrlOf = (verification: DeviceVerification): Option.Option<string> =>
   DeviceVerification.$match(verification, { Page: ({ url }) => Option.some(url), Origins: ({ maybeDefaultUrl }) => maybeDefaultUrl });
 /** An attempt as `finishPoll` takes it and the row keeps it: a field that is none is left out. */
 const attemptOnWire = (attempt: DeviceSignInAttempt): Infer<typeof finishArgs>["result"] => {
-  if (attempt.status !== "connected") return attempt;
+  if (attempt.status === "retry") {
+    return {
+      ...Struct.pick(attempt, ["status", "extraMs"]),
+      ...Option.match(Option.fromUndefinedOr(attempt.retryAfterMs), { onNone: () => ({}), onSome: retryAfterFields }),
+    };
+  }
+  if (attempt.status === "refused" || attempt.status === "denied") return { status: attempt.status, reason: attempt.reason };
+  if (attempt.status === "expired") return expired;
   const { maybeConnectionId, maybePreviousNotEnded } = attempt;
   return {
     ...Struct.pick(attempt, ["status", "account"]),
@@ -457,7 +469,7 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
       const now = Date.now();
       if (Option.isNone(maybeRow) || maybeRow.value.state.status !== "starting" || expiresAt <= now) return unavailable;
       const row = maybeRow.value;
-      const state = { status: "waiting" as const, ...grant, pollAt: now + grant.intervalMs };
+      const state = { status: "waiting" as const, ...grant, pollAt: nextPollAt(now, grant.intervalMs, expiresAt) };
       const maybeShown = instructions({ ...row, expiresAt }, state, now);
       if (Option.isNone(maybeShown)) return unavailable;
       await ctx.db.patch(row._id, { expiresAt, state });
@@ -524,7 +536,7 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
         return { status: "pending" as const, pollAfterMs: Math.max(1000, state.pollAt - now) };
       }
       await ctx.db.patch(row._id, {
-        state: { ...state, pollAt: now + state.intervalMs, claim: claimId, lockedUntil: now + POLL_LEASE_MS },
+        state: { ...state, pollAt: nextPollAt(now, state.intervalMs, row.expiresAt), claim: claimId, lockedUntil: now + POLL_LEASE_MS },
       });
       return {
         status: "claimed" as const,
@@ -551,9 +563,13 @@ export function defineDeviceSignIn(input: DeviceSignInOptions) {
         await ctx.db.patch(row._id, { state: { status: "finished", result: terminalResult } });
         return terminalResult;
       }
-      const intervalMs = row.state.intervalMs + result.extraMs;
-      await ctx.db.patch(row._id, { state: { ...Struct.omit(row.state, ["claim", "lockedUntil"]), intervalMs, pollAt: now + intervalMs } });
-      return { status: "pending" as const, pollAfterMs: intervalMs };
+      const base = row.state.intervalMs;
+      const maybeDelay = Option.filter(Option.fromUndefinedOr(result.retryAfterMs), isRetryAfterMs);
+      const hinted = Option.isSome(maybeDelay);
+      const intervalMs = !hinted && result.extraMs > 0 ? base + Math.min(result.extraMs, Number.MAX_SAFE_INTEGER - base) : base;
+      const pollAt = nextPollAt(now, Option.match(maybeDelay, { onNone: () => intervalMs, onSome: (delay) => Math.max(base, delay) }), row.expiresAt);
+      await ctx.db.patch(row._id, { state: { ...Struct.omit(row.state, ["claim", "lockedUntil"]), intervalMs, pollAt } });
+      return { status: "pending" as const, pollAfterMs: pollAt - now };
     },
   });
 

@@ -1,11 +1,13 @@
 import type { DataModelFromSchemaDefinition, FunctionReference, RegisteredAction, RegisteredMutation, RegisteredQuery, SchemaDefinition } from "convex/server";
 import type { Infer, ObjectType, VLiteral, VNull, VObject, VRecord, VString, v } from "convex/values";
-import type { Effect } from "effect";
+import type { Effect, Schema } from "effect";
 import type { ComponentApi as TemplateComponentApi } from "../../template/src/component/_generated/component";
+import type { connectShared } from "../../testing/sample/connection";
 import type { sampleHost } from "../../testing/sample/system";
 import type {
   ConnectorComponentApi,
   ConnectorConnectionApi,
+  DeviceSignInAttempt,
   LocalConnectorSystem,
   LocalSystemResource,
   OnName,
@@ -14,6 +16,7 @@ import type {
   SETUP_DEFAULTS,
   SystemCall,
   SystemError,
+  SystemFailure,
   SystemLocalCall,
   SystemMutationCall,
   SystemPasskeyApproval,
@@ -89,6 +92,19 @@ export type TemplateMatchesConnectorConnectionApi = Check<
     { [Name in AddedConnectionFunctions]: Equal<TemplateComponentApi<"resource">["connection"][Name], ConnectorConnectionApi<"resource">[Name]> },
     { [Name in AddedConnectionFunctions]: true }
   >
+>;
+type ConnectRefusal = Extract<TemplateComponentApi<"resource">["connection"]["connect"]["_returnType"], { status: "refused" }>;
+type DeviceRetry = Extract<DeviceSignInAttempt, { status: "retry" }>;
+type Flatten<T> = { [K in keyof T]: T[K] };
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+type OptionalDelay = Schema.Struct<{ readonly retryAfterMs: Schema.optionalKey<Schema.Number> }>["Type"];
+export type ExchangeDelayIsOptional = Check<Equal<Pick<SystemFailure, "retryAfterMs">, OptionalDelay>>;
+export type ConnectDelayIsOptional = Check<Equal<ConnectRefusal, Flatten<{ status: "refused"; reason: string } & Mutable<OptionalDelay>>>>;
+type SharedReply = typeof connectShared extends RegisteredAction<"public", infer _Args, infer Reply> ? Awaited<Reply> : never;
+export type SharedRefusalMatchesConnect = Check<Equal<Extract<SharedReply, { status: "refused" }>, ConnectRefusal>>;
+export type RetryStillRequiresExtraMs = Check<Equal<DeviceRetry, Flatten<{ readonly status: "retry"; readonly extraMs: number } & OptionalDelay>>>;
+export type ImportRefusalIsUnchanged = Check<
+  Equal<Extract<ConnectorConnectionApi<"resource">["importSealed"]["_returnType"], { status: "refused" }>, RefusedResult>
 >;
 export type SetupStepsIsOptionalOnConnectorConnectionApi = Check<
   Record<never, never> extends Pick<ConnectorConnectionApi<"resource">, "setupSteps"> ? true : false

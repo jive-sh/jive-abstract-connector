@@ -60,12 +60,25 @@ import {
   type SetupStepState,
   type StartSetupStepArgs,
 } from "./account";
-import { answered, conforms, inDeclaredWords, inItsWords, isRefused, refusedBecause, runLocalSystem, runSystem, type NotRan, type Refused } from "./answers";
+import {
+  answered,
+  conforms,
+  exchangeRefusal,
+  inDeclaredWords,
+  inItsWords,
+  isRefused,
+  refusedBecause,
+  runLocalSystem,
+  runSystem,
+  type NotRan,
+  type Refused,
+} from "./answers";
 import { DEFAULT_CONNECTION_OPTION_ID, validateConnectionOptions, type ConnectorConnectionOption } from "./declaration";
 import {
   clearGrantsArgs,
   clearGrantsResult,
   connectionConnectArgs,
+  connectionConnectResult,
   connectionImportArgs,
   connectionIssueArgs,
   connectionRequestArgs,
@@ -1015,7 +1028,7 @@ function buildConnector<
     // The key is tried first: a credential issued and then not sealed would stay valid with nothing holding it.
     const tried = await sealedFor(args.organization, "");
     if (typeof tried === "string") return refusedBecause(SEALING_REASONS[tried]);
-    const ran = await runSystem("connecting", inDeclaredWords("connecting", refusals), () =>
+    const ran = await runSystem("connecting", exchangeRefusal(refusals), () =>
       system.exchange({ blob: args.blob, requested, organization: args.organization, maybeMethod: Option.fromUndefinedOr(args.method) }),
     );
     if (!ran.ok) return ran.refusal;
@@ -1184,8 +1197,8 @@ function buildConnector<
     /** Exchanges and seals the sign-in for one organization. */
     connect: action({
       args: connectionConnectArgs.fields,
-      returns: v.union(connected, refused),
-      handler: async (ctx, args) => {
+      returns: connectionConnectResult,
+      handler: async (ctx, args): Promise<Infer<typeof connectionConnectResult>> => {
         const maybeReach = parsedReach(args.reach);
         if (Option.isNone(maybeReach)) return refusedBecause("the connection's reach is empty or isn't a list of names");
         return await connect(ctx, { ...args, reach: maybeReach.value, maybeUses: Option.none() });
@@ -1194,8 +1207,8 @@ function buildConnector<
     /** One sign-in for an account, serving only the organizations and reach the installing app authorizes. */
     connectShared: action({
       args: { owner: v.string(), uses: v.array(connectionUse), ...Struct.pick(connectionConnectArgs.fields, ["blob", "requested", "method"]) },
-      returns: v.union(connected, refused),
-      handler: async (ctx, args) => {
+      returns: connectionConnectResult,
+      handler: async (ctx, args): Promise<Infer<typeof connectionConnectResult>> => {
         const uses = usesOf(args.uses);
         if (isRefused(uses)) return uses;
         if (!args.owner) return refusedBecause("the sign-in needs an owner and at least one organization");

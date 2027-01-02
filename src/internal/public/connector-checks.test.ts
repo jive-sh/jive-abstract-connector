@@ -21,6 +21,7 @@ import {
   behaviour,
   blobOf,
   calls,
+  codedFailure,
   ending,
   exchanges,
   failure,
@@ -250,6 +251,39 @@ describe("what a sign-in requests", () => {
       Effect.succeed({ account: { id: "a", name: "A" }, credential: lasting(sampleToken), covers: [{ provider: "other-host", resourceType: "repository" }] });
     expect(await on.signIn("lasting", {})).toEqual(refusedFor("the credential sample issued doesn't cover Repositories"));
     expect(names()).toEqual([`end ${sampleToken}`]);
+  });
+});
+
+describe("exchange retry delays", () => {
+  const declared = refusedFor("connecting failed: the account refused the credential");
+  const upstream = {
+    ...codedFailure("private upstream message", "refused"),
+    headers: { "Retry-After": "private header" },
+  };
+
+  test.each([
+    { name: "zero", hint: { retryAfterMs: 0 }, expected: { ...declared, retryAfterMs: 0 } },
+    { name: "milliseconds", hint: { retryAfterMs: 3750 }, expected: { ...declared, retryAfterMs: 3750 } },
+    { name: "the largest safe integer", hint: { retryAfterMs: Number.MAX_SAFE_INTEGER }, expected: { ...declared, retryAfterMs: Number.MAX_SAFE_INTEGER } },
+    { name: "no hint", hint: {}, expected: declared },
+    { name: "a negative delay", hint: { retryAfterMs: -1 }, expected: declared },
+    { name: "a fractional delay", hint: { retryAfterMs: 1000.5 }, expected: declared },
+    { name: "an unsafe integer", hint: { retryAfterMs: Number.MAX_SAFE_INTEGER + 1 }, expected: declared },
+    { name: "NaN", hint: { retryAfterMs: Number.NaN }, expected: declared },
+    { name: "infinity", hint: { retryAfterMs: Number.POSITIVE_INFINITY }, expected: declared },
+    { name: "an undeclared code", hint: { maybeCode: Option.some("private code"), retryAfterMs: 3750 }, expected: refusedFor("connecting failed") },
+    { name: "no code", hint: { maybeCode: Option.none<string>(), retryAfterMs: 3750 }, expected: refusedFor("connecting failed") },
+  ])("connect and connectShared return only declared fields for $name", async ({ hint, expected }) => {
+    behaviour.exchange = () => Effect.fail({ ...upstream, ...hint });
+    expect(await on.signIn("device", {})).toEqual(expected);
+    expect(await on.share("device", [{ organization: ORGANIZATION, reach: ["acme"] }], "owner")).toEqual(expected);
+    expect(await on.connections()).toEqual([]);
+  });
+
+  test("a refresh refusal keeps its original shape even with a delay", async () => {
+    const id = await on.connect("expiring");
+    behaviour.refresh = () => Effect.fail({ ...upstream, retryAfterMs: 3750 });
+    expect(await on.get(id)).toEqual(refusedFor("refreshing the sign-in failed: the account refused the credential"));
   });
 });
 

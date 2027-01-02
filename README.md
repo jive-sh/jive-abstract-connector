@@ -306,9 +306,9 @@ that DER, or answers none for any other length.
 
 ### What may be absent
 
-A value a connector may not have, or may not be given, is an Effect
-[`Option`](https://effect.website/docs/data-types/option/), under a name that starts with `maybe`. The component turns
-each into the `null` or the left-out field that its Convex functions store and answer with.
+Represent an absent value with an Effect [`Option`](https://effect.website/docs/data-types/option/) under a
+name that starts with `maybe`. The component turns each into `null` or omits the field in Convex. The device sign-in
+delay `retryAfterMs` is an optional number. Omit it when the system gives no delay.
 
 | Where | Field | None means |
 | --- | --- | --- |
@@ -367,6 +367,18 @@ reservation is cancelled. `approve` exchanges the device code and answers how th
 sign-in initiation probe. Individual methods may optionally set `auditProbe: { inputs: { ... } }` to supply probe inputs
 (beyond default `Choice` inputs read from `ConnectorIdentity`) or `auditProbe: { skip: "<reason>" }` only for methods
 that require deployment-time secrets unavailable during audit.
+
+If an exchange fails with a `Retry-After` header, parse it in the connector. Set `retryAfterMs` on the `SystemFailure`
+from `system.exchange` to a nonnegative safe integer in milliseconds, including zero. When `maybeCode` names a
+declared refusal, `connection.connect` and `connection.connectShared` return its reason and any valid delay.
+Without a matching code they return `connecting failed` and omit the delay. Neither action forwards the raw
+header or the system's error message.
+
+When you retry in `approve`, pass the delay along with the required `extraMs`. For example, with a five-second
+interval, `{ status: "retry", extraMs: 5000, retryAfterMs: 12000 }` delays the next poll by twelve seconds. The
+interval stays at five seconds. A valid delay applies only to the next poll. The component waits for the longer of
+the interval and the delay. If `retryAfterMs` is missing or invalid, the component adds `extraMs` to the interval
+for this and subsequent polls. Neither form of retry extends the grant's expiry.
 
 A server that shows a person each step of a sign-in encodes its replies with `ConnectorSignInResultSchema`, and the app
 decodes them with it.

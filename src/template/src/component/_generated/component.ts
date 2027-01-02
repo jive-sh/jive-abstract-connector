@@ -68,7 +68,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             previousNotEnded?: string;
             status: "connected";
           }
-        | { reason: string; status: "refused" },
+        | { reason: string; retryAfterMs?: number; status: "refused" },
         Name
       >;
       disconnect: FunctionReference<

@@ -1,4 +1,4 @@
-import type { GenericValidator, Infer, PropertyValidators } from "convex/values";
+import { v, type GenericValidator, type Infer, type PropertyValidators } from "convex/values";
 import { Effect, Option, Predicate, Record, Result } from "effect";
 import type { refused } from "jive-abstract-resource-provider";
 import type { SystemError, SystemFailure } from "./system";
@@ -101,13 +101,21 @@ export interface NotRan {
 /** What running a system's code came to. A value is told apart from a refusal by this, never by its own form. */
 export type Ran<A> = { readonly ok: true; readonly value: A } | NotRan;
 
-const notRan = (reason: string): NotRan => ({ ok: false, refusal: refusedBecause(reason), signInExpired: false });
+const notRan = (explanation: string | Refused): NotRan => ({
+  ok: false,
+  refusal: typeof explanation === "string" ? refusedBecause(explanation) : explanation,
+  signInExpired: false,
+});
 
 /**
  * Runs a system's code at the function's boundary. What it fails with becomes a refusal in the words `explain` gives;
  * what it throws, a call that takes too long, and an expired sign-in become fixed words.
  */
-export async function runSystem<A>(doing: string, explain: (failure: SystemFailure) => string, build: () => Effect.Effect<A, SystemError>): Promise<Ran<A>> {
+export async function runSystem<A>(
+  doing: string,
+  explain: (failure: SystemFailure) => string | Refused,
+  build: () => Effect.Effect<A, SystemError>,
+): Promise<Ran<A>> {
   try {
     const result = await Effect.runPromise(Effect.result(Effect.timeoutOption(Effect.suspend(build), SYSTEM_TIMEOUT)));
     if (Result.isFailure(result)) {
@@ -151,17 +159,35 @@ export const inItsWords =
   ({ message }: SystemFailure): string =>
     typeof message !== "string" || carries(message, secrets) ? `${doing} failed` : message;
 
+const declaredReason = (doing: string, refusals: Readonly<Record<string, string>>, { maybeCode }: SystemFailure) =>
+  Option.map(
+    Option.flatMap(maybeCode, (code) => Record.get(refusals, code)),
+    (reason) => `${doing} failed: ${reason}`,
+  );
+
 /** One of the connector's declared reasons, or none: for a call that makes a credential the component doesn't know yet. */
 export const inDeclaredWords =
   (doing: string, refusals: Readonly<Record<string, string>>) =>
-  ({ maybeCode }: SystemFailure): string =>
-    Option.match(
-      Option.flatMap(maybeCode, (code) => Record.get(refusals, code)),
-      {
-        onNone: () => `${doing} failed`,
-        onSome: (reason) => `${doing} failed: ${reason}`,
-      },
-    );
+  (failure: SystemFailure): string =>
+    Option.getOrElse(declaredReason(doing, refusals, failure), () => `${doing} failed`);
+
+export const retryAfterMs = v.optional(v.number());
+
+export const isRetryAfterMs = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+export const retryAfterFields = (value: unknown): Pick<SystemFailure, "retryAfterMs"> => (isRetryAfterMs(value) ? { retryAfterMs: value } : {});
+
+/** Only a refusal the connector declared can give the device adapter a delay. */
+export function exchangeRefusal(refusals: Readonly<Record<string, string>>): (failure: SystemFailure) => Refused {
+  return (failure) =>
+    Option.match(declaredReason("connecting", refusals, failure), {
+      onNone: () => refusedBecause("connecting failed"),
+      onSome: (reason) => ({
+        ...refusedBecause(reason),
+        ...Option.match(Option.fromUndefinedOr(failure.retryAfterMs), { onNone: () => ({}), onSome: retryAfterFields }),
+      }),
+    });
+}
 
 interface ScopedSecrets {
   readonly names: ReadonlyArray<string>;

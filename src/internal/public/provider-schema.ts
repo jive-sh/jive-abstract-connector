@@ -2,6 +2,7 @@ import type { DefaultFunctionArgs, FunctionReference } from "convex/server";
 import { v, type Infer } from "convex/values";
 import { Option, Predicate, Record, Result, Schema } from "effect";
 import {
+  connected,
   connection,
   credentialRequest,
   ensuredOf,
@@ -35,6 +36,7 @@ import {
   type TypesOf,
 } from "jive-abstract-resource-provider";
 import type { completeSetupStepArgs, connectedAccount, PollSetupStepArgs, setupStepAnswer, SetupStepFlowAnswer, StartSetupStepArgs } from "./account";
+import { retryAfterMs } from "./answers";
 import type { ConnectorConnectionOption } from "./declaration";
 import { setupStepAppliesToMethod, setupStepDescriptor, type SetupStepDescriptor } from "./setup-flow";
 import type { SetupStep } from "./system";
@@ -153,6 +155,8 @@ export const connectionConnectArgs = v.object({
   requested: v.array(resourceTypeRef),
   method: v.optional(v.string()),
 });
+
+export const connectionConnectResult = v.union(connected, v.object({ ...refused.fields, retryAfterMs }));
 
 export const connectionImportArgs = v.object({ ...importedConnection.fields, method: v.optional(v.string()) });
 
@@ -334,7 +338,7 @@ export type ConnectorConnectionApi<Name extends ComponentPath = ComponentPath> =
   "allow" | "issue" | "connect" | "importSealed" | "forOrganization" | "offers" | "request"
 > & {
   clearGrants: FunctionReference<"mutation", "internal", Infer<typeof clearGrantsArgs>, Infer<typeof clearGrantsResult>, Name>;
-  connect: FunctionReference<"action", "internal", Infer<typeof connectionConnectArgs>, ConnectionApi<Name>["connect"]["_returnType"], Name>;
+  connect: FunctionReference<"action", "internal", Infer<typeof connectionConnectArgs>, Infer<typeof connectionConnectResult>, Name>;
   importSealed: FunctionReference<"action", "internal", Infer<typeof connectionImportArgs>, ConnectionApi<Name>["importSealed"]["_returnType"], Name>;
   issue: FunctionReference<
     "action",
