@@ -354,6 +354,8 @@ describe("the published manifest", () => {
       compatibilityFlags: ["nodejs_compat"],
       entrypoint: "SampleConnectorWorker",
       readinessPath: "/internal/readiness",
+      allowedHosts: ["api.sample.example", "uploads.sample.example"],
+      allowsDynamicHost: false,
     };
 
     const legacyConvex = { identity: "sampleIdentity", component: "sample", environment: ["CONNECTION_KEY"] };
@@ -371,6 +373,10 @@ describe("the published manifest", () => {
     expect(Schema.is(ConnectorManifestSchema)({ ...legacyConvex, runtime: "convex-component", worker })).toBe(false);
     expect(Schema.is(ConnectorManifestSchema)({ ...legacyConvex, worker })).toBe(false);
     expect(Schema.is(ConnectorManifestSchema)({ ...legacyConvex, runtime: "cloudflare-worker", worker: { ...worker, readinessPath: "/rpc" } })).toBe(false);
+    for (const badHosts of [["*.sample.example"], ["https://api.sample.example"], ["localhost"], ["127.0.0.1"]]) {
+      const invalidWorker = { ...worker, allowedHosts: badHosts };
+      expect(Schema.is(ConnectorManifestSchema)({ ...legacyConvex, runtime: "cloudflare-worker", worker: invalidWorker })).toBe(false);
+    }
   });
 
   test.each([

@@ -1,20 +1,37 @@
 import { describe, expect, test } from "bun:test";
-import { Result, Schema } from "effect";
+import { Option, Result, Schema } from "effect";
 import {
+  allowedHostsOf,
+  allowsDynamicHostOf,
+  CONNECTOR_RELEASE_READINESS_STATUSES,
   CONNECTOR_RUNTIMES,
+  ConnectorReleaseReadinessMapSchema,
+  ConnectorReleaseReadinessSchema,
+  ConnectorReleaseReadinessStatusSchema,
   ConnectorRuntimeMetadataSchema,
   ConnectorRuntimeSchema,
   connectorRuntimeOf,
+  decodeConnectorReleaseReadiness,
+  decodeConnectorReleaseReadinessMap,
   decodeConnectorRuntimeMetadata,
   decodeWorkerBundleManifest,
   decodeWorkerReadinessResponse,
   DEFAULT_CONNECTOR_RUNTIME,
+  encodeConnectorReleaseReadiness,
+  encodeConnectorReleaseReadinessMap,
   encodeConnectorRuntimeMetadata,
   encodeWorkerBundleManifest,
   encodeWorkerReadinessResponse,
+  isConnectorReleaseReady,
+  isConnectorReleaseReadyInMap,
+  isHostAllowedForWorker,
+  isValidAllowedHost,
+  isValidConnectorReleaseVersion,
   isValidWorkerCompatibilityDate,
   isValidWorkerModulePath,
   isValidWorkerReadinessPath,
+  validateConnectorReleaseReadiness,
+  validateConnectorReleaseReadinessMap,
   validateConnectorRuntimeMetadata,
   validateWorkerBundleManifest,
   validateWorkerReadinessResponse,
@@ -23,6 +40,8 @@ import {
   workerBundleModulesOf,
   workerReadinessPathOf,
   WorkerReadinessResponseSchema,
+  type ConnectorReleaseReadiness,
+  type ConnectorReleaseReadinessMap,
   type WorkerBundleManifest,
 } from "./manifest";
 
@@ -201,6 +220,165 @@ describe("jive.connector.runtime and jive.connector.worker manifest schemas", ()
       { ok: true, version: "0.42.0" },
     ]) {
       expect(Result.isFailure(validateWorkerReadinessResponse(invalid))).toBe(true);
+    }
+  });
+
+  test("validates strict lowercase allowedHosts, allowsDynamicHost, and host policy helpers", () => {
+    for (const validHost of [
+      "api.github.com",
+      "uploads.github.com",
+      "oauth2.googleapis.com",
+      "registry.npmjs.org",
+      "my-tenant-1.atlassian.net",
+      "a.co",
+      "sub.xn--p1ai",
+    ]) {
+      expect(isValidAllowedHost(validHost)).toBe(true);
+    }
+
+    const longLabel = `${"a".repeat(64)}.example.com`;
+    const longHost = `${"a".repeat(50)}.${"b".repeat(50)}.${"c".repeat(50)}.${"d".repeat(50)}.${"e".repeat(50)}.com`;
+    for (const invalidHost of [
+      "",
+      "   ",
+      " api.github.com",
+      "api.github.com ",
+      "api.github.com\r\n",
+      "api.github.com\n",
+      "api.github.com\t",
+      "API.GITHUB.COM",
+      "Api.Github.Com",
+      "*.github.com",
+      "api.*.github.com",
+      "https://api.github.com",
+      "http://api.github.com",
+      "api.github.com/v1",
+      "api.github.com:443",
+      "user@api.github.com",
+      "api.github.com?foo=1",
+      "api.github.com#frag",
+      "localhost",
+      "api.localhost",
+      "printer.local",
+      "intranet",
+      "127.0.0.1",
+      "169.254.169.254",
+      "10.0.0.1",
+      "0.0.0.0",
+      "0x7f.0x0.0x0.0x1",
+      "2130706433",
+      "::1",
+      "[::1]",
+      ".api.github.com",
+      "api.github.com.",
+      "api..github.com",
+      "-api.github.com",
+      "api-.github.com",
+      "api_v1.github.com",
+      "api.github.c",
+      "api.github.123",
+      longLabel,
+      longHost,
+    ]) {
+      expect({ invalidHost, valid: isValidAllowedHost(invalidHost) }).toEqual({ invalidHost, valid: false });
+    }
+
+    // Defaults remain backward compatible when allowedHosts and allowsDynamicHost are omitted.
+    expect(allowedHostsOf(VALID_MINIMAL_WORKER)).toEqual([]);
+    expect(allowsDynamicHostOf(VALID_MINIMAL_WORKER)).toBe(false);
+
+    const staticWorker: WorkerBundleManifest = {
+      ...VALID_MINIMAL_WORKER,
+      allowedHosts: ["api.github.com", "uploads.github.com"],
+      allowsDynamicHost: false,
+    };
+    expect(validateWorkerBundleManifest(staticWorker)).toEqual(Result.succeed(staticWorker));
+    expect(allowedHostsOf(staticWorker)).toEqual(["api.github.com", "uploads.github.com"]);
+    expect(allowsDynamicHostOf(staticWorker)).toBe(false);
+    expect(isHostAllowedForWorker({ worker: staticWorker, host: "api.github.com", maybeDynamicHost: Option.none() })).toBe(true);
+    expect(isHostAllowedForWorker({ worker: staticWorker, host: "evil.example.com", maybeDynamicHost: Option.some("evil.example.com") })).toBe(false);
+
+    const dynamicWorker: WorkerBundleManifest = {
+      ...VALID_MINIMAL_WORKER,
+      connector: "jira",
+      allowedHosts: ["auth.atlassian.com"],
+      allowsDynamicHost: true,
+    };
+    expect(validateWorkerBundleManifest(dynamicWorker)).toEqual(Result.succeed(dynamicWorker));
+    expect(allowsDynamicHostOf(dynamicWorker)).toBe(true);
+    expect(isHostAllowedForWorker({ worker: dynamicWorker, host: "auth.atlassian.com", maybeDynamicHost: Option.none() })).toBe(true);
+    expect(isHostAllowedForWorker({ worker: dynamicWorker, host: "acme.atlassian.net", maybeDynamicHost: Option.some("acme.atlassian.net") })).toBe(true);
+    expect(isHostAllowedForWorker({ worker: dynamicWorker, host: "other.atlassian.net", maybeDynamicHost: Option.some("acme.atlassian.net") })).toBe(false);
+    expect(isHostAllowedForWorker({ worker: dynamicWorker, host: "127.0.0.1", maybeDynamicHost: Option.some("127.0.0.1") })).toBe(false);
+    expect(isHostAllowedForWorker({ worker: dynamicWorker, host: "localhost", maybeDynamicHost: Option.some("localhost") })).toBe(false);
+
+    // Reject duplicate and invalid allowedHosts inside WorkerBundleManifestSchema.
+    for (const badHosts of [["api.github.com", "api.github.com"], ["*.github.com"], ["https://api.github.com"], ["127.0.0.1"], ["localhost"]]) {
+      expect(Result.isFailure(validateWorkerBundleManifest({ ...VALID_MINIMAL_WORKER, allowedHosts: badHosts }))).toBe(true);
+    }
+  });
+
+  test("validates package-index ConnectorReleaseReadinessSchema and per-release readiness map helpers", () => {
+    expect(CONNECTOR_RELEASE_READINESS_STATUSES).toEqual(["pending", "ready", "failed"]);
+    expect(Schema.is(ConnectorReleaseReadinessStatusSchema)("pending")).toBe(true);
+    expect(Schema.is(ConnectorReleaseReadinessStatusSchema)("ready")).toBe(true);
+    expect(Schema.is(ConnectorReleaseReadinessStatusSchema)("failed")).toBe(true);
+    expect(Schema.is(ConnectorReleaseReadinessStatusSchema)("deployed")).toBe(false);
+
+    expect(isValidConnectorReleaseVersion("0.42.0")).toBe(true);
+    expect(isValidConnectorReleaseVersion("1.0.0-rc.1+build.7")).toBe(true);
+    for (const badVersion of ["", "   ", " 0.42.0", "0.42.0 ", "0.42.0\n", "0.42 0"]) {
+      expect(isValidConnectorReleaseVersion(badVersion)).toBe(false);
+    }
+
+    const pendingEntry: ConnectorReleaseReadiness = { connector: "github", version: "0.42.0", status: "pending" };
+    const readyEntry: ConnectorReleaseReadiness = { connector: "github", version: "0.42.0", status: "ready", updatedAt: 1_767_120_000_000 };
+    const failedEntry: ConnectorReleaseReadiness = {
+      connector: "github",
+      version: "0.42.1",
+      status: "failed",
+      reason: "bundle verification failed",
+      updatedAt: 1_767_120_100_000,
+    };
+
+    for (const validEntry of [pendingEntry, readyEntry, failedEntry]) {
+      expect(Schema.is(ConnectorReleaseReadinessSchema)(validEntry)).toBe(true);
+      expect(validateConnectorReleaseReadiness(validEntry)).toEqual(Result.succeed(validEntry));
+      expect(encodeConnectorReleaseReadiness(decodeConnectorReleaseReadiness(validEntry))).toEqual(validEntry);
+    }
+
+    expect(isConnectorReleaseReady(readyEntry, { connector: "github", version: "0.42.0" })).toBe(true);
+    expect(isConnectorReleaseReady(readyEntry, { connector: "github", version: "0.42.1" })).toBe(false);
+    expect(isConnectorReleaseReady(readyEntry, { connector: "npm", version: "0.42.0" })).toBe(false);
+    expect(isConnectorReleaseReady(pendingEntry, { connector: "github", version: "0.42.0" })).toBe(false);
+    expect(isConnectorReleaseReady(failedEntry, { connector: "github", version: "0.42.1" })).toBe(false);
+
+    const releaseMap: ConnectorReleaseReadinessMap = {
+      "0.42.0": readyEntry,
+      "0.42.1": failedEntry,
+      "0.43.0": { connector: "github", version: "0.43.0", status: "pending" },
+    };
+    expect(Schema.is(ConnectorReleaseReadinessMapSchema)(releaseMap)).toBe(true);
+    expect(validateConnectorReleaseReadinessMap(releaseMap)).toEqual(Result.succeed(releaseMap));
+    expect(encodeConnectorReleaseReadinessMap(decodeConnectorReleaseReadinessMap(releaseMap))).toEqual(releaseMap);
+    expect(isConnectorReleaseReadyInMap(releaseMap, { connector: "github", version: "0.42.0" })).toBe(true);
+    expect(isConnectorReleaseReadyInMap(releaseMap, { connector: "github", version: "0.42.1" })).toBe(false);
+    expect(isConnectorReleaseReadyInMap(releaseMap, { connector: "github", version: "0.43.0" })).toBe(false);
+    expect(isConnectorReleaseReadyInMap(releaseMap, { connector: "github", version: "0.99.0" })).toBe(false);
+
+    // Reject map key mismatch and invalid entries.
+    const mismatchedMap = { "0.42.0": { connector: "github", version: "0.42.1", status: "ready" } };
+    expect(Result.isFailure(validateConnectorReleaseReadinessMap(mismatchedMap))).toBe(true);
+
+    for (const invalidEntry of [
+      { connector: "GitHub", version: "0.42.0", status: "ready" },
+      { connector: "github", version: "", status: "ready" },
+      { connector: "github", version: "0.42.0 ", status: "ready" },
+      { connector: "github", version: "0.42.0", status: "unknown" },
+      { connector: "github", version: "0.42.0", status: "failed", reason: "   " },
+      { connector: "github", version: "0.42.0", status: "ready", updatedAt: -1 },
+    ]) {
+      expect(Result.isFailure(validateConnectorReleaseReadiness(invalidEntry))).toBe(true);
     }
   });
 });
