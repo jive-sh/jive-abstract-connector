@@ -68,8 +68,8 @@ export function peerFailures(input: {
     if (installed.name === name && (!atRoot || installed.version !== actual)) {
       failures.push(`${location} brings ${name}@${installed.version}, expected only root ${name}@${actual}`);
     }
-    for (const dependencies of [installed.peerDependencies, installed.dependencies]) {
-      const maybeRange = Option.flatMap(dependencies, Record.get(name));
+    for (const maybeDependencies of [installed.peerDependencies, installed.dependencies]) {
+      const maybeRange = Option.flatMap(maybeDependencies, Record.get(name));
       if (Option.isSome(maybeRange) && !Bun.semver.satisfies(actual, maybeRange.value)) {
         failures.push(`${location} needs ${name} ${maybeRange.value}, installed ${actual}`);
       }

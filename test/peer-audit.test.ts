@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { Schema } from "effect";
-import { HOST, Installed, WORKFLOW, fixtureAdapters, fixtureEnvironment, peerFailures, peerPlan, type Versions } from "../tools/resource-cli/modules/peer-audit/plan";
+import { Option, Schema } from "effect";
+import {
+  HOST,
+  Installed,
+  WORKFLOW,
+  fixtureAdapters,
+  fixtureEnvironment,
+  peerFailures,
+  peerPlan,
+  type Versions,
+} from "../tools/resource-cli/modules/peer-audit/plan";
 
 const ranges = { effect: "^4.1.7", convex: "^1.48.0" };
 
@@ -21,8 +30,8 @@ describe("the installed connector's runtime dependencies", () => {
       host: { effect: "4.1.7", convex: "1.51.0" },
     });
     const workflow = peerPlan({ ...ranges, [WORKFLOW]: "^7.2.0" }, {});
-    expect(workflow.minimum[WORKFLOW]).toBe("7.2.0");
-    expect(workflow.newest[WORKFLOW]).toBe("^7.2.0");
+    expect(Option.fromUndefinedOr(workflow.minimum[WORKFLOW])).toEqual(Option.some("7.2.0"));
+    expect(Option.fromUndefinedOr(workflow.newest[WORKFLOW])).toEqual(Option.some("^7.2.0"));
   });
 
   test("use the organization adapter for Effect 4.1.7 and leave newer installations independent", () => {

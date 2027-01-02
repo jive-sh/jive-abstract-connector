@@ -158,7 +158,10 @@ export function cicdCommands(abstract: ResourceAbstract) {
       const exampleApp = yield* resourceModules.ExampleApp;
       if (Option.contains(Record.get(currentEnvironment(), "GITHUB_ACTIONS"), "true")) {
         const peerAudit = yield* resourceModules.PeerAudit;
-        yield* withCiStepTiming("audit:peer-matrix", Effect.gen(() => peerAudit.check(packageJson)));
+        yield* withCiStepTiming(
+          "audit:peer-matrix",
+          Effect.gen(() => peerAudit.check(packageJson)),
+        );
       }
       const testSelection = yield* TestSelector;
       yield* withCiStepTiming(

@@ -35,6 +35,7 @@ export class ScaffoldImpl
         command: "bun",
         args: ["add", ...(abstract.dependency === "runtime" ? [] : ["--dev"]), abstract.abstractPackageName],
         cwd: directory,
+        extendEnv: true,
         env: {},
         purpose: `install ${abstract.abstractPackageName} and the new package's other dependencies`,
       });

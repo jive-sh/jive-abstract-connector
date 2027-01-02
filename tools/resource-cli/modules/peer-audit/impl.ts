@@ -11,16 +11,16 @@ import { Installed, fixtureAdapters, fixtureEnvironment, peerFailures, peerPlan,
 const TARBALL = "connector.tgz";
 const DIRECTORY = "node_modules";
 
-export class PeerAuditImpl
-  extends implementing(resourceModules.PeerAudit).uses(FileSystem.FileSystem, resourceModules.Process)
-  implements IPeerAudit
-{
+export class PeerAuditImpl extends implementing(resourceModules.PeerAudit).uses(FileSystem.FileSystem, resourceModules.Process) implements IPeerAudit {
   *check(pkg: PackageJson): EffectGen<void, string> {
     const fs = this.getDependency(FileSystem.FileSystem);
     const plan = peerPlan(Option.getOrElse(pkg.peerDependencies, () => ({})), Option.getOrElse(pkg.dependencies, () => ({})));
     if (plan.errors.length > 0) return yield* Effect.fail(plan.errors.join("\n"));
     yield* Effect.acquireUseRelease(
-      pipe(fs.makeTempDirectory({ prefix: "connector-peers-" }), Effect.mapError((error) => error.message)),
+      pipe(
+        fs.makeTempDirectory({ prefix: "connector-peers-" }),
+        Effect.mapError((error) => error.message),
+      ),
       (root) => Effect.gen(() => this.checkIn(root, pkg, plan)),
       (root) => pipe(fs.remove(root, { recursive: true, force: true }), Effect.orDie),
     );
@@ -83,7 +83,11 @@ export class PeerAuditImpl
       yield* this.io(
         fs.writeFileString(
           join(source, "connector-peer-client.test.ts"),
-          'import { test, expect } from "bun:test";\ntest("load source client", async () => { expect(Object.keys(await import("./src/client/index")).length).toBeGreaterThan(0); });\n',
+          [
+            'import { test, expect } from "bun:test";',
+            'test("load source client", async () => { expect(Object.keys(await import("./src/client/index")).length).toBeGreaterThan(0); });',
+            "",
+          ].join("\n"),
         ),
       );
       yield* this.run(source, ["test"], "run the full connector suite");
@@ -162,6 +166,9 @@ export class PeerAuditImpl
   }
 
   private *io<A>(operation: Effect.Effect<A, { readonly message: string }>): EffectGen<A, string> {
-    return yield* pipe(operation, Effect.mapError((error) => error.message));
+    return yield* pipe(
+      operation,
+      Effect.mapError((error) => error.message),
+    );
   }
 }

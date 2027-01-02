@@ -9,7 +9,7 @@ export class ProcessImpl extends implementing(resourceModules.Process).uses(Chil
     const spawner = this.getDependency(ChildProcessSpawner.ChildProcessSpawner);
     const command = ChildProcess.make(input.command, [...input.args], {
       cwd: input.cwd,
-      extendEnv: input.extendEnv ?? true,
+      extendEnv: input.extendEnv,
       env: { ...input.env },
       stdin: "ignore",
       stdout: "pipe",
