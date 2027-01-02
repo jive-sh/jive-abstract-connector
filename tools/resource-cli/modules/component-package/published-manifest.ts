@@ -1,6 +1,8 @@
 import { Option } from "effect";
+import { connectorRuntimeOf } from "jive-abstract-connector";
 import { CONNECTOR_MANIFEST_KEY, type ConnectorManifest } from "../../public/connector-manifest";
 import type { PackageJson } from "../../public/manifest";
+import { normalizeWorkerMainModule } from "./worker-bundle";
 
 function entry(path: string) {
   return { types: `./dist/${path}.d.ts`, default: `./dist/${path}.js` };
@@ -24,6 +26,13 @@ export function publishedManifestOf(input: {
   readonly connector: ConnectorManifest;
 }): Readonly<Record<string, unknown>> {
   const { packageJson } = input;
+  const workerFiles: ReadonlyArray<string> =
+    connectorRuntimeOf(input.connector) === "cloudflare-worker"
+      ? Option.match(Option.fromUndefinedOr(input.connector.worker), {
+          onNone: () => [],
+          onSome: (worker) => [normalizeWorkerMainModule(worker.mainModule)],
+        })
+      : [];
   return {
     name: packageJson.name,
     version: input.version,
@@ -38,7 +47,7 @@ export function publishedManifestOf(input: {
     // `convex.config.ts` imports `installed.ts`; Convex evaluates that config within one second. Without this, a
     // bundler keeps every module the entry re-exports, the component code behind them included.
     sideEffects: false,
-    files: ["dist", "src", ...input.rootFiles],
+    files: ["dist", ...workerFiles, "src", ...input.rootFiles],
     main: "./dist/client/index.js",
     types: "./dist/client/index.d.ts",
     exports: {

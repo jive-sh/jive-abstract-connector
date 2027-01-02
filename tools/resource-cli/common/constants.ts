@@ -7,6 +7,12 @@ export const COMPONENT_GENERATED_DIR = `${COMPONENT_DIR}/_generated`;
 export const CLIENT_ENTRYPOINT = "src/client/index.ts";
 /** A connector's connect code, which the Jive extension and app import: never part of the component. */
 export const CONNECT_ENTRYPOINT = "src/connect/index.ts";
+/** A Dynamic Worker connector's ESM source entrypoint bundled into `dist/worker.mjs`. */
+export const WORKER_ENTRYPOINT = "src/worker/index.ts";
+/** Alternative top-level Dynamic Worker ESM source entrypoint when `src/worker/index.ts` is absent. */
+export const WORKER_ENTRYPOINT_FALLBACK = "src/worker.ts";
+/** Package-relative path of the emitted self-contained Worker ESM bundle. */
+export const WORKER_BUNDLE_RELATIVE_PATH = "dist/worker.mjs";
 /** The Convex app that installs the component with `app.use`: its usage example and what audit pushes. */
 export const EXAMPLE_APP_DIR = "example/convex";
 

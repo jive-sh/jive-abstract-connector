@@ -4,6 +4,7 @@ import {
   OptionalConnectorRuntimeFields,
   sitePageUrl,
   validateConnectorRuntimeConsistency,
+  validateConnectorRuntimeMetadata,
   validateWebhookIngressDescriptor,
   WebhookIngressDescriptorSchema,
   WORKER_MANIFEST_STRICT_PARSE_OPTIONS,
@@ -117,7 +118,8 @@ const BaseConnectorIdentitySchema = Schema.Struct({
 export const ConnectorIdentitySchema = Schema.Struct({
   ...BaseConnectorIdentitySchema.fields,
   webhookIngress: Schema.optionalKey(WebhookIngressDescriptorSchema),
-});
+  ...OptionalConnectorRuntimeFields.fields,
+}).check(Schema.makeFilter(validateConnectorRuntimeConsistency));
 
 /**
  * Convex's analysis of a component definition (`definition.export()`, what Convex runs on every `convex.config.js` it
@@ -179,6 +181,21 @@ export const connectorManifestOf = (input: {
           ),
         )
       : Option.none();
+    const maybeRawRuntime = Predicate.isObject(identityValue) ? Option.flatMap(Record.get(identityValue, "runtime"), Option.fromUndefinedOr) : Option.none();
+    const maybeRawWorker = Predicate.isObject(identityValue) ? Option.flatMap(Record.get(identityValue, "worker"), Option.fromUndefinedOr) : Option.none();
+    const maybeRuntimeMetadata =
+      Option.isSome(maybeRawRuntime) || Option.isSome(maybeRawWorker)
+        ? Option.some(
+            yield* Result.mapError(
+              validateConnectorRuntimeMetadata({
+                ...Option.match(maybeRawRuntime, { onNone: () => ({}), onSome: (runtime) => ({ runtime }) }),
+                ...Option.match(maybeRawWorker, { onNone: () => ({}), onSome: (worker) => ({ worker }) }),
+                ...Option.match(maybeWebhookIngress, { onNone: () => ({}), onSome: (webhookIngress) => ({ webhookIngress }) }),
+              }),
+              (reason) => `Invalid runtime/worker manifest on ${identity}: ${reason}`,
+            ),
+          )
+        : Option.none();
     const analysis = yield* analysisOf(input.component);
     const declared = pipe(
       analysis.envVars,
@@ -190,6 +207,13 @@ export const connectorManifestOf = (input: {
       component: analysis.name,
       environment: declared,
       ...Option.match(maybeWebhookIngress, { onNone: () => ({}), onSome: (webhookIngress) => ({ webhookIngress }) }),
+      ...Option.match(maybeRuntimeMetadata, {
+        onNone: () => ({}),
+        onSome: (metadata) => ({
+          ...Option.match(Option.fromUndefinedOr(metadata.runtime), { onNone: () => ({}), onSome: (runtime) => ({ runtime }) }),
+          ...Option.match(Option.fromUndefinedOr(metadata.worker), { onNone: () => ({}), onSome: (worker) => ({ worker }) }),
+        }),
+      }),
     };
     return yield* Result.mapError(
       Schema.decodeUnknownResult(ConnectorManifestSchema, WORKER_MANIFEST_STRICT_PARSE_OPTIONS)(candidate),
