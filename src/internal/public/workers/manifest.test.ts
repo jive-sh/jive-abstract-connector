@@ -217,7 +217,7 @@ describe("jive.connector.runtime and jive.connector.worker Dynamic Workers manif
       expect(isValidAllowedHost(validPublicHost)).toBe(true);
     }
 
-    for (const validWildcard of ["*.example.com", "*.atlassian.net", "*.convex.cloud", "*.sub.example.com", "*.xn--p1ai"]) {
+    for (const validWildcard of ["*.example.com", "*.atlassian.net", "*.convex.cloud", "*.sub.example.com", "*.example.xn--p1ai"]) {
       expect(isValidPublicHostname(validWildcard)).toBe(false);
       expect(isValidAllowedHost(validWildcard)).toBe(true);
     }
@@ -240,6 +240,7 @@ describe("jive.connector.runtime and jive.connector.worker Dynamic Workers manif
       "*.com",
       "*.tld",
       "*.sh",
+      "*.xn--p1ai",
       "*.*.example.com",
       "a.*.example.com",
       "foo*.example.com",

@@ -40,6 +40,11 @@ const decodeRecordUnknown = Schema.decodeUnknownSync(Schema.Record(Schema.String
 const parseTestToken = (credential: SandboxCredentialInput): TestToken =>
   decodeTestToken(typeof credential === "string" ? parseJsonUnknown(credential) : credential);
 
+const readString = (record: Readonly<Record<string, unknown>>, key: string, fallback: string): string => {
+  const maybeValue = Option.filter(Record.get(record, key), (value): value is string => typeof value === "string");
+  return Option.getOrElse(maybeValue, () => fallback);
+};
+
 const hmacSha256Hex = async (secret: string, body: string): Promise<string> => {
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -83,7 +88,7 @@ const buildSampleConnector = () => {
     invoke: ({ token, operation, args }) => {
       observedInvocations.push(operation);
       if (operation === "repository.get") {
-        const id = Option.getOrElse(Option.filter(Record.get(args, "id"), (value): value is string => typeof value === "string"), () => "");
+        const id = readString(args, "id", "");
         return Effect.succeed({ id, fullName: id, tokenLength: token.accessToken.length });
       }
       if (operation === "repository.void") {
@@ -159,7 +164,7 @@ const buildSampleConnector = () => {
             return refusedBecause("invalid webhook signature");
           }
           const payload = decodeRecordUnknown(parseJsonUnknown(rawBody));
-          const mode = Option.getOrElse(Option.filter(Record.get(payload, "mode"), (value): value is string => typeof value === "string"), () => "event");
+          const mode = readString(payload, "mode", "event");
           if (mode === "ignore") {
             return { status: "ignored" as const, reason: "ping delivery ignored" };
           }
@@ -208,7 +213,7 @@ const buildSampleConnector = () => {
         }),
       }),
     continueFlow: ({ maybeContinuationToken, input }) => {
-      const action = Option.getOrElse(Option.filter(Record.get(input, "action"), (value): value is string => typeof value === "string"), () => "start");
+      const action = readString(input, "action", "start");
       if (Option.isNone(maybeContinuationToken) && action === "start") {
         return Effect.succeed({
           status: "continue" as const,
@@ -339,14 +344,12 @@ describe("zero-binding Dynamic Worker sandbox connector contract", () => {
     });
 
     // Structured object credentials work identically.
-    const objRes = await handler(
-      postJson(SANDBOX_INVOKE_PATH, {
-        credential: { accessToken: ACCESS_TOKEN, refreshToken: REFRESH_TOKEN },
-        operation: "repository.get",
-        args: { id: "acme/app" },
-      }),
-      EMPTY_ENV,
-    );
+    const objReq = postJson(SANDBOX_INVOKE_PATH, {
+      credential: { accessToken: ACCESS_TOKEN, refreshToken: REFRESH_TOKEN },
+      operation: "repository.get",
+      args: { id: "acme/app" },
+    });
+    const objRes = await handler(objReq, EMPTY_ENV);
     expect(objRes.status).toBe(200);
     expect(decodeSandboxInvokeResponse(await objRes.json())).toEqual({
       status: "ok",
@@ -446,10 +449,8 @@ describe("zero-binding Dynamic Worker sandbox connector contract", () => {
     }
 
     // Blank refreshed blob is refused.
-    const blankRes = await handler(
-      postJson(SANDBOX_REFRESH_PATH, { credential: JSON.stringify({ accessToken: ACCESS_TOKEN, refreshToken: "blank-blob-token" }) }),
-      EMPTY_ENV,
-    );
+    const blankCred = JSON.stringify({ accessToken: ACCESS_TOKEN, refreshToken: "blank-blob-token" });
+    const blankRes = await handler(postJson(SANDBOX_REFRESH_PATH, { credential: blankCred }), EMPTY_ENV);
     expect(decodeSandboxRefreshResponse(await blankRes.json())).toEqual({
       status: "refused",
       reason: "refreshing the credential gave an answer that can't be returned",
@@ -485,14 +486,12 @@ describe("zero-binding Dynamic Worker sandbox connector contract", () => {
     try {
       const validBody = JSON.stringify({ mode: "event", ref: "refs/heads/main" });
       const validSig = `sha256=${await hmacSha256Hex(WEBHOOK_SECRET, validBody)}`;
-      const okRes = await handler(
-        postJson(SANDBOX_EVENTS_RECEIVE_PATH, {
-          rawBody: validBody,
-          headers: { "x-hub-signature-256": validSig },
-          webhookSecret: WEBHOOK_SECRET,
-        }),
-        EMPTY_ENV,
-      );
+      const okReq = postJson(SANDBOX_EVENTS_RECEIVE_PATH, {
+        rawBody: validBody,
+        headers: { "x-hub-signature-256": validSig },
+        webhookSecret: WEBHOOK_SECRET,
+      });
+      const okRes = await handler(okReq, EMPTY_ENV);
       expect(okRes.status).toBe(200);
       expect(outboundCalls).toBe(0);
       expect(decodeSandboxEventsReceiveResponse(await okRes.json())).toEqual({
@@ -513,14 +512,12 @@ describe("zero-binding Dynamic Worker sandbox connector contract", () => {
       // Ignored delivery returns structured ignored without outbound traffic.
       const ignoreBody = JSON.stringify({ mode: "ignore" });
       const ignoreSig = `sha256=${await hmacSha256Hex(WEBHOOK_SECRET, ignoreBody)}`;
-      const ignoreRes = await handler(
-        postJson(SANDBOX_EVENTS_RECEIVE_PATH, {
-          rawBody: ignoreBody,
-          headers: { "x-hub-signature-256": ignoreSig },
-          webhookSecret: WEBHOOK_SECRET,
-        }),
-        EMPTY_ENV,
-      );
+      const ignoreReq = postJson(SANDBOX_EVENTS_RECEIVE_PATH, {
+        rawBody: ignoreBody,
+        headers: { "x-hub-signature-256": ignoreSig },
+        webhookSecret: WEBHOOK_SECRET,
+      });
+      const ignoreRes = await handler(ignoreReq, EMPTY_ENV);
       expect(decodeSandboxEventsReceiveResponse(await ignoreRes.json())).toEqual({
         status: "ignored",
         reason: "ping delivery ignored",
@@ -528,14 +525,12 @@ describe("zero-binding Dynamic Worker sandbox connector contract", () => {
       expect(outboundCalls).toBe(0);
 
       // Invalid signature is refused cleanly.
-      const badSigRes = await handler(
-        postJson(SANDBOX_EVENTS_RECEIVE_PATH, {
-          rawBody: validBody,
-          headers: { "x-hub-signature-256": "sha256=deadbeef" },
-          webhookSecret: WEBHOOK_SECRET,
-        }),
-        EMPTY_ENV,
-      );
+      const badSigReq = postJson(SANDBOX_EVENTS_RECEIVE_PATH, {
+        rawBody: validBody,
+        headers: { "x-hub-signature-256": "sha256=deadbeef" },
+        webhookSecret: WEBHOOK_SECRET,
+      });
+      const badSigRes = await handler(badSigReq, EMPTY_ENV);
       expect(decodeSandboxEventsReceiveResponse(await badSigRes.json())).toEqual({
         status: "refused",
         reason: "invalid webhook signature",
@@ -545,14 +540,12 @@ describe("zero-binding Dynamic Worker sandbox connector contract", () => {
       for (const leakMode of ["leak-event", "leak-ignored"]) {
         const leakBody = JSON.stringify({ mode: leakMode });
         const leakSig = `sha256=${await hmacSha256Hex(WEBHOOK_SECRET, leakBody)}`;
-        const leakRes = await handler(
-          postJson(SANDBOX_EVENTS_RECEIVE_PATH, {
-            rawBody: leakBody,
-            headers: { "x-hub-signature-256": leakSig },
-            webhookSecret: WEBHOOK_SECRET,
-          }),
-          EMPTY_ENV,
-        );
+        const leakReq = postJson(SANDBOX_EVENTS_RECEIVE_PATH, {
+          rawBody: leakBody,
+          headers: { "x-hub-signature-256": leakSig },
+          webhookSecret: WEBHOOK_SECRET,
+        });
+        const leakRes = await handler(leakReq, EMPTY_ENV);
         const rawText = await leakRes.text();
         expect(rawText).not.toContain(WEBHOOK_SECRET);
         expect(decodeSandboxEventsReceiveResponse(parseJsonUnknown(rawText))).toEqual({
@@ -564,14 +557,12 @@ describe("zero-binding Dynamic Worker sandbox connector contract", () => {
       // If a buggy handler attempts outbound fetch while offline, failure is caught and webhookSecret is scrubbed.
       const fetchBody = JSON.stringify({ mode: "attempt-outbound-fetch" });
       const fetchSig = `sha256=${await hmacSha256Hex(WEBHOOK_SECRET, fetchBody)}`;
-      const fetchRes = await handler(
-        postJson(SANDBOX_EVENTS_RECEIVE_PATH, {
-          rawBody: fetchBody,
-          headers: { "x-hub-signature-256": fetchSig },
-          webhookSecret: WEBHOOK_SECRET,
-        }),
-        EMPTY_ENV,
-      );
+      const fetchReq = postJson(SANDBOX_EVENTS_RECEIVE_PATH, {
+        rawBody: fetchBody,
+        headers: { "x-hub-signature-256": fetchSig },
+        webhookSecret: WEBHOOK_SECRET,
+      });
+      const fetchRes = await handler(fetchReq, EMPTY_ENV);
       const fetchText = await fetchRes.text();
       expect(outboundCalls).toBe(1);
       expect(fetchText).not.toContain(WEBHOOK_SECRET);
@@ -603,10 +594,8 @@ describe("zero-binding Dynamic Worker sandbox connector contract", () => {
       output: { pollAfterMs: 5000 },
     });
 
-    const completeRes = await handler(
-      postJson(SANDBOX_CONTINUATION_PATH, { continuationToken: NEXT_CONTINUATION_TOKEN, input: { action: "complete" } }),
-      EMPTY_ENV,
-    );
+    const completeReq = postJson(SANDBOX_CONTINUATION_PATH, { continuationToken: NEXT_CONTINUATION_TOKEN, input: { action: "complete" } });
+    const completeRes = await handler(completeReq, EMPTY_ENV);
     expect(decodeSandboxContinuationResponse(await completeRes.json())).toEqual({
       status: "completed",
       output: { account: { id: "123", name: "octocat" } },
@@ -618,10 +607,8 @@ describe("zero-binding Dynamic Worker sandbox connector contract", () => {
     });
 
     // Leaking incoming continuationToken or newly issued credential into public output is refused.
-    const leakTokenRes = await handler(
-      postJson(SANDBOX_CONTINUATION_PATH, { continuationToken: CONTINUATION_TOKEN, input: { action: "leak-token" } }),
-      EMPTY_ENV,
-    );
+    const leakTokenReq = postJson(SANDBOX_CONTINUATION_PATH, { continuationToken: CONTINUATION_TOKEN, input: { action: "leak-token" } });
+    const leakTokenRes = await handler(leakTokenReq, EMPTY_ENV);
     const leakTokenText = await leakTokenRes.text();
     expect(leakTokenText).not.toContain(CONTINUATION_TOKEN);
     expect(leakTokenText).not.toContain(NEXT_CONTINUATION_TOKEN);
@@ -630,10 +617,8 @@ describe("zero-binding Dynamic Worker sandbox connector contract", () => {
       reason: "continuing sign-in gave an answer that can't be returned",
     });
 
-    const leakCredRes = await handler(
-      postJson(SANDBOX_CONTINUATION_PATH, { continuationToken: CONTINUATION_TOKEN, input: { action: "leak-issued-credential" } }),
-      EMPTY_ENV,
-    );
+    const leakCredReq = postJson(SANDBOX_CONTINUATION_PATH, { continuationToken: CONTINUATION_TOKEN, input: { action: "leak-issued-credential" } });
+    const leakCredRes = await handler(leakCredReq, EMPTY_ENV);
     const leakCredText = await leakCredRes.text();
     expect(leakCredText).not.toContain(ACCESS_TOKEN);
     expect(decodeSandboxContinuationResponse(parseJsonUnknown(leakCredText))).toEqual({
@@ -642,10 +627,8 @@ describe("zero-binding Dynamic Worker sandbox connector contract", () => {
     });
 
     // Declared failure returns static refusal words without leaking continuationToken.
-    const failDeclaredRes = await handler(
-      postJson(SANDBOX_CONTINUATION_PATH, { continuationToken: CONTINUATION_TOKEN, input: { action: "fail-declared" } }),
-      EMPTY_ENV,
-    );
+    const failDeclaredReq = postJson(SANDBOX_CONTINUATION_PATH, { continuationToken: CONTINUATION_TOKEN, input: { action: "fail-declared" } });
+    const failDeclaredRes = await handler(failDeclaredReq, EMPTY_ENV);
     const failDeclaredText = await failDeclaredRes.text();
     expect(failDeclaredText).not.toContain(CONTINUATION_TOKEN);
     expect(decodeSandboxContinuationResponse(parseJsonUnknown(failDeclaredText))).toEqual({
@@ -673,19 +656,16 @@ describe("zero-binding Dynamic Worker sandbox connector contract", () => {
     const notFound = await handler(postJson("/unknown", {}), EMPTY_ENV);
     expect(notFound.status).toBe(404);
 
-    const wrongMethod = await handler(new Request(`https://sandbox.internal${SANDBOX_INVOKE_PATH}`, { method: "GET" }), EMPTY_ENV);
+    const invokeUrl = `https://sandbox.internal${SANDBOX_INVOKE_PATH}`;
+    const wrongMethod = await handler(new Request(invokeUrl, { method: "GET" }), EMPTY_ENV);
     expect(wrongMethod.status).toBe(405);
 
-    const wrongContentType = await handler(
-      new Request(`https://sandbox.internal${SANDBOX_INVOKE_PATH}`, { method: "POST", headers: { "Content-Type": "text/plain" }, body: "{}" }),
-      EMPTY_ENV,
-    );
+    const wrongCtReq = new Request(invokeUrl, { method: "POST", headers: { "Content-Type": "text/plain" }, body: "{}" });
+    const wrongContentType = await handler(wrongCtReq, EMPTY_ENV);
     expect(wrongContentType.status).toBe(415);
 
-    const invalidJson = await handler(
-      new Request(`https://sandbox.internal${SANDBOX_INVOKE_PATH}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{bad" }),
-      EMPTY_ENV,
-    );
+    const badJsonReq = new Request(invokeUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{bad" });
+    const invalidJson = await handler(badJsonReq, EMPTY_ENV);
     expect(invalidJson.status).toBe(400);
 
     const tooLarge = await handler(postJson(SANDBOX_INVOKE_PATH, { credential: "x".repeat(400), operation: "op", args: {} }), EMPTY_ENV);
