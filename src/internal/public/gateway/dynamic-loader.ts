@@ -53,7 +53,9 @@ export {
   type ConnectorBundleStore,
   type ConnectorIsolateBundle,
   type D1R2ConnectorBundleStoreDeps,
+  type FailedConnectorBundleRecord,
   type FormatConnectorBundleR2KeyInput,
+  type LoadableConnectorBundleRecord,
   type R2BundleBucket,
   type R2BundleObject,
 } from "./bundle-store";
@@ -264,10 +266,7 @@ export interface SandboxedConnectorInvocationError {
 }
 
 export type SandboxedConnectorInvocationResult =
-  | SandboxedConnectorInvocationOk
-  | SandboxedConnectorInvocationRefused
-  | SandboxedConnectorInvocationBudgetExceeded
-  | SandboxedConnectorInvocationError;
+  SandboxedConnectorInvocationOk | SandboxedConnectorInvocationRefused | SandboxedConnectorInvocationBudgetExceeded | SandboxedConnectorInvocationError;
 
 function connectorError(httpStatus: number, code: GatewayRpcErrorCode, message: string, retryable: boolean): SandboxedConnectorInvocationError {
   return { status: "error", httpStatus, code, message, retryable };

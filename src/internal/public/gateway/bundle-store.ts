@@ -38,16 +38,17 @@ export const GATEWAY_CONNECTOR_BUNDLES_D1_SCHEMA_SQL = `CREATE TABLE IF NOT EXIS
   package_name TEXT NOT NULL,
   version TEXT NOT NULL,
   connector TEXT NOT NULL,
-  r2_key TEXT NOT NULL,
-  bundle_sha256 TEXT NOT NULL,
-  manifest_json TEXT NOT NULL,
-  allowed_hosts_json TEXT NOT NULL,
+  r2_key TEXT,
+  bundle_sha256 TEXT,
+  manifest_json TEXT,
+  allowed_hosts_json TEXT,
   webhook_ingress_json TEXT,
   status TEXT NOT NULL CHECK (status IN ('ready', 'failed', 'superseded')),
   error_message TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
-  PRIMARY KEY (package_name, version)
+  PRIMARY KEY (package_name, version),
+  CHECK (status = 'failed' OR (r2_key IS NOT NULL AND bundle_sha256 IS NOT NULL AND manifest_json IS NOT NULL AND allowed_hosts_json IS NOT NULL))
 );
 
 CREATE INDEX IF NOT EXISTS idx_connector_bundles_connector_status
@@ -110,7 +111,7 @@ export function formatConnectorBundleR2Key(input: FormatConnectorBundleR2KeyInpu
   return `connectors/${input.packageName}/${input.version}/${input.bundleSha256}/${GATEWAY_CONNECTOR_BUNDLE_MAIN_MODULE}`;
 }
 
-export interface ConnectorBundleRecord {
+export interface LoadableConnectorBundleRecord {
   readonly packageName: string;
   readonly version: string;
   readonly connector: string;
@@ -119,11 +120,28 @@ export interface ConnectorBundleRecord {
   readonly manifestJson: string;
   readonly allowedHosts: ReadonlyArray<string>;
   readonly maybeWebhookIngressJson: Option.Option<string>;
-  readonly status: ConnectorBundleStatus;
+  readonly status: "ready" | "superseded";
   readonly maybeErrorMessage: Option.Option<string>;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
+
+export interface FailedConnectorBundleRecord {
+  readonly packageName: string;
+  readonly version: string;
+  readonly connector: string;
+  readonly maybeR2Key: Option.Option<string>;
+  readonly maybeBundleSha256: Option.Option<string>;
+  readonly maybeManifestJson: Option.Option<string>;
+  readonly maybeAllowedHosts: Option.Option<ReadonlyArray<string>>;
+  readonly maybeWebhookIngressJson: Option.Option<string>;
+  readonly status: "failed";
+  readonly maybeErrorMessage: Option.Option<string>;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export type ConnectorBundleRecord = LoadableConnectorBundleRecord | FailedConnectorBundleRecord;
 
 const filterBundlePackageName = (value: string): boolean | string => {
   return isValidBundlePackageName(value) ? true : `package_name ${JSON.stringify(value)} is invalid`;
@@ -148,20 +166,24 @@ const BundleSha256Schema = Schema.String.check(Schema.makeFilter(filterBundleSha
 const BundleNonBlankStringSchema = Schema.String.check(Schema.makeFilter((value) => (value.trim().length > 0 ? true : "must be a non-empty string")));
 const BundleFiniteNumberSchema = Schema.Number.check(Schema.makeFilter((value) => (Number.isFinite(value) ? true : "must be a finite number")));
 
-const ConnectorBundleCoreRowSchema = Schema.Struct({
+const ConnectorBundleBaseRowSchema = Schema.Struct({
   package_name: BundlePackageNameSchema,
   version: BundleVersionSchema,
   connector: BundleConnectorSlugSchema,
-  r2_key: BundleNonBlankStringSchema,
-  bundle_sha256: BundleSha256Schema,
-  manifest_json: BundleNonBlankStringSchema,
-  allowed_hosts_json: BundleNonBlankStringSchema,
   status: ConnectorBundleStatusSchema,
   created_at: BundleFiniteNumberSchema,
   updated_at: BundleFiniteNumberSchema,
 });
 
-const decodeConnectorBundleCoreRow = Schema.decodeUnknownSync(ConnectorBundleCoreRowSchema);
+const ConnectorBundleLoadableFieldsSchema = Schema.Struct({
+  r2_key: BundleNonBlankStringSchema,
+  bundle_sha256: BundleSha256Schema,
+  manifest_json: BundleNonBlankStringSchema,
+  allowed_hosts_json: BundleNonBlankStringSchema,
+});
+
+const decodeConnectorBundleBaseRow = Schema.decodeUnknownSync(ConnectorBundleBaseRowSchema);
+const decodeConnectorBundleLoadableFields = Schema.decodeUnknownSync(ConnectorBundleLoadableFieldsSchema);
 const AllowedHostsArraySchema = Schema.Array(Schema.String);
 const decodeAllowedHostsArray = Schema.decodeUnknownSync(AllowedHostsArraySchema);
 
@@ -191,23 +213,8 @@ const parseValidJsonString = (rawJson: string, label: string): unknown => {
   }
 };
 
-/** Strictly decodes and validates a D1 `connector_bundles` row, verifying canonical `r2_key` and `allowed_hosts_json`. */
-export function decodeConnectorBundleRow(rawRow: unknown): ConnectorBundleRecord {
-  if (!Predicate.isObject(rawRow) || Array.isArray(rawRow)) {
-    throw new Error("connector_bundles row must be an object");
-  }
-  const core = decodeConnectorBundleCoreRow(rawRow);
-  const expectedR2Key = formatConnectorBundleR2Key({
-    packageName: core.package_name,
-    version: core.version,
-    bundleSha256: core.bundle_sha256,
-  });
-  if (core.r2_key !== expectedR2Key) {
-    throw new Error("connector_bundles r2_key does not match canonical package_name/version/bundle_sha256 key");
-  }
-
-  parseValidJsonString(core.manifest_json, "manifest_json");
-  const rawAllowedHosts = decodeAllowedHostsArray(parseValidJsonString(core.allowed_hosts_json, "allowed_hosts_json"));
+const decodeNormalizedAllowedHostsJson = (rawAllowedHostsJson: string): ReadonlyArray<string> => {
+  const rawAllowedHosts = decodeAllowedHostsArray(parseValidJsonString(rawAllowedHostsJson, "allowed_hosts_json"));
   const normalizedAllowedHosts: Array<string> = [];
   for (const hostPattern of rawAllowedHosts) {
     const maybeRule = normalizeAllowedHostPattern(hostPattern);
@@ -216,26 +223,81 @@ export function decodeConnectorBundleRow(rawRow: unknown): ConnectorBundleRecord
     }
     normalizedAllowedHosts.push(maybeRule.value.kind === "exact" ? maybeRule.value.host : `*.${maybeRule.value.baseDomain}`);
   }
+  return normalizedAllowedHosts;
+};
 
+/**
+ * Strictly decodes and validates a D1 `connector_bundles` row.
+ * For `"failed"` rows, `r2_key`, `bundle_sha256`, `manifest_json`, and `allowed_hosts_json` may be SQL `NULL` (zero R2
+ * writes on failed ingestion). For `"ready"` and `"superseded"` rows, all four columns are required and validated
+ * against canonical `r2_key` and `allowed_hosts_json` rules.
+ */
+export function decodeConnectorBundleRow(rawRow: unknown): ConnectorBundleRecord {
+  if (!Predicate.isObject(rawRow) || Array.isArray(rawRow)) {
+    throw new Error("connector_bundles row must be an object");
+  }
+  const base = decodeConnectorBundleBaseRow(rawRow);
   const maybeWebhookIngressJson = readOptionalNullableStringField(rawRow, "webhook_ingress_json");
+  const maybeErrorMessage = readOptionalNullableStringField(rawRow, "error_message");
+
+  if (base.status === "failed") {
+    const maybeR2Key = readOptionalNullableStringField(rawRow, "r2_key");
+    const maybeBundleSha256 = readOptionalNullableStringField(rawRow, "bundle_sha256");
+    const maybeManifestJson = readOptionalNullableStringField(rawRow, "manifest_json");
+    const maybeRawAllowedHostsJson = readOptionalNullableStringField(rawRow, "allowed_hosts_json");
+    let maybeAllowedHosts = Option.none<ReadonlyArray<string>>();
+    if (Option.isSome(maybeRawAllowedHostsJson)) {
+      try {
+        maybeAllowedHosts = Option.some(decodeNormalizedAllowedHostsJson(maybeRawAllowedHostsJson.value));
+      } catch {
+        maybeAllowedHosts = Option.none();
+      }
+    }
+    return {
+      packageName: base.package_name,
+      version: base.version,
+      connector: base.connector,
+      maybeR2Key,
+      maybeBundleSha256,
+      maybeManifestJson,
+      maybeAllowedHosts,
+      maybeWebhookIngressJson,
+      status: "failed",
+      maybeErrorMessage,
+      createdAt: base.created_at,
+      updatedAt: base.updated_at,
+    };
+  }
+
+  const loadable = decodeConnectorBundleLoadableFields(rawRow);
+  const expectedR2Key = formatConnectorBundleR2Key({
+    packageName: base.package_name,
+    version: base.version,
+    bundleSha256: loadable.bundle_sha256,
+  });
+  if (loadable.r2_key !== expectedR2Key) {
+    throw new Error("connector_bundles r2_key does not match canonical package_name/version/bundle_sha256 key");
+  }
+
+  parseValidJsonString(loadable.manifest_json, "manifest_json");
+  const normalizedAllowedHosts = decodeNormalizedAllowedHostsJson(loadable.allowed_hosts_json);
   if (Option.isSome(maybeWebhookIngressJson)) {
     parseValidJsonString(maybeWebhookIngressJson.value, "webhook_ingress_json");
   }
-  const maybeErrorMessage = readOptionalNullableStringField(rawRow, "error_message");
 
   return {
-    packageName: core.package_name,
-    version: core.version,
-    connector: core.connector,
-    r2Key: core.r2_key,
-    bundleSha256: core.bundle_sha256,
-    manifestJson: core.manifest_json,
+    packageName: base.package_name,
+    version: base.version,
+    connector: base.connector,
+    r2Key: loadable.r2_key,
+    bundleSha256: loadable.bundle_sha256,
+    manifestJson: loadable.manifest_json,
     allowedHosts: normalizedAllowedHosts,
     maybeWebhookIngressJson,
-    status: core.status,
+    status: base.status,
     maybeErrorMessage,
-    createdAt: core.created_at,
-    updatedAt: core.updated_at,
+    createdAt: base.created_at,
+    updatedAt: base.updated_at,
   };
 }
 
@@ -251,7 +313,7 @@ export interface R2BundleBucket {
 
 export interface ConnectorBundleLoadOk {
   readonly status: "ok";
-  readonly record: ConnectorBundleRecord;
+  readonly record: LoadableConnectorBundleRecord;
   readonly bundle: ConnectorIsolateBundle;
 }
 
@@ -261,7 +323,7 @@ export interface ConnectorBundleLoadNotFound {
 
 export interface ConnectorBundleLoadRefusedFailed {
   readonly status: "refused_failed_bundle";
-  readonly record: ConnectorBundleRecord;
+  readonly record: FailedConnectorBundleRecord;
 }
 
 export interface ConnectorBundleLoadInvalidRecord {
@@ -303,22 +365,65 @@ const isR2BundleObject = (value: unknown): value is R2BundleObject => {
   return Predicate.isObject(value) && Predicate.hasProperty(value, "arrayBuffer") && typeof value.arrayBuffer === "function";
 };
 
-const manifestAllowsDynamicConnectionHost = (manifestJson: string): boolean => {
+interface BundleManifestRuntimeConfig {
+  readonly maybeCompatibilityDate: Option.Option<string>;
+  readonly maybeCompatibilityFlags: Option.Option<ReadonlyArray<string>>;
+  readonly allowDynamicConnectionHost: boolean;
+}
+
+const parseBundleManifestRuntimeConfig = (manifestJson: string): Option.Option<BundleManifestRuntimeConfig> => {
+  let parsed: unknown;
   try {
-    const parsed = parseJsonUnknown(manifestJson);
-    if (!Predicate.isObject(parsed) || Array.isArray(parsed)) {
-      return false;
-    }
-    return Predicate.hasProperty(parsed, "allowDynamicConnectionHost") && parsed.allowDynamicConnectionHost === true;
+    parsed = parseJsonUnknown(manifestJson);
   } catch {
-    return false;
+    return Option.none();
   }
+  if (!Predicate.isObject(parsed) || Array.isArray(parsed)) {
+    return Option.none();
+  }
+
+  let maybeCompatibilityDate = Option.none<string>();
+  if (Predicate.hasProperty(parsed, "compatibilityDate")) {
+    const maybeRawDate = Option.fromNullishOr(parsed.compatibilityDate);
+    if (Option.isSome(maybeRawDate)) {
+      if (typeof maybeRawDate.value !== "string" || !GATEWAY_DYNAMIC_COMPATIBILITY_DATE_PATTERN.test(maybeRawDate.value)) {
+        return Option.none();
+      }
+      maybeCompatibilityDate = Option.some(maybeRawDate.value);
+    }
+  }
+
+  let maybeCompatibilityFlags = Option.none<ReadonlyArray<string>>();
+  if (Predicate.hasProperty(parsed, "compatibilityFlags")) {
+    const maybeRawFlags = Option.fromNullishOr(parsed.compatibilityFlags);
+    if (Option.isSome(maybeRawFlags)) {
+      let decodedFlags: ReadonlyArray<string>;
+      try {
+        decodedFlags = decodeAllowedHostsArray(maybeRawFlags.value);
+      } catch {
+        return Option.none();
+      }
+      const validatedFlags: Array<string> = [];
+      for (const rawFlag of decodedFlags) {
+        if (rawFlag.trim().length === 0) {
+          return Option.none();
+        }
+        validatedFlags.push(rawFlag);
+      }
+      maybeCompatibilityFlags = Option.some(validatedFlags);
+    }
+  }
+
+  const allowDynamicConnectionHost = Predicate.hasProperty(parsed, "allowDynamicConnectionHost") && parsed.allowDynamicConnectionHost === true;
+  return Option.some({ maybeCompatibilityDate, maybeCompatibilityFlags, allowDynamicConnectionHost });
 };
 
 /**
  * Creates a Cloudflare D1 + R2 (`CONNECTOR_BUNDLES`) immutable bundle store.
- * Loads ONLY `"ready"` / `"superseded"` bundles, refuses `"failed"` bundles before any R2 read, and verifies SHA-256
- * integrity of the R2 `worker.mjs` payload against `bundle_sha256`.
+ * Loads ONLY `"ready"` / `"superseded"` bundles, refuses `"failed"` bundles before any R2 read (including rows where
+ * `r2_key`/`bundle_sha256`/`manifest_json`/`allowed_hosts_json` are SQL `NULL`), verifies SHA-256 integrity of the R2
+ * `worker.mjs` payload against `bundle_sha256`, and reads per-bundle `compatibilityDate`, `compatibilityFlags`, and
+ * `allowDynamicConnectionHost` from `manifest_json` with fallback to `deps` defaults.
  */
 export function createD1R2ConnectorBundleStore(deps: D1R2ConnectorBundleStoreDeps): ConnectorBundleStore {
   if (!GATEWAY_DYNAMIC_COMPATIBILITY_DATE_PATTERN.test(deps.compatibilityDate)) {
@@ -371,8 +476,13 @@ export function createD1R2ConnectorBundleStore(deps: D1R2ConnectorBundleStoreDep
         return { status: "invalid_record" };
       }
 
-      if (!isLoadableConnectorBundleStatus(record.status)) {
+      if (record.status === "failed") {
         return { status: "refused_failed_bundle", record };
+      }
+
+      const maybeRuntimeConfig = parseBundleManifestRuntimeConfig(record.manifestJson);
+      if (Option.isNone(maybeRuntimeConfig)) {
+        return { status: "invalid_record" };
       }
 
       const rawObject = await deps.bucket.get(record.r2Key);
@@ -397,15 +507,19 @@ export function createD1R2ConnectorBundleStore(deps: D1R2ConnectorBundleStoreDep
         return { status: "integrity_mismatch" };
       }
 
+      const runtimeConfig = maybeRuntimeConfig.value;
+      const compatibilityDate = Option.getOrElse(runtimeConfig.maybeCompatibilityDate, () => deps.compatibilityDate);
+      const compatibilityFlags = Option.getOrElse(runtimeConfig.maybeCompatibilityFlags, () => [...deps.compatibilityFlags]);
+
       const bundle: ConnectorIsolateBundle = {
         connector: record.connector,
         version: record.version,
-        compatibilityDate: deps.compatibilityDate,
-        compatibilityFlags: [...deps.compatibilityFlags],
+        compatibilityDate,
+        compatibilityFlags: [...compatibilityFlags],
         mainModule: GATEWAY_CONNECTOR_BUNDLE_MAIN_MODULE,
         modules: { [GATEWAY_CONNECTOR_BUNDLE_MAIN_MODULE]: workerSource },
         allowedHosts: record.allowedHosts,
-        allowDynamicConnectionHost: manifestAllowsDynamicConnectionHost(record.manifestJson),
+        allowDynamicConnectionHost: runtimeConfig.allowDynamicConnectionHost,
       };
 
       return { status: "ok", record, bundle };

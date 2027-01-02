@@ -1109,6 +1109,9 @@ describe("immutable R2/D1 connector_bundles store (#4 contract lock)", () => {
     expect(GATEWAY_CONNECTOR_BUNDLE_MAIN_MODULE).toBe("worker.mjs");
     expect(GATEWAY_CONNECTOR_BUNDLES_D1_SCHEMA_SQL).toContain("CREATE TABLE IF NOT EXISTS connector_bundles");
     expect(GATEWAY_CONNECTOR_BUNDLES_D1_SCHEMA_SQL).toContain("PRIMARY KEY (package_name, version)");
+    expect(GATEWAY_CONNECTOR_BUNDLES_D1_SCHEMA_SQL).toContain(
+      "CHECK (status = 'failed' OR (r2_key IS NOT NULL AND bundle_sha256 IS NOT NULL AND manifest_json IS NOT NULL AND allowed_hosts_json IS NOT NULL))",
+    );
     for (const column of [
       "package_name",
       "version",
@@ -1169,6 +1172,21 @@ describe("immutable R2/D1 connector_bundles store (#4 contract lock)", () => {
       bundleSha256: workerSha,
     });
 
+    const failedNullRow = {
+      package_name: "jive-connector-github",
+      version: "1.3.9",
+      connector: "github",
+      r2_key: EXPECTED_NULL,
+      bundle_sha256: EXPECTED_NULL,
+      manifest_json: EXPECTED_NULL,
+      allowed_hosts_json: EXPECTED_NULL,
+      webhook_ingress_json: EXPECTED_NULL,
+      status: "failed",
+      error_message: "bundle build failed before R2 upload",
+      created_at: BASE_TIME_MS - 40_000,
+      updated_at: BASE_TIME_MS - 35_000,
+    };
+
     const rows = new Map<string, Readonly<Record<string, unknown>>>([
       [
         "jive-connector-github@1.4.2",
@@ -1178,7 +1196,12 @@ describe("immutable R2/D1 connector_bundles store (#4 contract lock)", () => {
           connector: "github",
           r2_key: readyKey,
           bundle_sha256: workerSha,
-          manifest_json: JSON.stringify({ connector: "github", allowDynamicConnectionHost: false }),
+          manifest_json: JSON.stringify({
+            connector: "github",
+            compatibilityDate: "2027-01-01",
+            compatibilityFlags: ["nodejs_compat", "streams_enable_constructors"],
+            allowDynamicConnectionHost: false,
+          }),
           allowed_hosts_json: JSON.stringify(["api.github.com", "*.githubusercontent.com"]),
           webhook_ingress_json: EXPECTED_NULL,
           status: "ready",
@@ -1221,6 +1244,7 @@ describe("immutable R2/D1 connector_bundles store (#4 contract lock)", () => {
           updated_at: BASE_TIME_MS - 25_000,
         },
       ],
+      ["jive-connector-github@1.3.9", failedNullRow],
     ]);
 
     const r2Objects = new Map<string, Uint8Array>([
@@ -1276,7 +1300,7 @@ describe("immutable R2/D1 connector_bundles store (#4 contract lock)", () => {
       compatibilityFlags: ["nodejs_compat"],
     });
 
-    // 1. "ready" bundle loads cleanly with wildcard allowedHosts and verified SHA-256.
+    // 1. "ready" bundle loads cleanly with wildcard allowedHosts, verified SHA-256, and per-bundle compatibility overrides from manifest_json.
     const readyLoad = await store.loadIsolateBundle("jive-connector-github", "1.4.2");
     expect(readyLoad.status).toBe("ok");
     if (readyLoad.status === "ok") {
@@ -1284,22 +1308,69 @@ describe("immutable R2/D1 connector_bundles store (#4 contract lock)", () => {
       expect(readyLoad.bundle.modules).toEqual({ "worker.mjs": workerSource });
       expect(readyLoad.bundle.allowedHosts).toEqual(["api.github.com", "*.githubusercontent.com"]);
       expect(readyLoad.bundle.allowDynamicConnectionHost).toBe(false);
+      expect(readyLoad.bundle.compatibilityDate).toBe("2027-01-01");
+      expect(readyLoad.bundle.compatibilityFlags).toEqual(["nodejs_compat", "streams_enable_constructors"]);
       expect(readyLoad.record.maybeWebhookIngressJson).toEqual(Option.none());
       expect(readyLoad.record.maybeErrorMessage).toEqual(Option.none());
+
+      // Verify per-bundle compatibilityDate/compatibilityFlags flow straight into env.LOADER.get config.
+      const capturedLoaderConfigs: Array<DynamicWorkerConfig> = [];
+      const invokeRes = await invokeSandboxedConnector({
+        loader: {
+          get: (_isolateKey, getConfig) => ({
+            getEntrypoint: () => ({
+              fetch: async () => {
+                capturedLoaderConfigs.push(await getConfig());
+                return new Response(SAMPLE_OK_OUTCOME_WIRE, { status: 200 });
+              },
+            }),
+          }),
+        },
+        budgetPort: createInMemoryGatewayBudgetPort({ maxCallsPerWindow: 5, windowMs: 60_000 }),
+        upstreamFetch: async () => new Response("{}", { status: 200 }),
+        bundle: readyLoad.bundle,
+        mapping: ORG_A_GITHUB_MAPPING,
+        context: makeRpcContext(ORG_A_UUID, "github", Option.none()),
+        args: {},
+        unsealCredential: async () => ({ status: "not_found" }),
+        maybeVerifiedConnectionHost: Option.none(),
+        maybeLimits: Option.none(),
+        maybeMaxResponseBytes: Option.none(),
+        maybeNowMs: Option.some(() => BASE_TIME_MS),
+      });
+      expect(invokeRes.status).toBe("ok");
+      const maybeCaptured = Option.fromUndefinedOr(capturedLoaderConfigs[0]);
+      expect(Option.isSome(maybeCaptured)).toBe(true);
+      if (Option.isSome(maybeCaptured)) {
+        expect(maybeCaptured.value.compatibilityDate).toBe("2027-01-01");
+        expect(maybeCaptured.value.compatibilityFlags).toEqual(["nodejs_compat", "streams_enable_constructors"]);
+      }
     }
 
-    // 2. "superseded" immutable bundle also loads cleanly (supports in-flight / pinned versions).
+    // 2. "superseded" immutable bundle falls back to deps compatibility defaults when manifest_json omits them.
     const supersededLoad = await store.loadIsolateBundle("jive-connector-github", "1.4.1");
     expect(supersededLoad.status).toBe("ok");
     if (supersededLoad.status === "ok") {
       expect(supersededLoad.bundle.allowDynamicConnectionHost).toBe(true);
+      expect(supersededLoad.bundle.compatibilityDate).toBe("2026-12-01");
+      expect(supersededLoad.bundle.compatibilityFlags).toEqual(["nodejs_compat"]);
       expect(supersededLoad.record.maybeWebhookIngressJson).toEqual(Option.some(JSON.stringify({ slug: "github" })));
     }
     expect(r2GetCalls).toEqual([readyKey, supersededKey]);
 
-    // 3. "failed" bundle is strictly refused BEFORE any R2 read!
+    // 3. "failed" bundles (both populated and with NULL r2_key/bundle_sha256/manifest_json/allowed_hosts_json) are refused with 0 R2 reads!
     const failedLoad = await store.loadIsolateBundle("jive-connector-github", "1.4.0");
     expect(failedLoad.status).toBe("refused_failed_bundle");
+
+    const failedNullLoad = await store.loadIsolateBundle("jive-connector-github", "1.3.9");
+    expect(failedNullLoad.status).toBe("refused_failed_bundle");
+    if (failedNullLoad.status === "refused_failed_bundle") {
+      expect(failedNullLoad.record.maybeR2Key).toEqual(Option.none());
+      expect(failedNullLoad.record.maybeBundleSha256).toEqual(Option.none());
+      expect(failedNullLoad.record.maybeManifestJson).toEqual(Option.none());
+      expect(failedNullLoad.record.maybeAllowedHosts).toEqual(Option.none());
+      expect(failedNullLoad.record.maybeErrorMessage).toEqual(Option.some("bundle build failed before R2 upload"));
+    }
     expect(r2GetCalls).toEqual([readyKey, supersededKey]);
 
     // 4. Tampered R2 object bytes fail closed with integrity_mismatch.

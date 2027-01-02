@@ -167,12 +167,7 @@ function matchesCompiledAllowedHosts(normalizedHost: string, compiled: CompiledA
 }
 
 export type GlobalOutboundRefusalReason =
-  | "invalid_url"
-  | "insecure_scheme"
-  | "credentials_not_allowed"
-  | "non_default_port"
-  | "forbidden_host"
-  | "host_not_allowed";
+  "invalid_url" | "insecure_scheme" | "credentials_not_allowed" | "non_default_port" | "forbidden_host" | "host_not_allowed";
 
 export interface GlobalOutboundAllowed {
   readonly allowed: true;
