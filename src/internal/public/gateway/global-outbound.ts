@@ -15,7 +15,15 @@ const NUMERIC_LABEL_PATTERN = /^[0-9]+$/;
 const HEX_NUMERIC_LABEL_PATTERN = /^0x[0-9a-f]+$/;
 const MAX_HOSTNAME_LENGTH = 253;
 
-const FORBIDDEN_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa", ".localdomain", ".invalid", ".intranet", ".lan", ".corp", ".arpa"];
+function isForbiddenHostSuffix(host: string): boolean {
+  if (host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
+    return true;
+  }
+  if (host.endsWith(".home.arpa") || host.endsWith(".localdomain") || host.endsWith(".invalid")) {
+    return true;
+  }
+  return host.endsWith(".intranet") || host.endsWith(".lan") || host.endsWith(".corp") || host.endsWith(".arpa");
+}
 
 export interface DynamicWorkerOutboundProxy {
   fetch(request: Request): Promise<Response>;
@@ -40,10 +48,8 @@ export function normalizeSafeOutboundHost(rawHost: string): Option.Option<string
   if (host === "localhost") {
     return Option.none();
   }
-  for (const suffix of FORBIDDEN_HOST_SUFFIXES) {
-    if (host.endsWith(suffix)) {
-      return Option.none();
-    }
+  if (isForbiddenHostSuffix(host)) {
+    return Option.none();
   }
   const labels = host.split(".");
   if (labels.length < 2) {
@@ -62,7 +68,10 @@ export function normalizeSafeOutboundHost(rawHost: string): Option.Option<string
     return Option.none();
   }
   const maybeFinalLabel = Option.fromUndefinedOr(labels[labels.length - 1]);
-  if (Option.isNone(maybeFinalLabel) || NUMERIC_LABEL_PATTERN.test(maybeFinalLabel.value) || HEX_NUMERIC_LABEL_PATTERN.test(maybeFinalLabel.value)) {
+  if (Option.isNone(maybeFinalLabel)) {
+    return Option.none();
+  }
+  if (NUMERIC_LABEL_PATTERN.test(maybeFinalLabel.value) || HEX_NUMERIC_LABEL_PATTERN.test(maybeFinalLabel.value)) {
     return Option.none();
   }
   return Option.some(host);
@@ -123,7 +132,7 @@ interface CompiledAllowedHosts {
   readonly wildcardBaseDomains: ReadonlySet<string>;
 }
 
-const compileAllowedHosts = (allowedHosts: Iterable<string>, maybeVerifiedConnectionHost: Option.Option<string>): CompiledAllowedHosts => {
+function compileAllowedHosts(allowedHosts: Iterable<string>, maybeVerifiedConnectionHost: Option.Option<string>): CompiledAllowedHosts {
   const exactHosts = new Set<string>();
   const wildcardBaseDomains = new Set<string>();
   for (const rawEntry of allowedHosts) {
@@ -144,9 +153,9 @@ const compileAllowedHosts = (allowedHosts: Iterable<string>, maybeVerifiedConnec
     }
   }
   return { exactHosts, wildcardBaseDomains };
-};
+}
 
-const matchesCompiledAllowedHosts = (normalizedHost: string, compiled: CompiledAllowedHosts): boolean => {
+function matchesCompiledAllowedHosts(normalizedHost: string, compiled: CompiledAllowedHosts): boolean {
   if (compiled.exactHosts.has(normalizedHost)) {
     return true;
   }
@@ -155,7 +164,7 @@ const matchesCompiledAllowedHosts = (normalizedHost: string, compiled: CompiledA
     return false;
   }
   return compiled.wildcardBaseDomains.has(normalizedHost.slice(firstDot + 1));
-};
+}
 
 export type GlobalOutboundRefusalReason =
   | "invalid_url"
@@ -177,7 +186,7 @@ export interface GlobalOutboundRefused {
 
 export type GlobalOutboundEvaluation = GlobalOutboundAllowed | GlobalOutboundRefused;
 
-const rawHttpsAuthorityHasUserinfo = (rawUrl: string): boolean => {
+function rawHttpsAuthorityHasUserinfo(rawUrl: string): boolean {
   const schemeSeparatorIndex = rawUrl.indexOf("://");
   if (schemeSeparatorIndex < 0) {
     return false;
@@ -191,10 +200,11 @@ const rawHttpsAuthorityHasUserinfo = (rawUrl: string): boolean => {
       break;
     }
   }
-  return afterScheme.slice(0, authorityEnd).includes("@");
-};
+  const authority = afterScheme.slice(0, authorityEnd);
+  return authority.includes("@");
+}
 
-const evaluateOutboundUrlWithCompiled = (rawUrl: string, compiled: CompiledAllowedHosts): GlobalOutboundEvaluation => {
+function evaluateOutboundUrlWithCompiled(rawUrl: string, compiled: CompiledAllowedHosts): GlobalOutboundEvaluation {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -218,7 +228,7 @@ const evaluateOutboundUrlWithCompiled = (rawUrl: string, compiled: CompiledAllow
     return { allowed: false, reason: "host_not_allowed" };
   }
   return { allowed: true, host: maybeSafeHost.value };
-};
+}
 
 /** Evaluates whether `rawUrl` satisfies all `globalOutbound` security policies and exact or single-level wildcard allowlist rules. */
 export function evaluateOutboundUrl(rawUrl: string, allowedHosts: ReadonlySet<string>): GlobalOutboundEvaluation {
@@ -233,10 +243,7 @@ export interface GlobalOutboundProxyDeps {
 }
 
 function jsonResponse(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
 function forbiddenOutboundResponse(reason: GlobalOutboundRefusalReason): Response {

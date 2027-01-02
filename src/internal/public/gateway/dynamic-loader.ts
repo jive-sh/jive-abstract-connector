@@ -269,13 +269,9 @@ export type SandboxedConnectorInvocationResult =
   | SandboxedConnectorInvocationBudgetExceeded
   | SandboxedConnectorInvocationError;
 
-const connectorError = (httpStatus: number, code: GatewayRpcErrorCode, message: string, retryable: boolean): SandboxedConnectorInvocationError => ({
-  status: "error",
-  httpStatus,
-  code,
-  message,
-  retryable,
-});
+function connectorError(httpStatus: number, code: GatewayRpcErrorCode, message: string, retryable: boolean): SandboxedConnectorInvocationError {
+  return { status: "error", httpStatus, code, message, retryable };
+}
 
 const isValidBundle = (bundle: ConnectorIsolateBundle): boolean => {
   if (!WEBHOOK_CONNECTOR_SLUG_PATTERN.test(bundle.connector)) {
@@ -549,7 +545,8 @@ export async function invokeSandboxedConnector(input: InvokeSandboxedConnectorIn
     serializedInvocationBody = JSON.stringify({ context: encodedContext, args: input.args, credential: maybeUnsealedSecret.value });
   }
 
-  const isolateRequest = new Request(`${GATEWAY_DYNAMIC_ISOLATE_ORIGIN}${GATEWAY_DYNAMIC_INVOKE_PATH}`, {
+  const isolateUrl = `${GATEWAY_DYNAMIC_ISOLATE_ORIGIN}${GATEWAY_DYNAMIC_INVOKE_PATH}`;
+  const isolateRequest = new Request(isolateUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: serializedInvocationBody,
@@ -558,7 +555,8 @@ export async function invokeSandboxedConnector(input: InvokeSandboxedConnectorIn
   let isolateResponse: Response;
   try {
     const stub = input.loader.get(isolateKey, () => isolateConfig);
-    isolateResponse = await stub.getEntrypoint().fetch(isolateRequest);
+    const entrypoint = stub.getEntrypoint();
+    isolateResponse = await entrypoint.fetch(isolateRequest);
   } catch {
     return connectorError(502, "internal_error", "Connector isolate execution failed", true);
   }
@@ -625,13 +623,7 @@ export function createDynamicWorkerConnectorDispatcher(deps: DynamicWorkerConnec
     dispatch: async (context, args, mapping): Promise<ConnectorRpcOutcome> => {
       const maybeBundle = await deps.resolveBundle(context.connector);
       if (Option.isNone(maybeBundle)) {
-        return {
-          status: "failed",
-          code: "connector_not_found",
-          message: "Connector bundle not found",
-          retryable: false,
-          sideEffects: EMPTY_SIDE_EFFECTS,
-        };
+        return { status: "failed", code: "connector_not_found", message: "Connector bundle not found", retryable: false, sideEffects: EMPTY_SIDE_EFFECTS };
       }
 
       const maybeVerifiedConnectionHost = await deps.resolveVerifiedConnectionHost({
@@ -661,13 +653,7 @@ export function createDynamicWorkerConnectorDispatcher(deps: DynamicWorkerConnec
       if (result.status === "refused") {
         return { status: "refused", reason: result.reason, sideEffects: EMPTY_SIDE_EFFECTS };
       }
-      return {
-        status: "failed",
-        code: result.code,
-        message: result.message,
-        retryable: result.retryable,
-        sideEffects: EMPTY_SIDE_EFFECTS,
-      };
+      return { status: "failed", code: result.code, message: result.message, retryable: result.retryable, sideEffects: EMPTY_SIDE_EFFECTS };
     },
   };
 }
@@ -793,7 +779,7 @@ const WEBHOOK_GLOBAL_BUDGET_ORG = "00000000-0000-0000-0000-000000000000";
 
 const bytesToBase64 = (bytes: Uint8Array): string => {
   let binary = "";
-  const chunkSize = 0x8000;
+  const chunkSize = 32_768;
   for (let offset = 0; offset < bytes.byteLength; offset += chunkSize) {
     const slice = bytes.subarray(offset, offset + chunkSize);
     binary += String.fromCharCode(...slice);
@@ -875,7 +861,10 @@ export async function invokeSandboxedWebhookReceive(input: InvokeSandboxedWebhoo
     return { status: "refused", httpStatus: 403, error: "webhook_tenant_mismatch", forwardedCount: 0 };
   }
   if (Option.isSome(input.maybeOrganizationUuid)) {
-    if (Option.isNone(resolvedSecret.maybeOrganizationUuid) || resolvedSecret.maybeOrganizationUuid.value !== input.maybeOrganizationUuid.value) {
+    if (Option.isNone(resolvedSecret.maybeOrganizationUuid)) {
+      return { status: "refused", httpStatus: 403, error: "webhook_tenant_mismatch", forwardedCount: 0 };
+    }
+    if (resolvedSecret.maybeOrganizationUuid.value !== input.maybeOrganizationUuid.value) {
       return { status: "refused", httpStatus: 403, error: "webhook_tenant_mismatch", forwardedCount: 0 };
     }
   }
@@ -887,22 +876,25 @@ export async function invokeSandboxedWebhookReceive(input: InvokeSandboxedWebhoo
     maybeGlobalOutbound: Option.none(),
   });
 
-  const isolateRequest = new Request(`${GATEWAY_DYNAMIC_ISOLATE_ORIGIN}${GATEWAY_DYNAMIC_WEBHOOK_RECEIVE_PATH}`, {
+  const isolateUrl = `${GATEWAY_DYNAMIC_ISOLATE_ORIGIN}${GATEWAY_DYNAMIC_WEBHOOK_RECEIVE_PATH}`;
+  const serializedWebhookBody = JSON.stringify({
+    connector: input.connector,
+    deliveryId: input.deliveryId,
+    headers: headersToRecord(input.headers),
+    rawBodyBase64: bytesToBase64(input.rawBody),
+    webhookSecret: resolvedSecret.secret,
+  });
+  const isolateRequest = new Request(isolateUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      connector: input.connector,
-      deliveryId: input.deliveryId,
-      headers: headersToRecord(input.headers),
-      rawBodyBase64: bytesToBase64(input.rawBody),
-      webhookSecret: resolvedSecret.secret,
-    }),
+    body: serializedWebhookBody,
   });
 
   let isolateResponse: Response;
   try {
     const stub = input.loader.get(isolateKey, () => isolateConfig);
-    isolateResponse = await stub.getEntrypoint().fetch(isolateRequest);
+    const entrypoint = stub.getEntrypoint();
+    isolateResponse = await entrypoint.fetch(isolateRequest);
   } catch {
     return { status: "error", httpStatus: 502, error: "webhook_isolate_failed", forwardedCount: 0 };
   }
