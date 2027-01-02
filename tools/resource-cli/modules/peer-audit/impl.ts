@@ -10,11 +10,18 @@ import { Installed, fixtureAdapters, fixtureEnvironment, peerFailures, peerPlan,
 
 const TARBALL = "connector.tgz";
 const DIRECTORY = "node_modules";
+const CLIENT_TEST = [
+  'import { test, expect } from "bun:test";',
+  'test("load source client", async () => { expect(Object.keys(await import("./src/client/index")).length).toBeGreaterThan(0); });',
+  "",
+].join("\n");
 
 export class PeerAuditImpl extends implementing(resourceModules.PeerAudit).uses(FileSystem.FileSystem, resourceModules.Process) implements IPeerAudit {
   *check(pkg: PackageJson): EffectGen<void, string> {
     const fs = this.getDependency(FileSystem.FileSystem);
-    const plan = peerPlan(Option.getOrElse(pkg.peerDependencies, () => ({})), Option.getOrElse(pkg.dependencies, () => ({})));
+    const peerDeps = Option.getOrElse(pkg.peerDependencies, () => ({}));
+    const directDeps = Option.getOrElse(pkg.dependencies, () => ({}));
+    const plan = peerPlan(peerDeps, directDeps);
     if (plan.errors.length > 0) return yield* Effect.fail(plan.errors.join("\n"));
     yield* Effect.acquireUseRelease(
       pipe(
@@ -71,25 +78,14 @@ export class PeerAuditImpl extends implementing(resourceModules.PeerAudit).uses(
         Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(raw),
         Effect.mapError((error) => error.message),
       );
-      yield* this.install(source, {
-        ...manifest,
-        devDependencies: { ...adapters, ...Option.getOrElse(pkg.devDependencies, () => ({})), ...selected },
-      });
+      const devDeps = Option.getOrElse(pkg.devDependencies, () => ({}));
+      yield* this.install(source, { ...manifest, devDependencies: { ...adapters, ...devDeps, ...selected } });
       yield* this.inspect(source, selected);
       // Test the manifest built with these peers. The build hook does not re-enter the audit.
       yield* this.run(source, ["run", "jive:cicd:build"], "build the connector with the selected peers");
       yield* this.run(source, ["./node_modules/typescript/bin/tsc", "--noEmit", "-p", "tsconfig.json"], "type-check the connector");
       // The empty scaffold has only a test preload. Make it exercise the actual client as well.
-      yield* this.io(
-        fs.writeFileString(
-          join(source, "connector-peer-client.test.ts"),
-          [
-            'import { test, expect } from "bun:test";',
-            'test("load source client", async () => { expect(Object.keys(await import("./src/client/index")).length).toBeGreaterThan(0); });',
-            "",
-          ].join("\n"),
-        ),
-      );
+      yield* this.io(fs.writeFileString(join(source, "connector-peer-client.test.ts"), CLIENT_TEST));
       yield* this.run(source, ["test"], "run the full connector suite");
     }
   }
@@ -104,14 +100,13 @@ export class PeerAuditImpl extends implementing(resourceModules.PeerAudit).uses(
   private *smoke(cwd: string, name: string): EffectGen<void, string> {
     const fs = this.getDependency(FileSystem.FileSystem);
     const installed = yield* this.readPackage(join(cwd, DIRECTORY, name));
-    const manifest = peerPlan(Option.getOrElse(installed.peerDependencies, () => ({})), Option.getOrElse(installed.dependencies, () => ({})));
+    const peerDeps = Option.getOrElse(installed.peerDependencies, () => ({}));
+    const directDeps = Option.getOrElse(installed.dependencies, () => ({}));
+    const manifest = peerPlan(peerDeps, directDeps);
     if (manifest.errors.length > 0) return yield* Effect.fail(manifest.errors.join("\n"));
     yield* this.io(fs.writeFileString(join(cwd, "bunfig.toml"), '[install]\nauto = "disable"\n'));
-    yield* this.run(
-      cwd,
-      ["-e", `await import(${Formatter.formatJson(name)}); await import(${Formatter.formatJson(name + "/convex.config.js")});`],
-      "load the installed client and Convex configuration",
-    );
+    const smokeScript = `await import(${Formatter.formatJson(name)}); await import(${Formatter.formatJson(`${name}/convex.config.js`)});`;
+    yield* this.run(cwd, ["-e", smokeScript], "load the installed client and Convex configuration");
   }
 
   private *readPackage(root: string): EffectGen<typeof Installed.Type, string> {
