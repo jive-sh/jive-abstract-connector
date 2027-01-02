@@ -26,18 +26,22 @@ export const DEFAULT_PACKAGE_INDEX_URL = "https://raw.githubusercontent.com/jive
 /** Expected top-level `schemaVersion` of `jive-sh/package-index/index.json`. */
 export const PACKAGE_INDEX_SCHEMA_VERSION = 1;
 
-/** Default wall-clock wait timeout (3 minutes) when polling `jive-sh/package-index/index.json`. */
-export const DEFAULT_RELEASE_WAIT_TIMEOUT_MS = 180_000;
+/** Default wall-clock wait timeout (20 minutes, safely exceeding `edge`'s 15-minute `PACKAGE_INDEXER_CRON`) when polling `jive-sh/package-index/index.json`. */
+export const DEFAULT_RELEASE_WAIT_TIMEOUT_MS = 1_200_000;
 
-/** Default delay between poll attempts (5 seconds) when polling `jive-sh/package-index/index.json`. */
-export const DEFAULT_RELEASE_WAIT_POLL_INTERVAL_MS = 5_000;
+/** Default delay between poll attempts (15 seconds) when polling `jive-sh/package-index/index.json`. */
+export const DEFAULT_RELEASE_WAIT_POLL_INTERVAL_MS = 15_000;
 
-/** Default maximum number of poll attempts when polling `jive-sh/package-index/index.json`. */
-export const DEFAULT_RELEASE_WAIT_MAX_ATTEMPTS = 60;
+/** Default maximum number of poll attempts when polling `jive-sh/package-index/index.json` (covers the full 20-minute default window with headroom). */
+export const DEFAULT_RELEASE_WAIT_MAX_ATTEMPTS = 120;
 
 /** Environment variable overriding {@link DEFAULT_PACKAGE_INDEX_URL} in CLI commands. */
 export const PACKAGE_INDEX_URL_ENV_VAR = "JIVE_PACKAGE_INDEX_URL";
 
+/** Environment variable overriding {@link DEFAULT_RELEASE_WAIT_TIMEOUT_MS} in CLI commands (positive integer milliseconds). */
+export const CONNECTOR_READY_TIMEOUT_MS_ENV_VAR = "JIVE_CONNECTOR_READY_TIMEOUT_MS";
+
+const POSITIVE_INT_PATTERN = /^\d+$/;
 const CONTROL_OR_WHITESPACE_PATTERN = /[\s\p{Cc}]/u;
 const DIAGNOSTIC_CONTROL_PATTERN = /[\r\n\p{Cc}]+/gu;
 const MAX_DIAGNOSTIC_DETAIL_LENGTH = 240;
@@ -91,6 +95,29 @@ export function isValidPackageIndexUrl(rawUrl: string, allowInsecureLoopback: bo
   if (parsed.hostname.length === 0 || parsed.username !== "" || parsed.password !== "") return false;
   if (parsed.protocol === "https:") return true;
   return allowInsecureLoopback && parsed.protocol === "http:" && isLoopbackHost(parsed.hostname);
+}
+
+const invalidReadyTimeoutMessage = (raw: string): string =>
+  `${CONNECTOR_READY_TIMEOUT_MS_ENV_VAR} must be a positive safe integer in milliseconds (got ${JSON.stringify(raw)})`;
+
+/**
+ * Parses optional {@link CONNECTOR_READY_TIMEOUT_MS_ENV_VAR} from an environment map as a positive safe integer (ms).
+ * Returns `Option.none()` when unset or blank, and fails closed on non-numeric, non-integer, `<= 0`, or unsafe values.
+ */
+export function parseConnectorReadyTimeoutMs(env: Readonly<Record<string, string>>): Result.Result<Option.Option<number>, string> {
+  const maybeRaw = Option.filter(Record.get(env, CONNECTOR_READY_TIMEOUT_MS_ENV_VAR), (value) => value.trim().length > 0);
+  if (Option.isNone(maybeRaw)) {
+    return Result.succeed(Option.none());
+  }
+  const trimmed = maybeRaw.value.trim();
+  if (!POSITIVE_INT_PATTERN.test(trimmed)) {
+    return Result.fail(invalidReadyTimeoutMessage(maybeRaw.value));
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return Result.fail(invalidReadyTimeoutMessage(maybeRaw.value));
+  }
+  return Result.succeed(Option.some(parsed));
 }
 
 const isRetryableHttpStatus = (status: number): boolean => status === 408 || status === 429 || (status >= 500 && status <= 599);
@@ -630,7 +657,7 @@ export async function waitForConnectorReleaseReady(options: WaitForConnectorRele
   const indexUrl = Option.getOrElse(Option.fromUndefinedOr(options.indexUrl), () => DEFAULT_PACKAGE_INDEX_URL);
   const pollIntervalMs = Option.getOrElse(Option.fromUndefinedOr(options.pollIntervalMs), () => DEFAULT_RELEASE_WAIT_POLL_INTERVAL_MS);
   const timeoutMs = Option.getOrElse(Option.fromUndefinedOr(options.timeoutMs), () => DEFAULT_RELEASE_WAIT_TIMEOUT_MS);
-  const maxAttempts = Option.getOrElse(Option.fromUndefinedOr(options.maxAttempts), () => DEFAULT_RELEASE_WAIT_MAX_ATTEMPTS);
+  const maybeExplicitMaxAttempts = Option.fromUndefinedOr(options.maxAttempts);
   const fetchFn = Option.getOrElse(Option.fromUndefinedOr(options.fetch), () => defaultFetch);
   const sleepFn = Option.getOrElse(Option.fromUndefinedOr(options.sleep), () => defaultSleep);
   const nowFn = Option.getOrElse(Option.fromUndefinedOr(options.now), () => defaultClock);
@@ -684,6 +711,11 @@ export async function waitForConnectorReleaseReady(options: WaitForConnectorRele
       reason: `timeoutMs must be a non-negative integer (got ${timeoutMs})`,
     };
   }
+  const defaultMaxAttempts =
+    pollIntervalMs > 0
+      ? Math.max(DEFAULT_RELEASE_WAIT_MAX_ATTEMPTS, Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(timeoutMs / pollIntervalMs) + 1))
+      : DEFAULT_RELEASE_WAIT_MAX_ATTEMPTS;
+  const maxAttempts = Option.getOrElse(maybeExplicitMaxAttempts, () => defaultMaxAttempts);
   if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1) {
     return {
       status: "invalid_config",

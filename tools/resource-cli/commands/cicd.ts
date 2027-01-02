@@ -2,6 +2,7 @@ import { Effect, Option, Record, Schema, pipe } from "effect";
 import { effunct } from "effective-modules";
 import { auditConvexScans } from "jive-abstract-backend-convex";
 import {
+  CONNECTOR_READY_TIMEOUT_MS_ENV_VAR,
   DEFAULT_PACKAGE_INDEX_URL,
   DEFAULT_RELEASE_WAIT_MAX_ATTEMPTS,
   DEFAULT_RELEASE_WAIT_POLL_INTERVAL_MS,
@@ -255,7 +256,9 @@ export function cicdCommands(abstract: ResourceAbstract) {
       version: Cli.flag.string({ description: "exact release version to wait for (default: package.json version)" }),
       "bundle-sha256": Cli.flag.string({ description: "optional expected lowercase 64-char hex SHA-256 of dist/worker.mjs" }),
       "index-url": Cli.flag.string({ description: `package-index index.json URL (default: ${DEFAULT_PACKAGE_INDEX_URL} or ${PACKAGE_INDEX_URL_ENV_VAR})` }),
-      "timeout-ms": Cli.flag.string({ description: `maximum wall-clock wait budget in ms (default: ${DEFAULT_RELEASE_WAIT_TIMEOUT_MS})` }),
+      "timeout-ms": Cli.flag.string({
+        description: `maximum wall-clock wait budget in ms (default: ${DEFAULT_RELEASE_WAIT_TIMEOUT_MS} or ${CONNECTOR_READY_TIMEOUT_MS_ENV_VAR})`,
+      }),
       "poll-interval-ms": Cli.flag.string({ description: `delay between poll attempts in ms (default: ${DEFAULT_RELEASE_WAIT_POLL_INTERVAL_MS})` }),
       "max-attempts": Cli.flag.string({ description: `maximum poll attempts (default: ${DEFAULT_RELEASE_WAIT_MAX_ATTEMPTS})` }),
       "reject-superseded": Cli.flag.boolean({ description: 'fail closed if package-index reports "superseded" instead of "ready"' }),

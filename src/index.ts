@@ -531,6 +531,7 @@ export {
   type SandboxRefreshResponse,
 } from "./internal/public/workers/sandbox";
 export {
+  CONNECTOR_READY_TIMEOUT_MS_ENV_VAR,
   DEFAULT_PACKAGE_INDEX_URL,
   DEFAULT_RELEASE_WAIT_MAX_ATTEMPTS,
   DEFAULT_RELEASE_WAIT_POLL_INTERVAL_MS,
@@ -542,6 +543,7 @@ export {
   isValidPackageIndexUrl,
   PACKAGE_INDEX_SCHEMA_VERSION,
   PACKAGE_INDEX_URL_ENV_VAR,
+  parseConnectorReadyTimeoutMs,
   serializeConnectorReleaseWaitOutcome,
   waitForConnectorReleaseReady,
   type ConnectorReleaseConfirmedOutcome,

@@ -2,15 +2,28 @@ import { Effect, FileSystem, Formatter, Option, Record, Result, Schema, pipe } f
 import { implementing, type EffectGen } from "effective-modules";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
-import { formatConnectorReleaseWaitOutcome } from "jive-abstract-connector";
-import { ensureNpm, planNpmRelease, publishPackage, releaseDistTag, releaseVersion, type DeployPlan, type PipelineContext } from "jive-abstract-library";
+import { formatConnectorReleaseWaitOutcome, parseConnectorReadyTimeoutMs } from "jive-abstract-connector";
+import {
+  currentEnvironment,
+  ensureNpm,
+  planNpmRelease,
+  publishPackage,
+  releaseDistTag,
+  releaseVersion,
+  type DeployPlan,
+  type PipelineContext,
+} from "jive-abstract-library";
 import { OUTDIR, PACKAGE_OUTDIR } from "../../common/constants";
 import { CONNECTOR_MANIFEST_KEY, validateConnectorManifest } from "../../public/connector-manifest";
 import type { PackageJson } from "../../public/manifest";
 import { resourceModules } from "../index";
+import type { IPackageIndexWait } from "../package-index-wait/interface";
 import type { IRelease, ReleaseInput } from "./interface";
 
 const PROVIDER_HOSTS = { Github: "github.com", Gitlab: "gitlab.com" } as const satisfies Record<PipelineContext["provider"], string>;
+
+/** npm dist-tag indexed by `edge` (`/${packageName}/latest`). Non-`latest` tags skip `package-index` readiness waiting. */
+export const LATEST_DIST_TAG = "latest";
 
 /** The registry the package publishes to, when its manifest names one rather than using npm's configured registry. */
 function registryOf(packageJson: PackageJson): Option.Option<string> {
@@ -60,6 +73,48 @@ export function workerBundleMainModuleOf(manifest: Readonly<Record<string, unkno
   return Result.succeed(Option.some(maybeWorker.value.mainModule));
 }
 
+export interface WaitForPublishedConnectorReadinessInput {
+  readonly packageName: string;
+  readonly version: string;
+  readonly distTag: string;
+  readonly maybeExpectedBundleSha256: Option.Option<string>;
+  readonly env: Readonly<Record<string, string>>;
+  readonly packageIndexWait: IPackageIndexWait;
+}
+
+/**
+ * Confirms exact-version readiness in `jive-sh/package-index` after publishing a `cloudflare-worker` connector.
+ *
+ * Only `"latest"` dist-tag releases are indexed by `edge` (which polls `/${packageName}/latest`); non-`"latest"`
+ * dist-tags (such as `"pr-123"` or `"canary"`) log a clear skip notice and return `false` without polling.
+ */
+export function* waitForPublishedConnectorReadiness(input: WaitForPublishedConnectorReadinessInput): EffectGen<boolean, string> {
+  const { packageName, version, distTag, maybeExpectedBundleSha256, env, packageIndexWait } = input;
+  if (Option.isNone(maybeExpectedBundleSha256)) {
+    return false;
+  }
+  if (distTag !== LATEST_DIST_TAG) {
+    yield* Effect.log(
+      `Skipping package-index readiness wait for ${packageName}@${version}: dist-tag "${distTag}" is not "${LATEST_DIST_TAG}" (edge only indexes "${LATEST_DIST_TAG}")`,
+    );
+    return false;
+  }
+  const maybeTimeoutMs = yield* Effect.fromResult(parseConnectorReadyTimeoutMs(env));
+  const timeoutDetail = Option.match(maybeTimeoutMs, { onNone: () => "", onSome: (timeoutMs) => `, timeoutMs=${timeoutMs}` });
+  yield* Effect.log(
+    `Waiting for ${packageName}@${version} to reach status "ready" in jive-sh/package-index (sha256=${maybeExpectedBundleSha256.value}${timeoutDetail})`,
+  );
+  const confirmed = yield* packageIndexWait.waitUntilReady({
+    packageName,
+    version,
+    expectedBundleSha256: maybeExpectedBundleSha256.value,
+    ...Option.match(maybeTimeoutMs, { onNone: () => ({}), onSome: (timeoutMs) => ({ timeoutMs }) }),
+    acceptSuperseded: true,
+  });
+  yield* Effect.log(formatConnectorReleaseWaitOutcome(confirmed));
+  return true;
+}
+
 export class ReleaseImpl extends implementing(resourceModules.Release).uses(FileSystem.FileSystem, resourceModules.PackageIndexWait) implements IRelease {
   *plan({ packageJson, environment, context }: ReleaseInput): EffectGen<DeployPlan, string> {
     return yield* planNpmRelease({
@@ -103,6 +158,11 @@ export class ReleaseImpl extends implementing(resourceModules.Release).uses(File
         )
       : Option.none();
 
+    const env = currentEnvironment();
+    if (Option.isSome(maybeExpectedBundleSha256) && distTag === LATEST_DIST_TAG) {
+      yield* Effect.fromResult(parseConnectorReadyTimeoutMs(env));
+    }
+
     // npm's provenance check for trusted publishing compares this with the repository that ran the workflow.
     const repository = {
       type: "git",
@@ -117,17 +177,13 @@ export class ReleaseImpl extends implementing(resourceModules.Release).uses(File
     yield* ensureNpm();
     yield* publishPackage({ packageDir: resolve(PACKAGE_OUTDIR), outDir: resolve(OUTDIR), version, distTag });
 
-    if (Option.isSome(maybeExpectedBundleSha256)) {
-      yield* Effect.log(
-        `Waiting for ${packageJson.name}@${version} to reach status "ready" in jive-sh/package-index (sha256=${maybeExpectedBundleSha256.value})`,
-      );
-      const confirmed = yield* this.getDependency(resourceModules.PackageIndexWait).waitUntilReady({
-        packageName: packageJson.name,
-        version,
-        expectedBundleSha256: maybeExpectedBundleSha256.value,
-        acceptSuperseded: true,
-      });
-      yield* Effect.log(formatConnectorReleaseWaitOutcome(confirmed));
-    }
+    yield* waitForPublishedConnectorReadiness({
+      packageName: packageJson.name,
+      version,
+      distTag,
+      maybeExpectedBundleSha256,
+      env,
+      packageIndexWait: this.getDependency(resourceModules.PackageIndexWait),
+    });
   }
 }

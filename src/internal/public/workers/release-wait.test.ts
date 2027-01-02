@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { Option } from "effect";
+import { Option, Result } from "effect";
 import {
+  CONNECTOR_READY_TIMEOUT_MS_ENV_VAR,
   DEFAULT_PACKAGE_INDEX_URL,
   DEFAULT_RELEASE_WAIT_MAX_ATTEMPTS,
   DEFAULT_RELEASE_WAIT_POLL_INTERVAL_MS,
@@ -11,6 +12,7 @@ import {
   isConnectorReleaseConfirmed,
   isValidIndexedPackageName,
   isValidPackageIndexUrl,
+  parseConnectorReadyTimeoutMs,
   serializeConnectorReleaseWaitOutcome,
   waitForConnectorReleaseReady,
   type PackageIndexFetch,
@@ -51,9 +53,11 @@ describe("package-index exact-version release readiness waiter", () => {
   test("validates defaults, package names, and index URLs", () => {
     expect(DEFAULT_PACKAGE_INDEX_URL).toBe("https://raw.githubusercontent.com/jive-sh/package-index/main/index.json");
     expect(PACKAGE_INDEX_SCHEMA_VERSION).toBe(1);
-    expect(DEFAULT_RELEASE_WAIT_TIMEOUT_MS).toBe(180_000);
-    expect(DEFAULT_RELEASE_WAIT_POLL_INTERVAL_MS).toBe(5_000);
-    expect(DEFAULT_RELEASE_WAIT_MAX_ATTEMPTS).toBe(60);
+    expect(DEFAULT_RELEASE_WAIT_TIMEOUT_MS).toBe(1_200_000);
+    expect(DEFAULT_RELEASE_WAIT_TIMEOUT_MS).toBe(20 * 60 * 1000);
+    expect(DEFAULT_RELEASE_WAIT_POLL_INTERVAL_MS).toBe(15_000);
+    expect(DEFAULT_RELEASE_WAIT_MAX_ATTEMPTS).toBe(120);
+    expect(CONNECTOR_READY_TIMEOUT_MS_ENV_VAR).toBe("JIVE_CONNECTOR_READY_TIMEOUT_MS");
 
     expect(isValidIndexedPackageName("jive-connector-github")).toBe(true);
     expect(isValidIndexedPackageName("@jive-sh/connector-github")).toBe(true);
@@ -495,5 +499,71 @@ describe("package-index exact-version release readiness waiter", () => {
       expect(outcome.status).toBe("invalid_config");
     }
     expect(fetchCalls).toBe(0);
+  });
+
+  test("default 20-minute window exceeds edge's 15-minute cron and polls the full window cleanly", async () => {
+    // Package becomes ready at 16 minutes (after a 15-minute PACKAGE_INDEXER_CRON cycle)
+    const readyClock = createFakeClock(0);
+    const readyOutcome = await waitForConnectorReleaseReady({
+      packageName: PACKAGE_NAME,
+      version: TARGET_VERSION,
+      expectedBundleSha256: SHA_A,
+      fetch: async () => {
+        if (readyClock.now() < 16 * 60 * 1000) {
+          return jsonResponse(makeIndexDocument([{ name: PACKAGE_NAME, connectorReleases: {} }]));
+        }
+        return jsonResponse(
+          makeIndexDocument([
+            {
+              name: PACKAGE_NAME,
+              connectorReleases: {
+                [TARGET_VERSION]: { status: "ready", bundleSha256: SHA_A, updatedAt: UPDATED_AT },
+              },
+            },
+          ]),
+        );
+      },
+      sleep: readyClock.sleep,
+      now: readyClock.now,
+    });
+
+    expect(readyOutcome.status).toBe("ready");
+    if (readyOutcome.status === "ready") {
+      expect(readyOutcome.elapsedMs).toBe(16 * 60 * 1000);
+      expect(readyOutcome.attempts).toBe(65);
+    }
+
+    // Never ready: default polling covers the entire 20-minute timeout without hitting maxAttempts early
+    const timeoutClock = createFakeClock(0);
+    const timeoutOutcome = await waitForConnectorReleaseReady({
+      packageName: PACKAGE_NAME,
+      version: TARGET_VERSION,
+      fetch: async () => jsonResponse(makeIndexDocument([{ name: PACKAGE_NAME, connectorReleases: {} }])),
+      sleep: timeoutClock.sleep,
+      now: timeoutClock.now,
+    });
+
+    expect(timeoutOutcome.status).toBe("timeout");
+    if (timeoutOutcome.status === "timeout") {
+      expect(timeoutOutcome.elapsedMs).toBe(DEFAULT_RELEASE_WAIT_TIMEOUT_MS);
+      expect(timeoutOutcome.attempts).toBe(81);
+    }
+  });
+
+  test("parseConnectorReadyTimeoutMs parses positive safe integer overrides and rejects invalid values", () => {
+    expect(parseConnectorReadyTimeoutMs({})).toEqual(Result.succeed(Option.none()));
+    expect(parseConnectorReadyTimeoutMs({ [CONNECTOR_READY_TIMEOUT_MS_ENV_VAR]: "" })).toEqual(Result.succeed(Option.none()));
+    expect(parseConnectorReadyTimeoutMs({ [CONNECTOR_READY_TIMEOUT_MS_ENV_VAR]: "   " })).toEqual(Result.succeed(Option.none()));
+    expect(parseConnectorReadyTimeoutMs({ [CONNECTOR_READY_TIMEOUT_MS_ENV_VAR]: "1" })).toEqual(Result.succeed(Option.some(1)));
+    expect(parseConnectorReadyTimeoutMs({ [CONNECTOR_READY_TIMEOUT_MS_ENV_VAR]: "1500000" })).toEqual(Result.succeed(Option.some(1_500_000)));
+    expect(parseConnectorReadyTimeoutMs({ [CONNECTOR_READY_TIMEOUT_MS_ENV_VAR]: " 300000 " })).toEqual(Result.succeed(Option.some(300_000)));
+
+    for (const invalid of ["0", "00", "-1", "-60000", "1.5", "abc", "100ms", "1e5", "+100", "NaN", "Infinity", "9007199254740992"]) {
+      const parsed = parseConnectorReadyTimeoutMs({ [CONNECTOR_READY_TIMEOUT_MS_ENV_VAR]: invalid });
+      expect(Result.isFailure(parsed)).toBe(true);
+      if (Result.isFailure(parsed)) {
+        expect(parsed.failure).toContain(CONNECTOR_READY_TIMEOUT_MS_ENV_VAR);
+      }
+    }
   });
 });
