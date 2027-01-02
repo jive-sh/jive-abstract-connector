@@ -3,6 +3,7 @@ import { Result, Schema } from "effect";
 import type { WebhookIngressDescriptor } from "../webhook-ingress";
 import {
   allowedHostsOf,
+  allowsDynamicConnectionHostOf,
   CONNECTOR_RELEASE_READINESS_STATUSES,
   CONNECTOR_RUNTIMES,
   ConnectorReleaseReadinessMapSchema,
@@ -62,6 +63,7 @@ const VALID_FULL_WORKER: WorkerBundleManifest = {
   compatibilityDate: "2026-04-01",
   compatibilityFlags: ["nodejs_compat", "no_nodejs_compat_v2"],
   allowedHosts: ["auth.atlassian.com", "*.atlassian.net"],
+  allowDynamicConnectionHost: true,
 };
 
 const SAMPLE_WEBHOOK_INGRESS: WebhookIngressDescriptor = {
@@ -104,10 +106,19 @@ describe("jive.connector.runtime and jive.connector.worker Dynamic Workers manif
     expect(validateWorkerBundleManifest(VALID_MINIMAL_WORKER)).toEqual(Result.succeed(VALID_MINIMAL_WORKER));
     expect(encodeWorkerBundleManifest(decodeWorkerBundleManifest(VALID_MINIMAL_WORKER))).toEqual(VALID_MINIMAL_WORKER);
     expect(allowedHostsOf(VALID_MINIMAL_WORKER)).toEqual(["api.github.com"]);
+    expect(allowsDynamicConnectionHostOf(VALID_MINIMAL_WORKER)).toBe(false);
 
     expect(validateWorkerBundleManifest(VALID_FULL_WORKER)).toEqual(Result.succeed(VALID_FULL_WORKER));
     expect(encodeWorkerBundleManifest(decodeWorkerBundleManifest(VALID_FULL_WORKER))).toEqual(VALID_FULL_WORKER);
     expect(allowedHostsOf(VALID_FULL_WORKER)).toEqual(["auth.atlassian.com", "*.atlassian.net"]);
+    expect(allowsDynamicConnectionHostOf(VALID_FULL_WORKER)).toBe(true);
+
+    const explicitFalseDynamic: WorkerBundleManifest = {
+      ...VALID_MINIMAL_WORKER,
+      allowDynamicConnectionHost: false,
+    };
+    expect(validateWorkerBundleManifest(explicitFalseDynamic)).toEqual(Result.succeed(explicitFalseDynamic));
+    expect(allowsDynamicConnectionHostOf(explicitFalseDynamic)).toBe(false);
 
     const emptyAllowedAndFlags: WorkerBundleManifest = {
       ...VALID_MINIMAL_WORKER,
@@ -195,6 +206,9 @@ describe("jive.connector.runtime and jive.connector.worker Dynamic Workers manif
       { label: "missing allowedHosts", value: { connector: "github", mainModule: "dist/worker.mjs", compatibilityDate: "2026-01-01" } },
       { label: "duplicate allowedHosts", value: { ...VALID_MINIMAL_WORKER, allowedHosts: ["api.github.com", "api.github.com"] } },
       { label: "more than 64 allowedHosts", value: { ...VALID_MINIMAL_WORKER, allowedHosts: tooManyHosts } },
+      { label: "string allowDynamicConnectionHost", value: { ...VALID_MINIMAL_WORKER, allowDynamicConnectionHost: "true" } },
+      { label: "numeric allowDynamicConnectionHost", value: { ...VALID_MINIMAL_WORKER, allowDynamicConnectionHost: 1 } },
+      { label: "null allowDynamicConnectionHost", value: { ...VALID_MINIMAL_WORKER, allowDynamicConnectionHost: JSON.parse("null") } },
     ];
 
     for (const { label, value } of invalidCases) {

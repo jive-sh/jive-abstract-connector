@@ -410,6 +410,7 @@ export {
 } from "./internal/public/gateway/protocol";
 export {
   allowedHostsOf,
+  allowsDynamicConnectionHostOf,
   CONNECTOR_RELEASE_READINESS_STATUSES,
   CONNECTOR_RUNTIMES,
   ConnectorReleaseReadinessMapSchema,

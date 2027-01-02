@@ -357,6 +357,7 @@ describe("the published manifest", () => {
       compatibilityDate: "2026-01-01",
       compatibilityFlags: ["nodejs_compat"],
       allowedHosts: ["api.sample.example", "*.sample.example"],
+      allowDynamicConnectionHost: true,
     };
     const matchingWebhookIngress: WebhookIngressDescriptor = {
       connector: "sample",
@@ -395,6 +396,7 @@ describe("the published manifest", () => {
       { readinessPath: "/readiness" },
       { additionalModules: ["dist/chunk.mjs"] },
       { unexpectedKey: true },
+      { allowDynamicConnectionHost: "true" },
     ]) {
       const invalidWorker = { ...worker, ...forbiddenField };
       expect(Result.isFailure(validateConnectorManifest({ ...legacyConvex, runtime: "cloudflare-worker", worker: invalidWorker }))).toBe(true);

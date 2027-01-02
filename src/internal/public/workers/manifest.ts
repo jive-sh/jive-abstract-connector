@@ -237,6 +237,8 @@ export const WorkerBundleManifestSchema = Schema.Struct({
   compatibilityFlags: Schema.optionalKey(WorkerCompatibilityFlagsSchema),
   /** Strict upstream egress allowlist (`<= 64` unique public hostnames or single-level `*.example.com` wildcards). */
   allowedHosts: WorkerAllowedHostsSchema,
+  /** Optional flag opting into verified per-connection dynamic hosts (e.g. Jira Cloud, Convex deployments). Defaults to `false`. */
+  allowDynamicConnectionHost: Schema.optionalKey(Schema.Boolean),
   ...forbiddenWorkerManifestFields,
 });
 export type WorkerBundleManifest = typeof WorkerBundleManifestSchema.Type;
@@ -320,6 +322,10 @@ export const connectorRuntimeOf = (metadata: Pick<ConnectorRuntimeMetadata, "run
 
 /** Returns the declared upstream egress host allowlist for a Worker bundle manifest. */
 export const allowedHostsOf = (worker: Pick<WorkerBundleManifest, "allowedHosts">): ReadonlyArray<string> => worker.allowedHosts;
+
+/** Returns whether a Worker bundle manifest opts into verified per-connection dynamic hosts, defaulting to `false`. */
+export const allowsDynamicConnectionHostOf = (worker: Pick<WorkerBundleManifest, "allowDynamicConnectionHost">): boolean =>
+  Option.getOrElse(Option.fromUndefinedOr(worker.allowDynamicConnectionHost), () => false);
 
 /** Checks whether a concrete upstream `hostname` is permitted by a Worker bundle manifest's `allowedHosts`. */
 export const isHostAllowedForWorker = (worker: Pick<WorkerBundleManifest, "allowedHosts">, hostname: string): boolean =>
