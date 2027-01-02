@@ -1,11 +1,10 @@
-import { Array as Arr, Option, Record, Result, Schema } from "effect";
-import { WEBHOOK_CONNECTOR_SLUG_PATTERN } from "../webhook-ingress";
+import { Array as Arr, Option, Record, Result, Schema, Struct } from "effect";
+import { WEBHOOK_CONNECTOR_SLUG_PATTERN, WebhookIngressDescriptorSchema } from "../webhook-ingress";
 
 /**
- * Single-source manifest contract for Cloudflare Worker connectors emitted into `package.json` under
- * `jive.connector.runtime` and `jive.connector.worker`, plus the shared readiness/version probe response schema
- * consumed by `@jive-sh/edge` and the Connector Gateway, and the `jive-sh/package-index` per-release readiness status
- * schema supporting index-confirmed CI deploys.
+ * Single-source manifest contract for Cloudflare Dynamic Worker (`env.LOADER`) connectors emitted into `package.json`
+ * under `jive.connector.runtime` and `jive.connector.worker`, plus the `jive-sh/package-index/index.json` per-release
+ * readiness contract (`connectorReleases`) supporting index-confirmed CI deploys (`REQ-7`).
  *
  * Plain-data TypeScript types (using `Schema.optionalKey` rather than `Option` fields) so npm registry metadata and
  * packed `package.json` match identically and stay lightweight to bundle.
@@ -20,30 +19,41 @@ export const DEFAULT_CONNECTOR_RUNTIME = "convex-component" as const;
 /** Default internal Service Binding pathname served for readiness/version probes alongside `/rpc`. */
 export const WORKER_CONNECTOR_READINESS_PATH = "/readiness";
 
-/** Supported per-release readiness statuses published in `jive-sh/package-index`. */
-export const CONNECTOR_RELEASE_READINESS_STATUSES = ["pending", "ready", "failed"] as const;
+/** Permitted `mainModule` paths for a pre-bundled Dynamic Worker ESM connector tarball. */
+export const WORKER_MAIN_MODULES = ["dist/worker.mjs", "./dist/worker.mjs"] as const;
+
+/** Maximum number of entries allowed in `jive.connector.worker.allowedHosts`. */
+export const MAX_WORKER_ALLOWED_HOSTS = 64;
+
+/** Legacy or privileged Worker manifest keys explicitly forbidden under the zero-binding Dynamic Workers contract. */
+export const FORBIDDEN_WORKER_MANIFEST_FIELDS = ["bindings", "scriptName", "entrypoint", "readinessPath", "additionalModules"] as const;
+
+/** Strict Schema parse options rejecting any excess property on Worker manifest and package-index schemas. */
+export const WORKER_MANIFEST_STRICT_PARSE_OPTIONS = { onExcessProperty: "error" } as const;
+
+/** Supported per-release readiness statuses published in `jive-sh/package-index/index.json` under `connectorReleases`. */
+export const CONNECTOR_RELEASE_READINESS_STATUSES = ["ready", "failed", "superseded"] as const;
 
 const WORKER_CONNECTOR_DEFAULT_RPC_PATH = "/rpc";
 const WORKER_COMPATIBILITY_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-const WORKER_ENTRYPOINT_PATTERN = /^[A-Za-z_$][\w$]*$/;
 const WORKER_READINESS_PATH_PATTERN = /^\/[^\s?#]+$/;
 const HOST_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const HOST_TLD_PATTERN = /^(?:[a-z]{2,}|xn--[a-z0-9-]{1,59}[a-z0-9])$/;
+const BUNDLE_SHA256_PATTERN = /^[0-9a-f]{64}$/;
+const ISO_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const MAX_HOSTNAME_LENGTH = 253;
 const CONTROL_OR_WHITESPACE_PATTERN = /[\s\p{Cc}]/u;
 
-const normalizeWorkerModulePath = (value: string): string => (value.startsWith("./") ? value.slice(2) : value);
-
 /**
- * Whether `value` is a strict lowercase public FQDN allowed in `jive.connector.worker.allowedHosts`:
- * rejects schemes, paths, ports, userinfo, wildcards, IPv4/IPv6 literals, localhost/`.localhost`/`.local`,
- * uppercase characters, whitespace/CRLF, empty labels, leading/trailing dots or hyphens, and oversized labels.
+ * Whether `value` is a strict lowercase public DNS hostname (no wildcards): rejects schemes, paths, ports, userinfo,
+ * wildcards, IPv4/IPv6/hex/decimal IPs, `localhost`, `.localhost`, `.internal`, `.local`, uppercase, whitespace/CRLF,
+ * empty labels, leading/trailing dots or hyphens, underscores, and oversized labels.
  */
-export const isValidAllowedHost = (value: string): boolean => {
+export const isValidPublicHostname = (value: string): boolean => {
   if (value.length === 0 || value.length > MAX_HOSTNAME_LENGTH) return false;
   if (value !== value.trim() || value !== value.toLowerCase()) return false;
   if (CONTROL_OR_WHITESPACE_PATTERN.test(value)) return false;
-  if (value === "localhost" || value.endsWith(".localhost") || value.endsWith(".local")) return false;
+  if (value === "localhost" || value.endsWith(".localhost") || value.endsWith(".internal") || value.endsWith(".local")) return false;
   const labels = value.split(".");
   if (labels.length < 2) return false;
   for (const label of labels) {
@@ -59,22 +69,42 @@ export const isValidAllowedHost = (value: string): boolean => {
   }
 };
 
+/**
+ * Whether `value` is a valid `jive.connector.worker.allowedHosts` entry: either a strict lowercase public DNS hostname
+ * (`api.github.com`) or a single-level wildcard (`*.example.com`, `*.atlassian.net`). Rejects bare `*`, `*.tld`,
+ * multi-level or partial wildcards (`*.*.example.com`, `a.*.example.com`), IPs, `localhost`, `.internal`, `.local`,
+ * schemes, paths, ports, uppercase, and whitespace/CRLF.
+ */
+export const isValidAllowedHost = (value: string): boolean => {
+  if (value.length === 0 || value.length > MAX_HOSTNAME_LENGTH) return false;
+  if (value.startsWith("*.")) {
+    return isValidPublicHostname(value.slice(2));
+  }
+  return isValidPublicHostname(value);
+};
+
+/**
+ * Whether a concrete request `hostname` matches a validated `allowedHosts` entry (exact match or single-level
+ * `*.example.com` wildcard matching exactly one DNS label).
+ */
+export const matchesAllowedHost = (pattern: string, hostname: string): boolean => {
+  if (!isValidAllowedHost(pattern) || !isValidPublicHostname(hostname)) return false;
+  if (!pattern.startsWith("*.")) return pattern === hostname;
+  const suffix = pattern.slice(1);
+  if (!hostname.endsWith(suffix)) return false;
+  const prefix = hostname.slice(0, hostname.length - suffix.length);
+  return prefix.length > 0 && !prefix.includes(".");
+};
+
+/** Whether `value` is one of the allowed pre-bundled Worker main module paths (`"dist/worker.mjs"` or `"./dist/worker.mjs"`). */
+export const isValidWorkerMainModule = (value: string): boolean => value === "dist/worker.mjs" || value === "./dist/worker.mjs";
+
 /** Whether `value` is a valid non-empty exact release version string without whitespace or control characters. */
 export const isValidConnectorReleaseVersion = (value: string): boolean =>
   value.length > 0 && value.trim() === value && !CONTROL_OR_WHITESPACE_PATTERN.test(value);
 
-/** Whether `value` is a safe package-relative POSIX module path for a Cloudflare Worker bundle. */
-export const isValidWorkerModulePath = (value: string): boolean => {
-  if (value.length === 0 || value.trim() !== value) return false;
-  if (value.includes("\0") || value.includes("\\") || value.startsWith("/")) return false;
-  const normalized = normalizeWorkerModulePath(value);
-  if (normalized.length === 0) return false;
-  const segments = normalized.split("/");
-  for (const segment of segments) {
-    if (segment.length === 0 || segment === "." || segment === "..") return false;
-  }
-  return true;
-};
+/** Whether `value` is a lowercase 64-character hexadecimal SHA-256 digest. */
+export const isValidBundleSha256 = (value: string): boolean => BUNDLE_SHA256_PATTERN.test(value);
 
 /** Whether `value` is a valid `YYYY-MM-DD` Cloudflare Workers compatibility date. */
 export const isValidWorkerCompatibilityDate = (value: string): boolean => {
@@ -85,6 +115,13 @@ export const isValidWorkerCompatibilityDate = (value: string): boolean => {
   if (month < 1 || month > 12 || day < 1 || day > 31) return false;
   const parsed = new Date(Date.UTC(year, month - 1, day));
   return parsed.getUTCFullYear() === year && parsed.getUTCMonth() === month - 1 && parsed.getUTCDate() === day;
+};
+
+/** Whether `value` is a valid ISO-8601 timestamp with explicit timezone offset or `Z`. */
+export const isValidReleaseUpdatedAt = (value: string): boolean => {
+  if (!ISO_TIMESTAMP_PATTERN.test(value)) return false;
+  if (!isValidWorkerCompatibilityDate(value.slice(0, 10))) return false;
+  return !Number.isNaN(Date.parse(value));
 };
 
 /** Whether `value` is a valid HTTP pathname for a Worker connector readiness probe (distinct from `/rpc`). */
@@ -100,10 +137,6 @@ export const isValidWorkerReadinessPath = (value: string): boolean => {
 
 const NonBlankStringSchema = Schema.String.check(Schema.makeFilter((value) => (value.trim().length > 0 ? true : "must be a non-empty string")));
 
-const NonNegativeEpochMsSchema = Schema.Number.check(
-  Schema.makeFilter((value) => (Number.isSafeInteger(value) && value >= 0 ? true : "updatedAt must be a non-negative safe integer")),
-);
-
 const ConnectorSlugSchema = Schema.String.check(
   Schema.makeFilter((value) =>
     WEBHOOK_CONNECTOR_SLUG_PATTERN.test(value)
@@ -118,40 +151,39 @@ const ConnectorReleaseVersionSchema = Schema.String.check(
   ),
 );
 
-/** Schema validating a single strict lowercase public hostname for `jive.connector.worker.allowedHosts`. */
+const BundleSha256Schema = Schema.String.check(
+  Schema.makeFilter((value) => (isValidBundleSha256(value) ? true : `bundleSha256 ${JSON.stringify(value)} must be a 64-character lowercase hex SHA-256`)),
+);
+
+const ReleaseUpdatedAtSchema = Schema.String.check(
+  Schema.makeFilter((value) => (isValidReleaseUpdatedAt(value) ? true : `updatedAt ${JSON.stringify(value)} must be a valid ISO-8601 timestamp`)),
+);
+
+/** Schema validating a pre-bundled Worker main module path (`"dist/worker.mjs"` or `"./dist/worker.mjs"`). */
+export const WorkerMainModuleSchema = Schema.Literals(WORKER_MAIN_MODULES);
+export type WorkerMainModule = typeof WorkerMainModuleSchema.Type;
+
+/** Schema validating a single `allowedHosts` entry (strict lowercase public DNS hostname or single-level `*.example.com`). */
 export const WorkerAllowedHostSchema = Schema.String.check(
   Schema.makeFilter((value) =>
-    isValidAllowedHost(value) ? true : `allowedHost ${JSON.stringify(value)} must be a lowercase public hostname without scheme, path, port, wildcard, or IP`,
+    isValidAllowedHost(value)
+      ? true
+      : `allowedHost ${JSON.stringify(value)} must be a lowercase public hostname or single-level *.example.com wildcard without scheme, path, port, or IP`,
   ),
 );
 
-/** Schema validating a deduplicated list of allowed upstream egress hostnames. */
+/** Schema validating `<= 64` unique allowed upstream egress host patterns. */
 export const WorkerAllowedHostsSchema = Schema.Array(WorkerAllowedHostSchema).check(
   Schema.makeFilter((hosts) => {
+    if (hosts.length > MAX_WORKER_ALLOWED_HOSTS) {
+      return `allowedHosts must contain at most ${MAX_WORKER_ALLOWED_HOSTS} entries (got ${hosts.length})`;
+    }
     const seen = new Set<string>();
     for (const host of hosts) {
       if (seen.has(host)) {
         return `allowedHosts contains duplicate host ${JSON.stringify(host)}`;
       }
       seen.add(host);
-    }
-    return true;
-  }),
-);
-
-const WorkerModulePathSchema = Schema.String.check(
-  Schema.makeFilter((value) => (isValidWorkerModulePath(value) ? true : `${JSON.stringify(value)} is not a valid package-relative worker module path`)),
-);
-
-const WorkerAdditionalModulesSchema = Schema.Array(WorkerModulePathSchema).check(
-  Schema.makeFilter((modules) => {
-    const seen = new Set<string>();
-    for (const modulePath of modules) {
-      const normalized = normalizeWorkerModulePath(modulePath);
-      if (seen.has(normalized)) {
-        return `additionalModules contains duplicate module path ${JSON.stringify(modulePath)}`;
-      }
-      seen.add(normalized);
     }
     return true;
   }),
@@ -182,53 +214,31 @@ const WorkerCompatibilityFlagsSchema = Schema.Array(WorkerCompatibilityFlagSchem
   }),
 );
 
-const WorkerEntrypointNameSchema = Schema.String.check(
-  Schema.makeFilter((value) => (WORKER_ENTRYPOINT_PATTERN.test(value) ? true : `entrypoint ${JSON.stringify(value)} must be a valid JavaScript identifier`)),
-);
-
-const WorkerReadinessPathSchema = Schema.String.check(
-  Schema.makeFilter((value) =>
-    isValidWorkerReadinessPath(value) ? true : `readinessPath ${JSON.stringify(value)} must be a valid HTTP pathname distinct from "/rpc"`,
-  ),
-);
+const forbiddenWorkerManifestFields = Struct.Record(FORBIDDEN_WORKER_MANIFEST_FIELDS, Schema.optionalKey(Schema.Never));
 
 /** Execution runtime declared under `jive.connector.runtime`. */
 export const ConnectorRuntimeSchema = Schema.Literals(CONNECTOR_RUNTIMES);
 export type ConnectorRuntime = typeof ConnectorRuntimeSchema.Type;
 
-/** Cloudflare Worker bundle metadata declared under `jive.connector.worker`. */
+/**
+ * Cloudflare Dynamic Workers (`env.LOADER`) zero-binding bundle metadata declared under `jive.connector.worker`.
+ *
+ * Strictly rejects `bindings`, `scriptName`, `entrypoint`, `readinessPath`, `additionalModules`, and any other excess
+ * property when decoded with {@link WORKER_MANIFEST_STRICT_PARSE_OPTIONS}.
+ */
 export const WorkerBundleManifestSchema = Schema.Struct({
   /** Lowercase connector slug (e.g. `"github"`, `"npm"`). */
   connector: ConnectorSlugSchema,
-  /** Package-relative POSIX path to the Worker's primary ES module (e.g. `"dist/worker/index.js"` or `"dist/worker.mjs"`). */
-  mainModule: WorkerModulePathSchema,
-  /** Optional package-relative POSIX paths to additional ES/Wasm/data modules bundled with the Worker. */
-  additionalModules: Schema.optionalKey(WorkerAdditionalModulesSchema),
+  /** Package-relative path to the pre-bundled ESM Worker module (`"dist/worker.mjs"` or `"./dist/worker.mjs"`). */
+  mainModule: WorkerMainModuleSchema,
   /** Cloudflare Workers runtime compatibility date (`YYYY-MM-DD`). */
   compatibilityDate: WorkerCompatibilityDateSchema,
   /** Optional Cloudflare Workers runtime compatibility flags (e.g. `["nodejs_compat"]`). */
   compatibilityFlags: Schema.optionalKey(WorkerCompatibilityFlagsSchema),
-  /** Optional exported `WorkerEntrypoint` class or handler identifier (defaults to the module's default export). */
-  entrypoint: Schema.optionalKey(WorkerEntrypointNameSchema),
-  /** Optional HTTP pathname served by the Worker for readiness/version probes (defaults to `"/readiness"`). */
-  readinessPath: Schema.optionalKey(WorkerReadinessPathSchema),
-  /** Optional strict lowercase upstream egress hostname allowlist enforced by the Gateway `globalOutbound` handler. */
-  allowedHosts: Schema.optionalKey(WorkerAllowedHostsSchema),
-  /** Optional flag permitting a per-connection validated dynamic upstream host (e.g. Jira Cloud, Convex deployments). */
-  allowsDynamicHost: Schema.optionalKey(Schema.Boolean),
-}).check(
-  Schema.makeFilter((bundle) => {
-    const maybeAdditionalModules = Option.fromUndefinedOr(bundle.additionalModules);
-    if (Option.isNone(maybeAdditionalModules)) return true;
-    const normalizedMain = normalizeWorkerModulePath(bundle.mainModule);
-    for (const modulePath of maybeAdditionalModules.value) {
-      if (normalizeWorkerModulePath(modulePath) === normalizedMain) {
-        return `additionalModules must not duplicate mainModule ${JSON.stringify(bundle.mainModule)}`;
-      }
-    }
-    return true;
-  }),
-);
+  /** Strict upstream egress allowlist (`<= 64` unique public hostnames or single-level `*.example.com` wildcards). */
+  allowedHosts: WorkerAllowedHostsSchema,
+  ...forbiddenWorkerManifestFields,
+});
 export type WorkerBundleManifest = typeof WorkerBundleManifestSchema.Type;
 
 /** Reusable optional `runtime` and `worker` struct fields shared by `ConnectorRuntimeMetadataSchema` and `ConnectorManifestSchema`. */
@@ -239,10 +249,20 @@ export const OptionalConnectorRuntimeFields = Schema.Struct({
   worker: Schema.optionalKey(WorkerBundleManifestSchema),
 });
 
-type ConnectorRuntimeFields = typeof OptionalConnectorRuntimeFields.Type;
+const ConnectorRuntimeConsistencyStruct = Schema.Struct({
+  ...OptionalConnectorRuntimeFields.fields,
+  /** Optional validated secret-free webhook ingress contract whose `connector` slug must match `worker.connector` when present. */
+  webhookIngress: Schema.optionalKey(WebhookIngressDescriptorSchema),
+});
 
-/** Enforces that `jive.connector.worker` is present if and only if `jive.connector.runtime` is `"cloudflare-worker"`. */
-export const validateConnectorRuntimeConsistency = (metadata: ConnectorRuntimeFields): true | string => {
+type ConnectorRuntimeConsistencyFields = typeof ConnectorRuntimeConsistencyStruct.Type;
+
+/**
+ * Enforces cross-field consistency on `jive.connector`:
+ * 1. `jive.connector.worker` is present if and only if `jive.connector.runtime` is `"cloudflare-worker"`.
+ * 2. When both `jive.connector.worker` and `jive.connector.webhookIngress` are present, their `connector` slugs match.
+ */
+export const validateConnectorRuntimeConsistency = (metadata: ConnectorRuntimeConsistencyFields): true | string => {
   const maybeRuntime = Option.fromUndefinedOr(metadata.runtime);
   const maybeWorker = Option.fromUndefinedOr(metadata.worker);
   if (Option.contains(maybeRuntime, "cloudflare-worker") && Option.isNone(maybeWorker)) {
@@ -251,14 +271,20 @@ export const validateConnectorRuntimeConsistency = (metadata: ConnectorRuntimeFi
   if (Option.isSome(maybeWorker) && !Option.contains(maybeRuntime, "cloudflare-worker")) {
     return 'jive.connector.worker requires jive.connector.runtime to be "cloudflare-worker"';
   }
+  const maybeWebhookIngress = Option.fromUndefinedOr(metadata.webhookIngress);
+  if (Option.isSome(maybeWorker) && Option.isSome(maybeWebhookIngress) && maybeWebhookIngress.value.connector !== maybeWorker.value.connector) {
+    const webhookSlug = JSON.stringify(maybeWebhookIngress.value.connector);
+    const workerSlug = JSON.stringify(maybeWorker.value.connector);
+    return `jive.connector.webhookIngress.connector ${webhookSlug} must match jive.connector.worker.connector ${workerSlug}`;
+  }
   return true;
 };
 
 /**
- * Validated runtime & Worker bundle metadata slice of `jive.connector` in a published `package.json`.
- * Accepts legacy Convex component manifests that omit both `runtime` and `worker`.
+ * Validated runtime, Worker bundle, and optional webhook ingress metadata slice of `jive.connector` in a published
+ * `package.json`. Accepts legacy Convex component manifests that omit `runtime` and `worker`.
  */
-export const ConnectorRuntimeMetadataSchema = OptionalConnectorRuntimeFields.check(Schema.makeFilter(validateConnectorRuntimeConsistency));
+export const ConnectorRuntimeMetadataSchema = ConnectorRuntimeConsistencyStruct.check(Schema.makeFilter(validateConnectorRuntimeConsistency));
 export type ConnectorRuntimeMetadata = typeof ConnectorRuntimeMetadataSchema.Type;
 
 /** Secret-free JSON payload returned with HTTP 200 by a Worker connector's readiness/version probe. */
@@ -269,133 +295,89 @@ export const WorkerReadinessResponseSchema = Schema.Struct({
 });
 export type WorkerReadinessResponse = typeof WorkerReadinessResponseSchema.Type;
 
-/** Per-release readiness status recorded in `jive-sh/package-index` for index-confirmed CI deploys (`REQ-7`). */
+/** Per-release readiness status recorded in `jive-sh/package-index/index.json` under `connectorReleases` (`REQ-7`). */
 export const ConnectorReleaseReadinessStatusSchema = Schema.Literals(CONNECTOR_RELEASE_READINESS_STATUSES);
 export type ConnectorReleaseReadinessStatus = typeof ConnectorReleaseReadinessStatusSchema.Type;
 
-/** Declarative `jive-sh/package-index` per-release readiness entry for one exact connector version. */
+/** Declarative `jive-sh/package-index/index.json` per-release readiness entry for one exact connector version. */
 export const ConnectorReleaseReadinessSchema = Schema.Struct({
-  /** Lowercase connector slug (e.g. `"github"`). */
-  connector: ConnectorSlugSchema,
-  /** Exact published npm package version (e.g. `"0.42.0"`). */
-  version: ConnectorReleaseVersionSchema,
-  /** Current ingestion/deployment readiness state in `jive-sh/package-index`. */
+  /** Current ingestion/deployment readiness state (`"ready"`, `"failed"`, or `"superseded"`). */
   status: ConnectorReleaseReadinessStatusSchema,
-  /** Optional human-readable diagnostic summary (typically populated when `status` is `"failed"`). */
-  reason: Schema.optionalKey(NonBlankStringSchema),
-  /** Optional epoch millisecond timestamp when this status was recorded. */
-  updatedAt: Schema.optionalKey(NonNegativeEpochMsSchema),
+  /** Optional lowercase 64-character hex SHA-256 digest of the ingested `dist/worker.mjs` bundle. */
+  bundleSha256: Schema.optionalKey(BundleSha256Schema),
+  /** ISO-8601 timestamp when this release readiness entry was recorded. */
+  updatedAt: ReleaseUpdatedAtSchema,
 });
 export type ConnectorReleaseReadiness = typeof ConnectorReleaseReadinessSchema.Type;
 
-/** Per-release readiness map keyed by exact release version string, ensuring each map key matches `entry.version`. */
-export const ConnectorReleaseReadinessMapSchema = Schema.Record(ConnectorReleaseVersionSchema, ConnectorReleaseReadinessSchema).check(
-  Schema.makeFilter((releases) => {
-    for (const [versionKey, entry] of Object.entries(releases)) {
-      if (entry.version !== versionKey) {
-        return `readiness map key ${JSON.stringify(versionKey)} does not match entry.version ${JSON.stringify(entry.version)}`;
-      }
-    }
-    return true;
-  }),
-);
+/** Per-release readiness map (`connectorReleases`) keyed by exact release version string in `jive-sh/package-index/index.json`. */
+export const ConnectorReleaseReadinessMapSchema = Schema.Record(ConnectorReleaseVersionSchema, ConnectorReleaseReadinessSchema);
 export type ConnectorReleaseReadinessMap = typeof ConnectorReleaseReadinessMapSchema.Type;
 
 /** Returns the effective connector runtime, defaulting omitted `runtime` to `"convex-component"` for backward compatibility. */
 export const connectorRuntimeOf = (metadata: Pick<ConnectorRuntimeMetadata, "runtime">): ConnectorRuntime =>
   Option.getOrElse(Option.fromUndefinedOr(metadata.runtime), () => DEFAULT_CONNECTOR_RUNTIME);
 
-/** Returns the effective readiness probe pathname for a Worker bundle manifest, defaulting to `"/readiness"`. */
-export const workerReadinessPathOf = (worker: Pick<WorkerBundleManifest, "readinessPath">): string =>
-  Option.getOrElse(Option.fromUndefinedOr(worker.readinessPath), () => WORKER_CONNECTOR_READINESS_PATH);
+/** Returns the declared upstream egress host allowlist for a Worker bundle manifest. */
+export const allowedHostsOf = (worker: Pick<WorkerBundleManifest, "allowedHosts">): ReadonlyArray<string> => worker.allowedHosts;
 
-/** Returns all package-relative module paths (`[mainModule, ...additionalModules]`) declared by a Worker bundle manifest. */
-export const workerBundleModulesOf = (worker: Pick<WorkerBundleManifest, "mainModule" | "additionalModules">): ReadonlyArray<string> => [
-  worker.mainModule,
-  ...Option.getOrElse(Option.fromUndefinedOr(worker.additionalModules), () => []),
-];
+/** Checks whether a concrete upstream `hostname` is permitted by a Worker bundle manifest's `allowedHosts`. */
+export const isHostAllowedForWorker = (worker: Pick<WorkerBundleManifest, "allowedHosts">, hostname: string): boolean =>
+  isValidPublicHostname(hostname) && worker.allowedHosts.some((pattern) => matchesAllowedHost(pattern, hostname));
 
-/** Returns the declared upstream egress host allowlist for a Worker bundle manifest, defaulting to `[]`. */
-export const allowedHostsOf = (worker: Pick<WorkerBundleManifest, "allowedHosts">): ReadonlyArray<string> =>
-  Option.getOrElse(Option.fromUndefinedOr(worker.allowedHosts), () => []);
+/** Returns `true` iff a `package-index` `connectorReleases` entry has `status: "ready"`. */
+export const isConnectorReleaseReady = (entry: ConnectorReleaseReadiness): boolean => entry.status === "ready";
 
-/** Returns whether a Worker bundle manifest allows a per-connection validated dynamic host, defaulting to `false`. */
-export const allowsDynamicHostOf = (worker: Pick<WorkerBundleManifest, "allowsDynamicHost">): boolean =>
-  Option.getOrElse(Option.fromUndefinedOr(worker.allowsDynamicHost), () => false);
+/** Returns `true` iff the exact `version` exists in a `package-index` `connectorReleases` map with `status: "ready"`. */
+export const isConnectorReleaseReadyInMap = (connectorReleases: ConnectorReleaseReadinessMap, version: string): boolean =>
+  Option.exists(Record.get(connectorReleases, version), isConnectorReleaseReady);
 
-/**
- * Checks whether an upstream `host` is permitted by a Worker bundle manifest's `allowedHosts` and optional
- * `allowsDynamicHost` policy (always rejecting invalid/non-public hostnames).
- */
-export const isHostAllowedForWorker = (input: {
-  readonly worker: Pick<WorkerBundleManifest, "allowedHosts" | "allowsDynamicHost">;
-  readonly host: string;
-  readonly maybeDynamicHost: Option.Option<string>;
-}): boolean => {
-  if (!isValidAllowedHost(input.host)) return false;
-  if (allowedHostsOf(input.worker).includes(input.host)) return true;
-  if (!allowsDynamicHostOf(input.worker)) return false;
-  return Option.exists(input.maybeDynamicHost, (dynamicHost) => isValidAllowedHost(dynamicHost) && dynamicHost === input.host);
-};
-
-/** Returns `true` iff a `package-index` readiness entry matches the exact expected connector and version with `status: "ready"`. */
-export const isConnectorReleaseReady = (
-  entry: ConnectorReleaseReadiness,
-  expected: { readonly connector: string; readonly version: string },
-): boolean => entry.status === "ready" && entry.connector === expected.connector && entry.version === expected.version;
-
-/** Returns `true` iff the exact expected `(connector, version)` exists in a `package-index` readiness map with `status: "ready"`. */
-export const isConnectorReleaseReadyInMap = (
-  releases: ConnectorReleaseReadinessMap,
-  expected: { readonly connector: string; readonly version: string },
-): boolean => Option.exists(Record.get(releases, expected.version), (entry) => isConnectorReleaseReady(entry, expected));
-
-/** Decodes an unknown value into a validated {@link WorkerBundleManifest}, throwing on schema failure. */
-export const decodeWorkerBundleManifest = Schema.decodeUnknownSync(WorkerBundleManifestSchema);
+/** Decodes an unknown value into a validated {@link WorkerBundleManifest} with strict excess-property rejection. */
+export const decodeWorkerBundleManifest = Schema.decodeUnknownSync(WorkerBundleManifestSchema, WORKER_MANIFEST_STRICT_PARSE_OPTIONS);
 
 /** Encodes a {@link WorkerBundleManifest} into its validated JSON-serializable manifest form. */
 export const encodeWorkerBundleManifest = Schema.encodeSync(WorkerBundleManifestSchema);
 
-/** Validates an unknown value against {@link WorkerBundleManifestSchema}, returning `Result.succeed` or a readable error message. */
+/** Validates an unknown value against {@link WorkerBundleManifestSchema} with strict excess-property rejection. */
 export const validateWorkerBundleManifest = (value: unknown): Result.Result<WorkerBundleManifest, string> =>
-  Result.mapError(Schema.decodeUnknownResult(WorkerBundleManifestSchema)(value), (error) => error.message);
+  Result.mapError(Schema.decodeUnknownResult(WorkerBundleManifestSchema, WORKER_MANIFEST_STRICT_PARSE_OPTIONS)(value), (error) => error.message);
 
-/** Decodes an unknown `jive.connector` value into a validated {@link ConnectorRuntimeMetadata}, throwing on schema failure. */
-export const decodeConnectorRuntimeMetadata = Schema.decodeUnknownSync(ConnectorRuntimeMetadataSchema);
+/** Decodes an unknown runtime metadata block into a validated {@link ConnectorRuntimeMetadata} with strict excess-property rejection. */
+export const decodeConnectorRuntimeMetadata = Schema.decodeUnknownSync(ConnectorRuntimeMetadataSchema, WORKER_MANIFEST_STRICT_PARSE_OPTIONS);
 
 /** Encodes a {@link ConnectorRuntimeMetadata} into its validated JSON-serializable manifest form. */
 export const encodeConnectorRuntimeMetadata = Schema.encodeSync(ConnectorRuntimeMetadataSchema);
 
-/** Validates an unknown `jive.connector` value against {@link ConnectorRuntimeMetadataSchema}. */
+/** Validates an unknown runtime metadata block against {@link ConnectorRuntimeMetadataSchema} with strict excess-property rejection. */
 export const validateConnectorRuntimeMetadata = (value: unknown): Result.Result<ConnectorRuntimeMetadata, string> =>
-  Result.mapError(Schema.decodeUnknownResult(ConnectorRuntimeMetadataSchema)(value), (error) => error.message);
+  Result.mapError(Schema.decodeUnknownResult(ConnectorRuntimeMetadataSchema, WORKER_MANIFEST_STRICT_PARSE_OPTIONS)(value), (error) => error.message);
 
 /** Decodes an unknown JSON response body into a validated {@link WorkerReadinessResponse}, throwing on schema failure. */
-export const decodeWorkerReadinessResponse = Schema.decodeUnknownSync(WorkerReadinessResponseSchema);
+export const decodeWorkerReadinessResponse = Schema.decodeUnknownSync(WorkerReadinessResponseSchema, WORKER_MANIFEST_STRICT_PARSE_OPTIONS);
 
 /** Encodes a {@link WorkerReadinessResponse} into its validated JSON payload form. */
 export const encodeWorkerReadinessResponse = Schema.encodeSync(WorkerReadinessResponseSchema);
 
 /** Validates an unknown JSON response body against {@link WorkerReadinessResponseSchema}. */
 export const validateWorkerReadinessResponse = (value: unknown): Result.Result<WorkerReadinessResponse, string> =>
-  Result.mapError(Schema.decodeUnknownResult(WorkerReadinessResponseSchema)(value), (error) => error.message);
+  Result.mapError(Schema.decodeUnknownResult(WorkerReadinessResponseSchema, WORKER_MANIFEST_STRICT_PARSE_OPTIONS)(value), (error) => error.message);
 
-/** Decodes an unknown value into a validated {@link ConnectorReleaseReadiness}, throwing on schema failure. */
-export const decodeConnectorReleaseReadiness = Schema.decodeUnknownSync(ConnectorReleaseReadinessSchema);
+/** Decodes an unknown value into a validated {@link ConnectorReleaseReadiness} with strict excess-property rejection. */
+export const decodeConnectorReleaseReadiness = Schema.decodeUnknownSync(ConnectorReleaseReadinessSchema, WORKER_MANIFEST_STRICT_PARSE_OPTIONS);
 
 /** Encodes a {@link ConnectorReleaseReadiness} into its validated JSON-serializable form. */
 export const encodeConnectorReleaseReadiness = Schema.encodeSync(ConnectorReleaseReadinessSchema);
 
-/** Validates an unknown value against {@link ConnectorReleaseReadinessSchema}. */
+/** Validates an unknown value against {@link ConnectorReleaseReadinessSchema} with strict excess-property rejection. */
 export const validateConnectorReleaseReadiness = (value: unknown): Result.Result<ConnectorReleaseReadiness, string> =>
-  Result.mapError(Schema.decodeUnknownResult(ConnectorReleaseReadinessSchema)(value), (error) => error.message);
+  Result.mapError(Schema.decodeUnknownResult(ConnectorReleaseReadinessSchema, WORKER_MANIFEST_STRICT_PARSE_OPTIONS)(value), (error) => error.message);
 
-/** Decodes an unknown value into a validated {@link ConnectorReleaseReadinessMap}, throwing on schema failure. */
-export const decodeConnectorReleaseReadinessMap = Schema.decodeUnknownSync(ConnectorReleaseReadinessMapSchema);
+/** Decodes an unknown value into a validated {@link ConnectorReleaseReadinessMap} with strict excess-property rejection. */
+export const decodeConnectorReleaseReadinessMap = Schema.decodeUnknownSync(ConnectorReleaseReadinessMapSchema, WORKER_MANIFEST_STRICT_PARSE_OPTIONS);
 
 /** Encodes a {@link ConnectorReleaseReadinessMap} into its validated JSON-serializable form. */
 export const encodeConnectorReleaseReadinessMap = Schema.encodeSync(ConnectorReleaseReadinessMapSchema);
 
-/** Validates an unknown value against {@link ConnectorReleaseReadinessMapSchema}. */
+/** Validates an unknown value against {@link ConnectorReleaseReadinessMapSchema} with strict excess-property rejection. */
 export const validateConnectorReleaseReadinessMap = (value: unknown): Result.Result<ConnectorReleaseReadinessMap, string> =>
-  Result.mapError(Schema.decodeUnknownResult(ConnectorReleaseReadinessMapSchema)(value), (error) => error.message);
+  Result.mapError(Schema.decodeUnknownResult(ConnectorReleaseReadinessMapSchema, WORKER_MANIFEST_STRICT_PARSE_OPTIONS)(value), (error) => error.message);

@@ -10,6 +10,7 @@ import {
   encodeWorkerReadinessResponse,
   isValidAllowedHost,
   isValidWorkerReadinessPath,
+  MAX_WORKER_ALLOWED_HOSTS,
   WORKER_CONNECTOR_READINESS_PATH,
   type WorkerReadinessResponse,
 } from "./manifest";
@@ -303,10 +304,8 @@ interface SandboxConnectorDefinitionOptional<Token> {
   readonly continueFlow: (input: SandboxContinuationInput) => Effect.Effect<SandboxContinuationHandlerResult, SystemError>;
   /** Static secret-free refusal messages keyed by `SystemFailure.maybeCode` for `refresh` and `continueFlow`. */
   readonly refusals: Readonly<Record<string, string>>;
-  /** Strict lowercase upstream egress hostnames allowed by this connector. */
+  /** Strict lowercase upstream egress hostnames or single-level `*.example.com` wildcards (`<= 64` unique entries). */
   readonly allowedHosts: ReadonlyArray<string>;
-  /** Whether this connector allows a per-connection validated dynamic host (e.g. Jira/Convex). Defaults to `false`. */
-  readonly allowsDynamicHost: boolean;
   /** Optional secret-free readiness/version probe served alongside sandbox routes. */
   readonly readiness: WorkerConnectorReadinessConfig;
 }
@@ -343,7 +342,6 @@ export interface DefinedSandboxConnector<Token> {
   readonly definition: SandboxConnectorDefinition<Token>;
   readonly connector: string;
   readonly allowedHosts: ReadonlyArray<string>;
-  readonly allowsDynamicHost: boolean;
   readonly invoke: (request: SandboxInvokeRequest, env: Readonly<Record<string, unknown>>) => Promise<SandboxInvokeResponse>;
   readonly refresh: (request: SandboxRefreshRequest, env: Readonly<Record<string, unknown>>) => Promise<SandboxRefreshResponse>;
   readonly receiveEvents: (request: SandboxEventsReceiveRequest, env: Readonly<Record<string, unknown>>) => Promise<SandboxEventsReceiveResponse>;
@@ -459,13 +457,14 @@ const resolveSandboxReadiness = (
     return { path, payload };
   });
 
-const validateSandboxDefinition = <Token>(
-  definition: SandboxConnectorDefinition<Token>,
-): { readonly allowedHosts: ReadonlyArray<string>; readonly allowsDynamicHost: boolean } => {
+const validateSandboxDefinition = <Token>(definition: SandboxConnectorDefinition<Token>): ReadonlyArray<string> => {
   if (!WEBHOOK_CONNECTOR_SLUG_PATTERN.test(definition.connector)) {
     throw new Error(`sandbox connector slug ${JSON.stringify(definition.connector)} must match ${WEBHOOK_CONNECTOR_SLUG_PATTERN.source}`);
   }
   const allowedHosts = Option.getOrElse(Option.fromUndefinedOr(definition.allowedHosts), () => []);
+  if (allowedHosts.length > MAX_WORKER_ALLOWED_HOSTS) {
+    throw new Error(`sandbox allowedHosts must contain at most ${MAX_WORKER_ALLOWED_HOSTS} entries (got ${allowedHosts.length})`);
+  }
   const seen = new Set<string>();
   for (const host of allowedHosts) {
     if (!isValidAllowedHost(host)) {
@@ -476,9 +475,8 @@ const validateSandboxDefinition = <Token>(
     }
     seen.add(host);
   }
-  const allowsDynamicHost = Option.getOrElse(Option.fromUndefinedOr(definition.allowsDynamicHost), () => false);
   resolveSandboxReadiness(definition.connector, Option.fromUndefinedOr(definition.readiness));
-  return { allowedHosts: [...allowedHosts], allowsDynamicHost };
+  return [...allowedHosts];
 };
 
 const parseUrlPathname = (url: string): Option.Option<string> => {
@@ -534,9 +532,8 @@ const tryDecode = <A>(decode: (value: unknown) => A, raw: unknown): Option.Optio
   }
 };
 
-const isDefinedSandboxConnector = <Token>(
-  value: DefinedSandboxConnector<Token> | SandboxConnectorDefinition<Token>,
-): value is DefinedSandboxConnector<Token> => "createFetchHandler" in value;
+const isDefinedSandbox = <Token>(input: DefinedSandboxConnector<Token> | SandboxConnectorDefinition<Token>): input is DefinedSandboxConnector<Token> =>
+  "createFetchHandler" in input;
 
 /**
  * Defines a zero-binding Cloudflare Dynamic Worker (`env.LOADER`) sandbox connector.
@@ -546,7 +543,7 @@ const isDefinedSandboxConnector = <Token>(
  * and scrubs every response and error against credential/webhook/continuation secrets.
  */
 export function defineSandboxConnector<Token>(definition: SandboxConnectorDefinition<Token>): DefinedSandboxConnector<Token> {
-  const { allowedHosts, allowsDynamicHost } = validateSandboxDefinition(definition);
+  const allowedHosts = validateSandboxDefinition(definition);
   const refusals = Option.getOrElse(Option.fromUndefinedOr(definition.refusals), (): Readonly<Record<string, string>> => ({}));
 
   const runInvoke = async (request: SandboxInvokeRequest, env: Readonly<Record<string, unknown>>): Promise<SandboxInvokeResponse> => {
@@ -811,7 +808,6 @@ export function defineSandboxConnector<Token>(definition: SandboxConnectorDefini
     definition,
     connector: definition.connector,
     allowedHosts,
-    allowsDynamicHost,
     invoke: runInvoke,
     refresh: runRefresh,
     receiveEvents: runReceiveEvents,
@@ -829,6 +825,6 @@ export function createSandboxFetchHandler<Token>(
   connector: DefinedSandboxConnector<Token> | SandboxConnectorDefinition<Token>,
   options: SandboxFetchHandlerOptions = {},
 ): SandboxFetchHandler {
-  const defined = isDefinedSandboxConnector(connector) ? connector : defineSandboxConnector(connector);
+  const defined = isDefinedSandbox(connector) ? connector : defineSandboxConnector(connector);
   return defined.createFetchHandler(Option.some(options));
 }

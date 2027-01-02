@@ -71,8 +71,7 @@ const buildSampleConnector = () => {
 
   const connector = defineSandboxConnector<TestToken>({
     connector: "github",
-    allowedHosts: ["api.github.com", "uploads.github.com"],
-    allowsDynamicHost: false,
+    allowedHosts: ["api.github.com", "*.github.com"],
     readiness: { version: "0.42.0", connector: "github" },
     refusals: {
       rate_limited: "upstream rate limit exceeded",
@@ -392,10 +391,7 @@ describe("zero-binding Dynamic Worker sandbox connector contract", () => {
     }
 
     // Excess properties (e.g. smuggling extra bindings/context) are rejected fail-closed.
-    const excessRes = await handler(
-      postJson(SANDBOX_INVOKE_PATH, { credential, operation: "repository.get", args: {}, env: {}, db: "forbidden" }),
-      EMPTY_ENV,
-    );
+    const excessRes = await handler(postJson(SANDBOX_INVOKE_PATH, { credential, operation: "repository.get", args: {}, env: {}, db: "forbidden" }), EMPTY_ENV);
     expect(excessRes.status).toBe(400);
     const excessBody = await excessRes.text();
     expect(excessBody).not.toContain(ACCESS_TOKEN);
@@ -660,8 +656,7 @@ describe("zero-binding Dynamic Worker sandbox connector contract", () => {
 
   test("serves readiness probe, enforces HTTP protocol guards, and validates definition metadata eagerly", async () => {
     const { connector } = buildSampleConnector();
-    expect(connector.allowedHosts).toEqual(["api.github.com", "uploads.github.com"]);
-    expect(connector.allowsDynamicHost).toBe(false);
+    expect(connector.allowedHosts).toEqual(["api.github.com", "*.github.com"]);
     expect(containsSandboxSecret({ a: ACCESS_TOKEN }, [ACCESS_TOKEN])).toBe(true);
     expect(containsSandboxSecret({ a: "public" }, [ACCESS_TOKEN])).toBe(false);
 
@@ -705,15 +700,17 @@ describe("zero-binding Dynamic Worker sandbox connector contract", () => {
       }),
     ).toThrow();
 
-    expect(() =>
-      defineSandboxConnector({
-        connector: "github",
-        allowedHosts: ["*.github.com"],
-        tokenOf: (cred) => String(cred),
-        secretsOf: (token) => [token],
-        invoke: () => Effect.succeed({}),
-      }),
-    ).toThrow();
+    for (const invalidAllowedHost of ["*", "*.com", "*.*.github.com", "metadata.google.internal", "localhost", "127.0.0.1"]) {
+      expect(() =>
+        defineSandboxConnector({
+          connector: "github",
+          allowedHosts: [invalidAllowedHost],
+          tokenOf: (cred) => String(cred),
+          secretsOf: (token) => [token],
+          invoke: () => Effect.succeed({}),
+        }),
+      ).toThrow();
+    }
 
     expect(() =>
       defineSandboxConnector({

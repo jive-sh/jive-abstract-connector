@@ -1,6 +1,7 @@
 import { Effect, FileSystem, Formatter, Option, Predicate, Record, Schema, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { relative, resolve } from "node:path";
+import { WORKER_MANIFEST_STRICT_PARSE_OPTIONS } from "jive-abstract-connector";
 import { LOCAL_ENVIRONMENT, releaseVersion } from "jive-abstract-library";
 import {
   BUILD_TSCONFIG_FILE,
@@ -128,7 +129,7 @@ export class ComponentPackageImpl
       return yield* Effect.fail(`${manifestPath} is missing jive.${CONNECTOR_MANIFEST_KEY}: run jive:cicd:build first`);
     }
     yield* pipe(
-      Schema.decodeUnknownEffect(ConnectorManifestSchema)(maybeConnector.value),
+      Schema.decodeUnknownEffect(ConnectorManifestSchema, WORKER_MANIFEST_STRICT_PARSE_OPTIONS)(maybeConnector.value),
       Effect.mapError((error) => `${manifestPath} has invalid jive.${CONNECTOR_MANIFEST_KEY}: ${error.message}`),
     );
     if ((yield* this.exists(BUILT_ENTRY)) && (yield* this.exists(BUILT_COMPONENT_CONFIG))) {
