@@ -532,6 +532,10 @@ on 0.15.1. None of Jive's own connectors had to change any other code for it. 0.
   keep their updated reach, the gate, the export and the account list see every row, and what can't be done whole is
   refused and changes nothing.
 - `tsconfig.json` is this package's own. `tsconfig.package.json` is the one it publishes for connectors to extend.
+- Both `jive create connector` and `jive-connector create` declare Convex and Effect as peers so the connector can use
+  the installing app's copies. Keep supported ranges in `peerDependencies` and exact test versions in
+  `devDependencies`. The build publishes only the ranges. Add `@jive-sh/workflow-platform` the same way when
+  the connector imports it.
 - Run `jive create connector` to start from the sample connector. Connector packages define the six plan-driven Jive CI/CD
   scripts (`jive:cicd:build:plan`, `jive:cicd:build`, `jive:cicd:audit`, `jive:cicd:deploy:plan`,
   `jive:cicd:upload-artifacts`, `jive:cicd:deploy`) pointing at `jive-connector cicd <hook>`, omit `jive.cicd` and

@@ -15,6 +15,6 @@ export class ConvexCliImpl extends implementing(resourceModules.ConvexCli).uses(
   }
 
   private *convex(cwd: string, args: ReadonlyArray<string>, purpose: string): EffectGen<void, string> {
-    yield* this.dependencies.Process.run({ command: "bunx", args: ["convex", ...args], cwd, env: LOCAL_DEPLOYMENT_ENV, purpose });
+    yield* this.dependencies.Process.run({ command: "bunx", args: ["convex", ...args], cwd, extendEnv: true, env: LOCAL_DEPLOYMENT_ENV, purpose });
   }
 }

@@ -8,6 +8,7 @@ export class TypeScriptImpl extends implementing(resourceModules.TypeScript).use
       command: "bunx",
       args: ["tsc", "--pretty", "-p", input.project],
       cwd: ".",
+      extendEnv: true,
       env: {},
       purpose: input.purpose,
     });

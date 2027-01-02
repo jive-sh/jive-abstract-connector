@@ -47,6 +47,7 @@ export class ExampleAppImpl
             command: "bun",
             args: ["pm", "pack", "--quiet", "--filename", tarballPath],
             cwd: PACKAGE_OUTDIR,
+            extendEnv: true,
             env: {},
             purpose: "pack the built package",
           });
@@ -81,6 +82,7 @@ export class ExampleAppImpl
             command: "bun",
             args: ["install"],
             cwd: auditAppDir,
+            extendEnv: true,
             env: {},
             purpose: "install the built package into the audit app",
           });
