@@ -41,11 +41,11 @@ describe("an answer", () => {
 });
 
 describe("why a system failed", () => {
-  const absent = (): unknown => {};
+  const empty: ReadonlyArray<unknown> = [];
   const invalidDelays: ReadonlyArray<{ readonly name: string; readonly value: unknown }> = [
     { name: "header text", value: "3750" },
     { name: "null", value: JSON.parse("null") },
-    { name: "an absent delay", value: absent() },
+    { name: "an absent delay", value: empty[0] },
   ];
   test.each(invalidDelays)("omits $name from retry fields", ({ value }) => {
     expect(retryAfterFields(value)).toEqual({});
