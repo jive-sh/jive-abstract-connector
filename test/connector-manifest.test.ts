@@ -12,7 +12,12 @@ import { layerLive } from "../tools/resource-cli/common/layer";
 import { publishedManifestOf } from "../tools/resource-cli/modules/component-package/published-manifest";
 import { ConnectorManifestImpl } from "../tools/resource-cli/modules/connector-manifest/impl";
 import { resourceModules } from "../tools/resource-cli/modules/index";
-import { ConnectorIdentitySchema, ConnectorManifestSchema, connectorManifestOf } from "../tools/resource-cli/public/connector-manifest";
+import {
+  ConnectorIdentitySchema,
+  ConnectorManifestSchema,
+  connectorManifestOf,
+  validateConnectorManifest,
+} from "../tools/resource-cli/public/connector-manifest";
 import { PackageJsonSchema } from "../tools/resource-cli/public/manifest";
 import { commonScaffoldFiles } from "../tools/resource-cli/public/scaffold";
 
@@ -348,29 +353,67 @@ describe("the published manifest", () => {
   test("validates and emits jive.connector.runtime and jive.connector.worker on ConnectorManifestSchema", () => {
     const worker: WorkerBundleManifest = {
       connector: "sample",
-      mainModule: "dist/worker/index.js",
-      additionalModules: ["dist/worker/chunk.js"],
+      mainModule: "dist/worker.mjs",
       compatibilityDate: "2026-01-01",
       compatibilityFlags: ["nodejs_compat"],
-      entrypoint: "SampleConnectorWorker",
-      readinessPath: "/internal/readiness",
+      allowedHosts: ["api.sample.example", "*.sample.example"],
+      allowDynamicConnectionHost: true,
+    };
+    const matchingWebhookIngress: WebhookIngressDescriptor = {
+      connector: "sample",
+      edgeVerify: { kind: "mtls-client-cert", allowedSans: ["platform-tls-client.sample.example"] },
+      routingKey: { from: "jsonPath", path: ["team_id"] },
+      deliveryId: { from: "jsonPath", path: ["event_id"] },
+      maxBodyBytes: 1_048_576,
     };
 
     const legacyConvex = { identity: "sampleIdentity", component: "sample", environment: ["CONNECTION_KEY"] };
     expect(Schema.is(ConnectorManifestSchema)(legacyConvex)).toBe(true);
+    expect(Result.isSuccess(validateConnectorManifest(legacyConvex))).toBe(true);
 
     const explicitConvex = { ...legacyConvex, runtime: "convex-component" as const };
     expect(Schema.is(ConnectorManifestSchema)(explicitConvex)).toBe(true);
 
-    const workerConnector = { ...legacyConvex, runtime: "cloudflare-worker" as const, worker };
+    const workerConnector = { ...legacyConvex, runtime: "cloudflare-worker" as const, worker, webhookIngress: matchingWebhookIngress };
     expect(Schema.is(ConnectorManifestSchema)(workerConnector)).toBe(true);
+    expect(Result.isSuccess(validateConnectorManifest(workerConnector))).toBe(true);
     const manifest = publishedManifestOf({ packageJson, version: "0.1.0-local", rootFiles: [], hasConnect: false, connector: workerConnector });
     expect(manifest).toMatchObject({ jive: { connector: { identity: "sampleIdentity", runtime: "cloudflare-worker", worker } } });
 
     expect(Schema.is(ConnectorManifestSchema)({ ...legacyConvex, runtime: "cloudflare-worker" })).toBe(false);
     expect(Schema.is(ConnectorManifestSchema)({ ...legacyConvex, runtime: "convex-component", worker })).toBe(false);
     expect(Schema.is(ConnectorManifestSchema)({ ...legacyConvex, worker })).toBe(false);
-    expect(Schema.is(ConnectorManifestSchema)({ ...legacyConvex, runtime: "cloudflare-worker", worker: { ...worker, readinessPath: "/rpc" } })).toBe(false);
+    expect(
+      Result.isFailure(
+        validateConnectorManifest({ ...legacyConvex, runtime: "cloudflare-worker", worker, webhookIngress: { ...matchingWebhookIngress, connector: "other" } }),
+      ),
+    ).toBe(true);
+
+    for (const forbiddenField of [
+      { bindings: { DB: "d1" } },
+      { scriptName: "sample-worker" },
+      { entrypoint: "SampleConnectorWorker" },
+      { readinessPath: "/readiness" },
+      { additionalModules: ["dist/chunk.mjs"] },
+      { unexpectedKey: true },
+      { allowDynamicConnectionHost: "true" },
+    ]) {
+      const invalidWorker = { ...worker, ...forbiddenField };
+      expect(Result.isFailure(validateConnectorManifest({ ...legacyConvex, runtime: "cloudflare-worker", worker: invalidWorker }))).toBe(true);
+    }
+
+    for (const badHosts of [
+      ["*"],
+      ["*.com"],
+      ["*.*.sample.example"],
+      ["https://api.sample.example"],
+      ["metadata.google.internal"],
+      ["localhost"],
+      ["127.0.0.1"],
+    ]) {
+      const invalidWorker = { ...worker, allowedHosts: badHosts };
+      expect(Schema.is(ConnectorManifestSchema)({ ...legacyConvex, runtime: "cloudflare-worker", worker: invalidWorker })).toBe(false);
+    }
   });
 
   test.each([

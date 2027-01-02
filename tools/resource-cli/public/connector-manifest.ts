@@ -6,6 +6,7 @@ import {
   validateConnectorRuntimeConsistency,
   validateWebhookIngressDescriptor,
   WebhookIngressDescriptorSchema,
+  WORKER_MANIFEST_STRICT_PARSE_OPTIONS,
 } from "jive-abstract-connector";
 import { CLIENT_ENTRYPOINT, COMPONENT_CONFIG_FILE } from "../common/constants";
 
@@ -39,6 +40,13 @@ export const ConnectorManifestSchema = Schema.Struct({
   ...OptionalConnectorRuntimeFields.fields,
 }).check(Schema.makeFilter(validateConnectorRuntimeConsistency));
 export type ConnectorManifest = typeof ConnectorManifestSchema.Type;
+
+/** Decodes an unknown `jive.connector` block against {@link ConnectorManifestSchema} with strict excess-property rejection. */
+export const decodeConnectorManifest = Schema.decodeUnknownSync(ConnectorManifestSchema, WORKER_MANIFEST_STRICT_PARSE_OPTIONS);
+
+/** Validates an unknown `jive.connector` block against {@link ConnectorManifestSchema} with strict excess-property rejection. */
+export const validateConnectorManifest = (value: unknown): Result.Result<ConnectorManifest, string> =>
+  Result.mapError(Schema.decodeUnknownResult(ConnectorManifestSchema, WORKER_MANIFEST_STRICT_PARSE_OPTIONS)(value), (error) => error.message);
 
 const ConnectorInputSchema = Schema.Struct({
   name: Schema.String,
@@ -184,7 +192,7 @@ export const connectorManifestOf = (input: {
       ...Option.match(maybeWebhookIngress, { onNone: () => ({}), onSome: (webhookIngress) => ({ webhookIngress }) }),
     };
     return yield* Result.mapError(
-      Schema.decodeUnknownResult(ConnectorManifestSchema)(candidate),
+      Schema.decodeUnknownResult(ConnectorManifestSchema, WORKER_MANIFEST_STRICT_PARSE_OPTIONS)(candidate),
       () =>
         `The identity's export (${identity}), the component's name (${analysis.name}) and its environment variables (${declared.join(", ")}) must be names an organization can import and mount`,
     );
