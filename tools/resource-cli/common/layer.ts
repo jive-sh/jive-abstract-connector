@@ -8,6 +8,7 @@ import { ContractImpl } from "../modules/contract/impl";
 import { ConvexCliImpl } from "../modules/convex-cli/impl";
 import { ExampleAppImpl } from "../modules/example-app/impl";
 import { PackageImpl } from "../modules/package/impl";
+import { PackageIndexWaitImpl } from "../modules/package-index-wait/impl";
 import { ProcessImpl } from "../modules/process/impl";
 import { ReleaseImpl } from "../modules/release/impl";
 import { ScaffoldImpl } from "../modules/scaffold/impl";
@@ -19,6 +20,7 @@ export const layerLive = pipe(
   SignInProbeImpl.Layer,
   Layer.provideMerge(ScaffoldImpl.Layer),
   Layer.provideMerge(ReleaseImpl.Layer),
+  Layer.provideMerge(PackageIndexWaitImpl.Layer),
   Layer.provideMerge(ExampleAppImpl.Layer),
   Layer.provideMerge(ContractImpl.Layer),
   Layer.provideMerge(ComponentPackageImpl.Layer),

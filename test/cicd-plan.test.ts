@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { Option, Record, Schema } from "effect";
+import { Option, Record, Result, Schema } from "effect";
 import {
   BuildPlan,
   CI_STEP_TIMINGS_ENV,
@@ -16,6 +16,7 @@ import packageJsonSelf from "../package.json";
 import templatePackageJson from "../src/template/package.json";
 import { connectorAbstract } from "../src/internal/cli/abstract";
 import { computeConnectorBuildPlan, isEligibleForNpmPublish, toUnifiedNpmDeployPlan } from "../tools/resource-cli/commands/cicd";
+import { workerBundleMainModuleOf } from "../tools/resource-cli/modules/release/impl";
 import { PackageJsonSchema } from "../tools/resource-cli/public/manifest";
 import { commonScaffoldFiles } from "../tools/resource-cli/public/scaffold";
 
@@ -117,6 +118,9 @@ const ISOLATED_CI_ENV_VARS = new Set([
   "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
   "JIVE_DEPLOY_ENVIRONMENT",
   "JIVE_PIPELINE_CONTEXT",
+  "JIVE_PACKAGE_INDEX_URL",
+  "CLOUDFLARE_API_TOKEN",
+  "CLOUDFLARE_ACCOUNT_ID",
   CI_STEP_TIMINGS_ENV,
   CI_TELEMETRY_ACTIVE_ENV,
 ]);
@@ -352,6 +356,224 @@ describe("jive-connector cicd CLI hooks", () => {
       expect(migratedGetConfig.exitCode).toBe(1);
       expect(migratedGetConfig.stdout).toBe("");
       expect(migratedGetConfig.stderr).toContain("jive.cicd is missing from package.json");
+    },
+    TIMEOUT_MS,
+  );
+});
+
+describe("jive-connector cicd wait-ready and worker release detection", () => {
+  const VALID_SHA = "c".repeat(64);
+  const WRONG_SHA = "d".repeat(64);
+  const UPDATED_AT = "2027-01-02T06:25:00.000Z";
+
+  test("workerBundleMainModuleOf detects cloudflare-worker mainModule and ignores legacy convex-component manifests", () => {
+    expect(workerBundleMainModuleOf({ name: "jive-connector-acme", jive: {} })).toEqual(Result.succeed(Option.none()));
+    expect(
+      workerBundleMainModuleOf({
+        name: "jive-connector-acme",
+        jive: {
+          connector: {
+            identity: "acmeIdentity",
+            component: "acme",
+            environment: [],
+          },
+        },
+      }),
+    ).toEqual(Result.succeed(Option.none()));
+    expect(
+      workerBundleMainModuleOf({
+        name: "jive-connector-acme",
+        jive: {
+          connector: {
+            identity: "acmeIdentity",
+            component: "acme",
+            environment: [],
+            runtime: "cloudflare-worker",
+            worker: {
+              connector: "acme",
+              mainModule: "dist/worker.mjs",
+              compatibilityDate: "2026-01-01",
+              allowedHosts: ["api.acme.example"],
+            },
+          },
+        },
+      }),
+    ).toEqual(Result.succeed(Option.some("dist/worker.mjs")));
+    expect(
+      Result.isFailure(
+        workerBundleMainModuleOf({
+          name: "jive-connector-acme",
+          jive: {
+            connector: {
+              identity: "acmeIdentity",
+              component: "acme",
+              environment: [],
+              runtime: "cloudflare-worker",
+            },
+          },
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  test(
+    "cicd wait-ready confirms ready, retries transient errors, fast-fails failed/sha256 mismatch, and enforces superseded policy with zero Cloudflare credentials",
+    async () => {
+      const connector = makeConnectorDir({ name: "wait-ready-connector", overrides: {} });
+      let step = 0;
+      let scenario: "retry-ready" | "failed" | "sha-mismatch" | "superseded" = "retry-ready";
+
+      const indexServer = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch: () => {
+          step += 1;
+          if (scenario === "retry-ready") {
+            if (step === 1) return new Response("unavailable", { status: 503 });
+            if (step === 2) {
+              return new Response(JSON.stringify({ schemaVersion: 1, updatedAt: UPDATED_AT, packages: [] }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+            }
+            return new Response(
+              JSON.stringify({
+                schemaVersion: 1,
+                updatedAt: UPDATED_AT,
+                packages: [
+                  {
+                    name: "jive-connector-acme",
+                    connectorReleases: {
+                      "0.1.0": { status: "ready", bundleSha256: VALID_SHA, updatedAt: UPDATED_AT },
+                    },
+                  },
+                ],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          if (scenario === "failed") {
+            return new Response(
+              JSON.stringify({
+                schemaVersion: 1,
+                updatedAt: UPDATED_AT,
+                packages: [
+                  {
+                    name: "jive-connector-acme",
+                    connectorReleases: {
+                      "0.1.0": { status: "failed", updatedAt: UPDATED_AT },
+                    },
+                  },
+                ],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          if (scenario === "sha-mismatch") {
+            return new Response(
+              JSON.stringify({
+                schemaVersion: 1,
+                updatedAt: UPDATED_AT,
+                packages: [
+                  {
+                    name: "jive-connector-acme",
+                    connectorReleases: {
+                      "0.1.0": { status: "ready", bundleSha256: WRONG_SHA, updatedAt: UPDATED_AT },
+                    },
+                  },
+                ],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              schemaVersion: 1,
+              updatedAt: UPDATED_AT,
+              packages: [
+                {
+                  name: "jive-connector-acme",
+                  connectorReleases: {
+                    "0.1.0": { status: "superseded", bundleSha256: VALID_SHA, updatedAt: UPDATED_AT },
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        },
+      });
+
+      const runWaitReady = async (extraArgs: ReadonlyArray<string>) => {
+        const env: Record<string, string> = {
+          ...Record.filter(currentEnvironment(), (_, name) => !ISOLATED_CI_ENV_VARS.has(name)),
+          [CI_TELEMETRY_DISABLED_ENV]: "1",
+          TMPDIR: scratch,
+        };
+        const child = Bun.spawn(
+          [
+            "bun",
+            CLI,
+            "cicd",
+            "wait-ready",
+            "--index-url",
+            `${indexServer.url.href}index.json`,
+            "--allow-insecure-loopback",
+            "--poll-interval-ms",
+            "0",
+            "--max-attempts",
+            "5",
+            "--json",
+            ...extraArgs,
+          ],
+          { cwd: connector, env, stdout: "pipe", stderr: "pipe" },
+        );
+        const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+        return { stdout, stderr, exitCode };
+      };
+
+      try {
+        // 1. Retries 503 + absent package until ready (defaulting package & version from package.json)
+        scenario = "retry-ready";
+        step = 0;
+        const ready = await runWaitReady(["--bundle-sha256", VALID_SHA]);
+        expect(ready.exitCode).toBe(0);
+        const readyJson = Schema.decodeUnknownSync(ManifestFile)(ready.stdout);
+        expect(readyJson["status"]).toBe("ready");
+        expect(readyJson["packageName"]).toBe("jive-connector-acme");
+        expect(readyJson["version"]).toBe("0.1.0");
+        expect(readyJson["bundleSha256"]).toBe(VALID_SHA);
+        expect(readyJson["attempts"]).toBe(3);
+
+        // 2. Fast-fails on status "failed" in 1 attempt
+        scenario = "failed";
+        step = 0;
+        const failed = await runWaitReady([]);
+        expect(failed.exitCode).toBe(1);
+        expect(step).toBe(1);
+        expect(Schema.decodeUnknownSync(ManifestFile)(failed.stdout)["status"]).toBe("failed");
+
+        // 3. Rejects SHA-256 mismatch fail-closed
+        scenario = "sha-mismatch";
+        step = 0;
+        const mismatch = await runWaitReady(["--bundle-sha256", VALID_SHA]);
+        expect(mismatch.exitCode).toBe(1);
+        expect(step).toBe(1);
+        expect(Schema.decodeUnknownSync(ManifestFile)(mismatch.stdout)["status"]).toBe("sha256_mismatch");
+
+        // 4. Accepts superseded by default, rejects with --reject-superseded
+        scenario = "superseded";
+        step = 0;
+        const supersededAllowed = await runWaitReady(["--bundle-sha256", VALID_SHA]);
+        expect(supersededAllowed.exitCode).toBe(0);
+        expect(Schema.decodeUnknownSync(ManifestFile)(supersededAllowed.stdout)["status"]).toBe("superseded");
+
+        const supersededRejected = await runWaitReady(["--bundle-sha256", VALID_SHA, "--reject-superseded"]);
+        expect(supersededRejected.exitCode).toBe(1);
+        expect(Schema.decodeUnknownSync(ManifestFile)(supersededRejected.stdout)["status"]).toBe("superseded");
+      } finally {
+        indexServer.stop(true);
+      }
     },
     TIMEOUT_MS,
   );

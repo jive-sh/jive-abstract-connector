@@ -1,8 +1,11 @@
-import { Effect, FileSystem, Formatter, Option, Record, Schema, pipe } from "effect";
+import { Effect, FileSystem, Formatter, Option, Record, Result, Schema, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
+import { formatConnectorReleaseWaitOutcome } from "jive-abstract-connector";
 import { ensureNpm, planNpmRelease, publishPackage, releaseDistTag, releaseVersion, type DeployPlan, type PipelineContext } from "jive-abstract-library";
 import { OUTDIR, PACKAGE_OUTDIR } from "../../common/constants";
+import { CONNECTOR_MANIFEST_KEY, validateConnectorManifest } from "../../public/connector-manifest";
 import type { PackageJson } from "../../public/manifest";
 import { resourceModules } from "../index";
 import type { IRelease, ReleaseInput } from "./interface";
@@ -22,7 +25,42 @@ const isPrivate = (packageJson: PackageJson): boolean => Option.contains(package
 /** The built manifest, with every field it has, in its order. */
 const decodeManifest = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)));
 
-export class ReleaseImpl extends implementing(resourceModules.Release).uses(FileSystem.FileSystem) implements IRelease {
+const BuiltManifestConnectorSliceSchema = Schema.Struct({
+  maybeJive: Schema.OptionFromOptionalKey(
+    Schema.Struct({
+      maybeConnector: Schema.OptionFromOptionalKey(Schema.Unknown),
+    }).pipe(Schema.encodeKeys({ maybeConnector: CONNECTOR_MANIFEST_KEY })),
+  ),
+}).pipe(Schema.encodeKeys({ maybeJive: "jive" }));
+
+const decodeBuiltManifestConnectorSlice = Schema.decodeUnknownOption(BuiltManifestConnectorSliceSchema);
+
+/**
+ * Extracts `jive.connector.worker.mainModule` when the built manifest declares `jive.connector.runtime: "cloudflare-worker"`.
+ * Returns `Option.none()` for legacy `convex-component` connectors and fails closed if `jive.connector` is malformed.
+ */
+export function workerBundleMainModuleOf(manifest: Readonly<Record<string, unknown>>): Result.Result<Option.Option<string>, string> {
+  const maybeSlice = decodeBuiltManifestConnectorSlice(manifest);
+  if (Option.isNone(maybeSlice)) return Result.succeed(Option.none());
+  const maybeConnector = Option.flatMap(maybeSlice.value.maybeJive, (jive) => jive.maybeConnector);
+  if (Option.isNone(maybeConnector)) return Result.succeed(Option.none());
+
+  const validated = validateConnectorManifest(maybeConnector.value);
+  if (Result.isFailure(validated)) {
+    return Result.fail(`Invalid jive.${CONNECTOR_MANIFEST_KEY} in built manifest: ${validated.failure}`);
+  }
+  const maybeRuntime = Option.fromUndefinedOr(validated.success.runtime);
+  if (!Option.contains(maybeRuntime, "cloudflare-worker")) {
+    return Result.succeed(Option.none());
+  }
+  const maybeWorker = Option.fromUndefinedOr(validated.success.worker);
+  if (Option.isNone(maybeWorker)) {
+    return Result.fail('jive.connector.worker is required when jive.connector.runtime is "cloudflare-worker"');
+  }
+  return Result.succeed(Option.some(maybeWorker.value.mainModule));
+}
+
+export class ReleaseImpl extends implementing(resourceModules.Release).uses(FileSystem.FileSystem, resourceModules.PackageIndexWait) implements IRelease {
   *plan({ packageJson, environment, context }: ReleaseInput): EffectGen<DeployPlan, string> {
     return yield* planNpmRelease({
       name: packageJson.name,
@@ -51,6 +89,20 @@ export class ReleaseImpl extends implementing(resourceModules.Release).uses(File
       decodeManifest(text),
       Effect.mapError((error) => `${manifestPath} is not a JSON object: ${error.message}`),
     );
+    const maybeWorkerMainModule = yield* Effect.fromResult(workerBundleMainModuleOf(manifest));
+    const maybeExpectedBundleSha256 = Option.isSome(maybeWorkerMainModule)
+      ? Option.some(
+          yield* pipe(
+            fs.readFile(resolve(PACKAGE_OUTDIR, maybeWorkerMainModule.value)),
+            Effect.map((bytes) => createHash("sha256").update(bytes).digest("hex")),
+            Effect.mapError(
+              () =>
+                `${PACKAGE_OUTDIR}/${maybeWorkerMainModule.value} is missing: cloudflare-worker connectors must emit a pre-bundled ESM worker before deploy`,
+            ),
+          ),
+        )
+      : Option.none();
+
     // npm's provenance check for trusted publishing compares this with the repository that ran the workflow.
     const repository = {
       type: "git",
@@ -64,5 +116,18 @@ export class ReleaseImpl extends implementing(resourceModules.Release).uses(File
     yield* Effect.log(`Publishing ${packageJson.name}@${version} under "${distTag}" to ${Option.getOrElse(registryOf(packageJson), () => "npm's registry")}`);
     yield* ensureNpm();
     yield* publishPackage({ packageDir: resolve(PACKAGE_OUTDIR), outDir: resolve(OUTDIR), version, distTag });
+
+    if (Option.isSome(maybeExpectedBundleSha256)) {
+      yield* Effect.log(
+        `Waiting for ${packageJson.name}@${version} to reach status "ready" in jive-sh/package-index (sha256=${maybeExpectedBundleSha256.value})`,
+      );
+      const confirmed = yield* this.getDependency(resourceModules.PackageIndexWait).waitUntilReady({
+        packageName: packageJson.name,
+        version,
+        expectedBundleSha256: maybeExpectedBundleSha256.value,
+        acceptSuperseded: true,
+      });
+      yield* Effect.log(formatConnectorReleaseWaitOutcome(confirmed));
+    }
   }
 }
