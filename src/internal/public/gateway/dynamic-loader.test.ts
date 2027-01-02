@@ -6,6 +6,7 @@ import {
   createInMemoryGatewayBudgetPort,
   DISABLED_GLOBAL_OUTBOUND,
   EMPTY_ISOLATE_ENV,
+  evaluateOutboundUrl,
   formatConnectorIsolateKey,
   formatWebhookIsolateKey,
   GATEWAY_DYNAMIC_DEFAULT_CPU_MS,
@@ -24,7 +25,7 @@ import {
   type VerifiedWebhookDeliveryInput,
 } from "./dynamic-loader";
 import type { OrgConnectorMapping } from "./mapping";
-import { GATEWAY_NO_CONNECTION_REFUSAL, type ConnectorRpcOutcome, type GatewayResourceEvent, type RpcCallContext } from "./protocol";
+import { encodeConnectorRpcOutcome, GATEWAY_NO_CONNECTION_REFUSAL, type ConnectorRpcOutcome, type GatewayResourceEvent, type RpcCallContext } from "./protocol";
 
 const ORG_A_UUID = "550e8400-e29b-41d4-a716-446655440000";
 const ORG_B_UUID = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
@@ -112,6 +113,8 @@ const SAMPLE_OK_OUTCOME: ConnectorRpcOutcome = {
   },
 };
 
+const SAMPLE_OK_OUTCOME_WIRE = JSON.stringify(encodeConnectorRpcOutcome(SAMPLE_OK_OUTCOME));
+
 const SAMPLE_WEBHOOK_EVENT: GatewayResourceEvent = {
   provider: "git-host",
   resourceType: "repository",
@@ -180,7 +183,6 @@ describe("globalOutbound host-allowlist proxy", () => {
       { url: "data:text/plain;base64,SGVsbG8=", expectedReason: "insecure_scheme" },
       { url: "https://user:pass_secret@api.github.com/repos", expectedReason: "credentials_not_allowed" },
       { url: "https://user@api.github.com/repos", expectedReason: "credentials_not_allowed" },
-      { url: "https://:@api.github.com/repos", expectedReason: "credentials_not_allowed" },
       { url: "https://api.github.com:8443/repos", expectedReason: "non_default_port" },
       { url: "https://localhost/admin", expectedReason: "forbidden_host" },
       { url: "https://api.localhost/admin", expectedReason: "forbidden_host" },
@@ -211,6 +213,10 @@ describe("globalOutbound host-allowlist proxy", () => {
     }
 
     expect(upstreamCalls).toBe(0);
+    expect(evaluateOutboundUrl("https://:@api.github.com/repos", new Set(["api.github.com"]))).toEqual({
+      allowed: false,
+      reason: "credentials_not_allowed",
+    });
     expect(isSafeOutboundHost("api.github.com")).toBe(true);
     expect(isSafeOutboundHost("127.0.0.1")).toBe(false);
     expect(isSafeOutboundHost("localhost")).toBe(false);
@@ -256,7 +262,7 @@ describe("invokeSandboxedConnector (env.LOADER, env: {}, limits, globalOutbound,
               expect(blockedRes.status).toBe(403);
             }
 
-            return new Response(JSON.stringify(SAMPLE_OK_OUTCOME), {
+            return new Response(SAMPLE_OK_OUTCOME_WIRE, {
               status: 200,
               headers: { "Content-Type": "application/json" },
             });
@@ -349,7 +355,7 @@ describe("invokeSandboxedConnector (env.LOADER, env: {}, limits, globalOutbound,
               const otherTenantRes = await config.globalOutbound.fetch(new Request("https://beta.atlassian.net/rest/api/3/myself"));
               expect(otherTenantRes.status).toBe(403);
             }
-            return new Response(JSON.stringify(SAMPLE_OK_OUTCOME), { status: 200 });
+            return new Response(SAMPLE_OK_OUTCOME_WIRE, { status: 200 });
           },
         }),
       }),

@@ -247,9 +247,17 @@ export type GlobalOutboundRefusalReason =
   | "forbidden_host"
   | "host_not_allowed";
 
-export type GlobalOutboundEvaluation =
-  | { readonly allowed: true; readonly host: string }
-  | { readonly allowed: false; readonly reason: GlobalOutboundRefusalReason };
+export interface GlobalOutboundAllowed {
+  readonly allowed: true;
+  readonly host: string;
+}
+
+export interface GlobalOutboundRefused {
+  readonly allowed: false;
+  readonly reason: GlobalOutboundRefusalReason;
+}
+
+export type GlobalOutboundEvaluation = GlobalOutboundAllowed | GlobalOutboundRefused;
 
 const rawHttpsAuthorityHasUserinfo = (rawUrl: string): boolean => {
   const schemeSeparatorIndex = rawUrl.indexOf("://");
@@ -310,12 +318,9 @@ const jsonResponse = (status: number, body: unknown, extraHeaders: Readonly<Reco
     },
   });
 
-const forbiddenOutboundResponse = (reason: GlobalOutboundRefusalReason): Response =>
-  jsonResponse(403, {
-    ok: false,
-    error: "outbound_host_forbidden",
-    reason,
-  });
+const forbiddenOutboundResponse = (reason: GlobalOutboundRefusalReason): Response => {
+  return jsonResponse(403, { ok: false, error: "outbound_host_forbidden", reason });
+};
 
 /**
  * Creates a `globalOutbound` proxy enforcing HTTPS-only, no embedded credentials, no non-default ports, no IP literals
@@ -458,12 +463,24 @@ export interface UnsealedConnectorCredential {
   readonly secret: Readonly<Record<string, unknown>>;
 }
 
-export type UnsealConnectorCredentialResult =
-  | { readonly status: "ok"; readonly credential: UnsealedConnectorCredential }
-  | { readonly status: "not_found" }
-  | { readonly status: "unreadable" };
+export interface UnsealConnectorCredentialOk {
+  readonly status: "ok";
+  readonly credential: UnsealedConnectorCredential;
+}
 
-export type ConnectorCredentialUnsealer = (input: UnsealConnectorCredentialInput) => Promise<UnsealConnectorCredentialResult> | UnsealConnectorCredentialResult;
+export interface UnsealConnectorCredentialNotFound {
+  readonly status: "not_found";
+}
+
+export interface UnsealConnectorCredentialUnreadable {
+  readonly status: "unreadable";
+}
+
+export type UnsealConnectorCredentialResult = UnsealConnectorCredentialOk | UnsealConnectorCredentialNotFound | UnsealConnectorCredentialUnreadable;
+
+export type ConnectorCredentialUnsealOutput = Promise<UnsealConnectorCredentialResult> | UnsealConnectorCredentialResult;
+
+export type ConnectorCredentialUnsealer = (input: UnsealConnectorCredentialInput) => ConnectorCredentialUnsealOutput;
 
 export interface InvokeSandboxedConnectorInput {
   readonly loader: DynamicWorkerLoader;
@@ -480,33 +497,41 @@ export interface InvokeSandboxedConnectorInput {
   readonly maybeNowMs: Option.Option<() => number>;
 }
 
+export interface SandboxedConnectorInvocationOk {
+  readonly status: "ok";
+  readonly httpStatus: 200;
+  readonly outcome: ConnectorRpcOutcome;
+}
+
+export interface SandboxedConnectorInvocationRefused {
+  readonly status: "refused";
+  readonly httpStatus: 200;
+  readonly reason: string;
+}
+
+export interface SandboxedConnectorInvocationBudgetExceeded {
+  readonly status: "budget_exceeded";
+  readonly httpStatus: 429;
+  readonly code: "rate_limited";
+  readonly message: string;
+  readonly retryAfterSeconds: number;
+  readonly resetAtMs: number;
+  readonly retryable: true;
+}
+
+export interface SandboxedConnectorInvocationError {
+  readonly status: "error";
+  readonly httpStatus: number;
+  readonly code: GatewayRpcErrorCode;
+  readonly message: string;
+  readonly retryable: boolean;
+}
+
 export type SandboxedConnectorInvocationResult =
-  | {
-      readonly status: "ok";
-      readonly httpStatus: 200;
-      readonly outcome: ConnectorRpcOutcome;
-    }
-  | {
-      readonly status: "refused";
-      readonly httpStatus: 200;
-      readonly reason: string;
-    }
-  | {
-      readonly status: "budget_exceeded";
-      readonly httpStatus: 429;
-      readonly code: "rate_limited";
-      readonly message: string;
-      readonly retryAfterSeconds: number;
-      readonly resetAtMs: number;
-      readonly retryable: true;
-    }
-  | {
-      readonly status: "error";
-      readonly httpStatus: number;
-      readonly code: GatewayRpcErrorCode;
-      readonly message: string;
-      readonly retryable: boolean;
-    };
+  | SandboxedConnectorInvocationOk
+  | SandboxedConnectorInvocationRefused
+  | SandboxedConnectorInvocationBudgetExceeded
+  | SandboxedConnectorInvocationError;
 
 const isValidBundle = (bundle: ConnectorIsolateBundle): boolean => {
   if (!WEBHOOK_CONNECTOR_SLUG_PATTERN.test(bundle.connector)) {
@@ -528,13 +553,12 @@ const isValidBundle = (bundle: ConnectorIsolateBundle): boolean => {
   return Option.isSome(maybeEntryModule) && maybeEntryModule.value.length > 0;
 };
 
-const isValidConnectorLimits = (limits: DynamicWorkerLimits): boolean =>
-  Number.isInteger(limits.cpuMs) &&
-  limits.cpuMs >= 1 &&
-  limits.cpuMs <= GATEWAY_DYNAMIC_MAX_CPU_MS &&
-  Number.isInteger(limits.subRequests) &&
-  limits.subRequests >= 0 &&
-  limits.subRequests <= GATEWAY_DYNAMIC_MAX_SUB_REQUESTS;
+const isValidConnectorLimits = (limits: DynamicWorkerLimits): boolean => {
+  if (!Number.isInteger(limits.cpuMs) || limits.cpuMs < 1 || limits.cpuMs > GATEWAY_DYNAMIC_MAX_CPU_MS) {
+    return false;
+  }
+  return Number.isInteger(limits.subRequests) && limits.subRequests >= 0 && limits.subRequests <= GATEWAY_DYNAMIC_MAX_SUB_REQUESTS;
+};
 
 const cancelResponseBody = async (response: Response): Promise<void> => {
   const maybeBody = Option.fromNullOr(response.body);
@@ -695,12 +719,12 @@ export async function invokeSandboxedConnector(input: InvokeSandboxedConnectorIn
     };
   }
 
-  if (
-    !input.mapping.active ||
-    input.mapping.organizationUuid !== input.context.organization ||
-    input.mapping.connector !== input.context.connector ||
-    input.bundle.connector !== input.context.connector
-  ) {
+  const isMappingAuthorized =
+    input.mapping.active &&
+    input.mapping.organizationUuid === input.context.organization &&
+    input.mapping.connector === input.context.connector &&
+    input.bundle.connector === input.context.connector;
+  if (!isMappingAuthorized) {
     return {
       status: "refused",
       httpStatus: 200,
@@ -820,11 +844,11 @@ export async function invokeSandboxedConnector(input: InvokeSandboxedConnectorIn
     }
 
     const credential = unsealResult.credential;
-    if (
-      credential.organizationUuid !== input.context.organization ||
-      credential.connector !== input.context.connector ||
-      credential.connectionId !== connectionId
-    ) {
+    const isCredentialMatch =
+      credential.organizationUuid === input.context.organization &&
+      credential.connector === input.context.connector &&
+      credential.connectionId === connectionId;
+    if (!isCredentialMatch) {
       return {
         status: "refused",
         httpStatus: 200,
@@ -953,17 +977,23 @@ export async function invokeSandboxedConnector(input: InvokeSandboxedConnectorIn
   };
 }
 
+export interface ResolveVerifiedConnectionHostInput {
+  readonly organizationUuid: string;
+  readonly connector: string;
+  readonly maybeConnectionId: Option.Option<string>;
+}
+
+export type ResolveVerifiedConnectionHostResult = Promise<Option.Option<string>> | Option.Option<string>;
+
+export type ResolveConnectorBundleResult = Promise<Option.Option<ConnectorIsolateBundle>> | Option.Option<ConnectorIsolateBundle>;
+
 export interface DynamicWorkerConnectorDispatcherDeps {
   readonly loader: DynamicWorkerLoader;
   readonly budgetPort: GatewayBudgetPort;
   readonly upstreamFetch: (request: Request) => Promise<Response>;
-  readonly resolveBundle: (connector: string) => Promise<Option.Option<ConnectorIsolateBundle>> | Option.Option<ConnectorIsolateBundle>;
+  readonly resolveBundle: (connector: string) => ResolveConnectorBundleResult;
   readonly unsealCredential: ConnectorCredentialUnsealer;
-  readonly resolveVerifiedConnectionHost: (input: {
-    readonly organizationUuid: string;
-    readonly connector: string;
-    readonly maybeConnectionId: Option.Option<string>;
-  }) => Promise<Option.Option<string>> | Option.Option<string>;
+  readonly resolveVerifiedConnectionHost: (input: ResolveVerifiedConnectionHostInput) => ResolveVerifiedConnectionHostResult;
   readonly maybeLimits: Option.Option<DynamicWorkerLimits>;
   readonly maybeMaxResponseBytes: Option.Option<number>;
   readonly maybeNowMs: Option.Option<() => number>;
@@ -1028,16 +1058,9 @@ export function createDynamicWorkerConnectorDispatcher(deps: DynamicWorkerConnec
 
 /** Strict wire schema for replies returned by a sandboxed webhook `events.receive` isolate. */
 export const SandboxedWebhookReceiveReplySchema = Schema.Union([
-  Schema.Struct({
-    status: Schema.Literal("verified"),
-    events: Schema.Array(GatewayResourceEventSchema),
-  }),
-  Schema.Struct({
-    status: Schema.Literal("forged"),
-  }),
-  Schema.Struct({
-    status: Schema.Literal("ignored"),
-  }),
+  Schema.Struct({ status: Schema.Literal("verified"), events: Schema.Array(GatewayResourceEventSchema) }),
+  Schema.Struct({ status: Schema.Literal("forged") }),
+  Schema.Struct({ status: Schema.Literal("ignored") }),
 ]);
 export type SandboxedWebhookReceiveReply = typeof SandboxedWebhookReceiveReplySchema.Type;
 
@@ -1063,7 +1086,9 @@ export interface ResolveWebhookSecretInput {
   readonly maybeOrganizationUuid: Option.Option<string>;
 }
 
-export type WebhookSecretResolver = (input: ResolveWebhookSecretInput) => Promise<Option.Option<ResolvedWebhookSecret>> | Option.Option<ResolvedWebhookSecret>;
+export type WebhookSecretResolverResult = Promise<Option.Option<ResolvedWebhookSecret>> | Option.Option<ResolvedWebhookSecret>;
+
+export type WebhookSecretResolver = (input: ResolveWebhookSecretInput) => WebhookSecretResolverResult;
 
 export interface VerifiedWebhookDeliveryInput {
   readonly connector: string;
@@ -1077,7 +1102,9 @@ export interface VerifiedWebhookDeliveryResult {
   readonly ok: boolean;
 }
 
-export type VerifiedWebhookEventDeliverer = (input: VerifiedWebhookDeliveryInput) => Promise<VerifiedWebhookDeliveryResult> | VerifiedWebhookDeliveryResult;
+export type VerifiedWebhookEventDelivererResult = Promise<VerifiedWebhookDeliveryResult> | VerifiedWebhookDeliveryResult;
+
+export type VerifiedWebhookEventDeliverer = (input: VerifiedWebhookDeliveryInput) => VerifiedWebhookEventDelivererResult;
 
 export interface InvokeSandboxedWebhookReceiveInput {
   readonly loader: DynamicWorkerLoader;
@@ -1095,44 +1122,56 @@ export interface InvokeSandboxedWebhookReceiveInput {
   readonly maybeNowMs: Option.Option<() => number>;
 }
 
+export interface SandboxedWebhookReceiveVerified {
+  readonly status: "verified";
+  readonly httpStatus: 200;
+  readonly events: ReadonlyArray<GatewayResourceEvent>;
+  readonly forwardedCount: number;
+}
+
+export interface SandboxedWebhookReceiveIgnored {
+  readonly status: "ignored";
+  readonly httpStatus: 202;
+  readonly forwardedCount: 0;
+}
+
+export interface SandboxedWebhookReceiveForged {
+  readonly status: "forged";
+  readonly httpStatus: 401;
+  readonly error: "invalid_webhook_signature";
+  readonly forwardedCount: 0;
+}
+
+export interface SandboxedWebhookReceiveRefused {
+  readonly status: "refused";
+  readonly httpStatus: 403;
+  readonly error: "webhook_tenant_mismatch";
+  readonly forwardedCount: 0;
+}
+
+export interface SandboxedWebhookReceiveBudgetExceeded {
+  readonly status: "budget_exceeded";
+  readonly httpStatus: 429;
+  readonly error: "rate_limit_exceeded";
+  readonly retryAfterSeconds: number;
+  readonly resetAtMs: number;
+  readonly forwardedCount: 0;
+}
+
+export interface SandboxedWebhookReceiveError {
+  readonly status: "error";
+  readonly httpStatus: number;
+  readonly error: string;
+  readonly forwardedCount: 0;
+}
+
 export type SandboxedWebhookReceiveResult =
-  | {
-      readonly status: "verified";
-      readonly httpStatus: 200;
-      readonly events: ReadonlyArray<GatewayResourceEvent>;
-      readonly forwardedCount: number;
-    }
-  | {
-      readonly status: "ignored";
-      readonly httpStatus: 202;
-      readonly forwardedCount: 0;
-    }
-  | {
-      readonly status: "forged";
-      readonly httpStatus: 401;
-      readonly error: "invalid_webhook_signature";
-      readonly forwardedCount: 0;
-    }
-  | {
-      readonly status: "refused";
-      readonly httpStatus: 403;
-      readonly error: "webhook_tenant_mismatch";
-      readonly forwardedCount: 0;
-    }
-  | {
-      readonly status: "budget_exceeded";
-      readonly httpStatus: 429;
-      readonly error: "rate_limit_exceeded";
-      readonly retryAfterSeconds: number;
-      readonly resetAtMs: number;
-      readonly forwardedCount: 0;
-    }
-  | {
-      readonly status: "error";
-      readonly httpStatus: number;
-      readonly error: string;
-      readonly forwardedCount: 0;
-    };
+  | SandboxedWebhookReceiveVerified
+  | SandboxedWebhookReceiveIgnored
+  | SandboxedWebhookReceiveForged
+  | SandboxedWebhookReceiveRefused
+  | SandboxedWebhookReceiveBudgetExceeded
+  | SandboxedWebhookReceiveError;
 
 const WEBHOOK_GLOBAL_BUDGET_ORG = "00000000-0000-0000-0000-000000000000";
 
