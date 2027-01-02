@@ -1,14 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import { Option, Predicate } from "effect";
+import { sha256Hex } from "./auth";
 import {
+  createD1R2ConnectorBundleStore,
   createDynamicWorkerConnectorDispatcher,
   createGlobalOutboundProxy,
   createInMemoryGatewayBudgetPort,
+  decodeConnectorBundleRow,
   DISABLED_GLOBAL_OUTBOUND,
   EMPTY_ISOLATE_ENV,
   evaluateOutboundUrl,
+  formatConnectorBundleR2Key,
   formatConnectorIsolateKey,
   formatWebhookIsolateKey,
+  GATEWAY_CONNECTOR_BUNDLE_MAIN_MODULE,
+  GATEWAY_CONNECTOR_BUNDLES_D1_SCHEMA_SQL,
+  GATEWAY_CONNECTOR_BUNDLES_R2_BINDING,
   GATEWAY_DYNAMIC_DEFAULT_CPU_MS,
   GATEWAY_DYNAMIC_DEFAULT_SUB_REQUESTS,
   GATEWAY_WEBHOOK_DEFAULT_CPU_MS,
@@ -16,15 +23,18 @@ import {
   invokeSandboxedConnector,
   invokeSandboxedWebhookReceive,
   isGlobalOutboundDisabled,
+  isLoadableConnectorBundleStatus,
   isSafeOutboundHost,
+  isValidAllowedHostPattern,
   type ConnectorIsolateBundle,
   type DynamicWorkerConfig,
   type DynamicWorkerLoader,
   type GatewayBudgetPort,
+  type R2BundleBucket,
   type UnsealConnectorCredentialInput,
   type VerifiedWebhookDeliveryInput,
 } from "./dynamic-loader";
-import type { OrgConnectorMapping } from "./mapping";
+import type { OrgConnectorMapping, SqlDatabase, SqlPreparedStatement } from "./mapping";
 import { encodeConnectorRpcOutcome, GATEWAY_NO_CONNECTION_REFUSAL, type ConnectorRpcOutcome, type GatewayResourceEvent, type RpcCallContext } from "./protocol";
 
 const ORG_A_UUID = "550e8400-e29b-41d4-a716-446655440000";
@@ -432,7 +442,7 @@ describe("invokeSandboxedConnector (env.LOADER, env: {}, limits, globalOutbound,
         loaderCalls += 1;
         return {
           getEntrypoint: () => ({
-            fetch: async () => new Response(JSON.stringify(SAMPLE_OK_OUTCOME), { status: 200 }),
+            fetch: async () => new Response(SAMPLE_OK_OUTCOME_WIRE, { status: 200 }),
           }),
         };
       },
@@ -718,7 +728,7 @@ describe("invokeSandboxedConnector (env.LOADER, env: {}, limits, globalOutbound,
       loader: {
         get: () => ({
           getEntrypoint: () => ({
-            fetch: async () => new Response(JSON.stringify(SAMPLE_OK_OUTCOME), { status: 200 }),
+            fetch: async () => new Response(SAMPLE_OK_OUTCOME_WIRE, { status: 200 }),
           }),
         }),
       },
@@ -1038,5 +1048,292 @@ describe("invokeSandboxedWebhookReceive (REQ-6 zero-network events.receive isola
     });
     expect(JSON.stringify(crashRes)).not.toContain("whsec_never_leak_this");
     expect(convexCalls).toBe(0);
+  });
+});
+
+describe("globalOutbound single-level wildcard allowlisting (#4 contract lock)", () => {
+  test("matches single-level *.example.com only and rejects apex, multi-level, bare *, *.tld, IPs, localhost, and .internal", async () => {
+    const seenUrls: Array<string> = [];
+    const proxy = createGlobalOutboundProxy({
+      allowedHosts: ["*.example.com", "*", "*.com", "*.*.example.com", "a.*.example.com", "*.localhost", "*.internal", "*.127.0.0.1"],
+      maybeVerifiedConnectionHost: Option.some("*.atlassian.net"),
+      upstreamFetch: async (request) => {
+        seenUrls.push(request.url);
+        return new Response("ok", { status: 200 });
+      },
+    });
+
+    // Single-level subdomain matches *.example.com.
+    const okRes = await proxy.fetch(new Request("https://api.example.com/v1/items"));
+    expect(okRes.status).toBe(200);
+    expect(seenUrls).toEqual(["https://api.example.com/v1/items"]);
+
+    // Apex, multi-level, wildcard dynamic host, and unsafe wildcard targets are all rejected with 403 and 0 upstream calls.
+    const rejectedCases: ReadonlyArray<{ readonly url: string; readonly expectedReason: string }> = [
+      { url: "https://example.com/apex", expectedReason: "host_not_allowed" },
+      { url: "https://a.b.example.com/multi-level", expectedReason: "host_not_allowed" },
+      { url: "https://notexample.com/suffix-confusion", expectedReason: "host_not_allowed" },
+      { url: "https://anything.com/from-bare-or-tld-wildcard", expectedReason: "host_not_allowed" },
+      { url: "https://acme.atlassian.net/wildcard-dynamic-host-must-not-match", expectedReason: "host_not_allowed" },
+      { url: "https://sub.localhost/loopback", expectedReason: "forbidden_host" },
+      { url: "https://metadata.google.internal/cloud", expectedReason: "forbidden_host" },
+      { url: "https://127.0.0.1/ip", expectedReason: "forbidden_host" },
+    ];
+
+    for (const testCase of rejectedCases) {
+      const response = await proxy.fetch(new Request(testCase.url));
+      expect(response.status).toBe(403);
+      expectWireEqual(parseJsonUnknown(await response.text()), {
+        ok: false,
+        error: "outbound_host_forbidden",
+        reason: testCase.expectedReason,
+      });
+    }
+
+    expect(seenUrls.length).toBe(1);
+    expect(isValidAllowedHostPattern("api.github.com")).toBe(true);
+    expect(isValidAllowedHostPattern("*.example.com")).toBe(true);
+    expect(isValidAllowedHostPattern("*")).toBe(false);
+    expect(isValidAllowedHostPattern("*.com")).toBe(false);
+    expect(isValidAllowedHostPattern("*.*.example.com")).toBe(false);
+    expect(isValidAllowedHostPattern("a.*.example.com")).toBe(false);
+    expect(isValidAllowedHostPattern("*.localhost")).toBe(false);
+    expect(isValidAllowedHostPattern("*.internal")).toBe(false);
+    expect(isValidAllowedHostPattern("127.0.0.1")).toBe(false);
+  });
+});
+
+describe("immutable R2/D1 connector_bundles store (#4 contract lock)", () => {
+  test("exports aligned CONNECTOR_BUNDLES constant, canonical R2 key helper, and D1 connector_bundles schema", () => {
+    expect(GATEWAY_CONNECTOR_BUNDLES_R2_BINDING).toBe("CONNECTOR_BUNDLES");
+    expect(GATEWAY_CONNECTOR_BUNDLE_MAIN_MODULE).toBe("worker.mjs");
+    expect(GATEWAY_CONNECTOR_BUNDLES_D1_SCHEMA_SQL).toContain("CREATE TABLE IF NOT EXISTS connector_bundles");
+    expect(GATEWAY_CONNECTOR_BUNDLES_D1_SCHEMA_SQL).toContain("PRIMARY KEY (package_name, version)");
+    for (const column of [
+      "package_name",
+      "version",
+      "connector",
+      "r2_key",
+      "bundle_sha256",
+      "manifest_json",
+      "allowed_hosts_json",
+      "webhook_ingress_json",
+      "status",
+      "error_message",
+      "created_at",
+      "updated_at",
+    ]) {
+      expect(GATEWAY_CONNECTOR_BUNDLES_D1_SCHEMA_SQL).toContain(column);
+    }
+
+    const sampleSha = "a".repeat(64);
+    const githubKey = formatConnectorBundleR2Key({
+      packageName: "jive-connector-github",
+      version: "1.4.2",
+      bundleSha256: sampleSha,
+    });
+    expect(githubKey).toBe(`connectors/jive-connector-github/1.4.2/${sampleSha}/worker.mjs`);
+
+    const jiraKey = formatConnectorBundleR2Key({
+      packageName: "@jive-sh/jive-connector-jira",
+      version: "2.0.0",
+      bundleSha256: sampleSha,
+    });
+    expect(jiraKey).toBe(`connectors/@jive-sh/jive-connector-jira/2.0.0/${sampleSha}/worker.mjs`);
+
+    expect(() => formatConnectorBundleR2Key({ packageName: "../escape", version: "1.0.0", bundleSha256: sampleSha })).toThrow();
+    expect(() => formatConnectorBundleR2Key({ packageName: "jive-connector-github", version: "1.0.0", bundleSha256: "not-hex" })).toThrow();
+
+    expect(isLoadableConnectorBundleStatus("ready")).toBe(true);
+    expect(isLoadableConnectorBundleStatus("superseded")).toBe(true);
+    expect(isLoadableConnectorBundleStatus("failed")).toBe(false);
+  });
+
+  test("loads ready and superseded bundles with SHA-256 verification, refuses failed bundles with 0 R2 reads, and rejects tampering", async () => {
+    const workerSource = "export default { async fetch() { return new Response('ok'); } };";
+    const workerBytes = new TextEncoder().encode(workerSource);
+    const workerSha = await sha256Hex(workerBytes);
+    const readyKey = formatConnectorBundleR2Key({
+      packageName: "jive-connector-github",
+      version: "1.4.2",
+      bundleSha256: workerSha,
+    });
+    const supersededKey = formatConnectorBundleR2Key({
+      packageName: "jive-connector-github",
+      version: "1.4.1",
+      bundleSha256: workerSha,
+    });
+    const failedKey = formatConnectorBundleR2Key({
+      packageName: "jive-connector-github",
+      version: "1.4.0",
+      bundleSha256: workerSha,
+    });
+
+    const rows = new Map<string, Readonly<Record<string, unknown>>>([
+      [
+        "jive-connector-github@1.4.2",
+        {
+          package_name: "jive-connector-github",
+          version: "1.4.2",
+          connector: "github",
+          r2_key: readyKey,
+          bundle_sha256: workerSha,
+          manifest_json: JSON.stringify({ connector: "github", allowDynamicConnectionHost: false }),
+          allowed_hosts_json: JSON.stringify(["api.github.com", "*.githubusercontent.com"]),
+          webhook_ingress_json: EXPECTED_NULL,
+          status: "ready",
+          error_message: EXPECTED_NULL,
+          created_at: BASE_TIME_MS - 10_000,
+          updated_at: BASE_TIME_MS,
+        },
+      ],
+      [
+        "jive-connector-github@1.4.1",
+        {
+          package_name: "jive-connector-github",
+          version: "1.4.1",
+          connector: "github",
+          r2_key: supersededKey,
+          bundle_sha256: workerSha,
+          manifest_json: JSON.stringify({ connector: "github", allowDynamicConnectionHost: true }),
+          allowed_hosts_json: JSON.stringify(["api.github.com"]),
+          webhook_ingress_json: JSON.stringify({ slug: "github" }),
+          status: "superseded",
+          error_message: "",
+          created_at: BASE_TIME_MS - 20_000,
+          updated_at: BASE_TIME_MS - 15_000,
+        },
+      ],
+      [
+        "jive-connector-github@1.4.0",
+        {
+          package_name: "jive-connector-github",
+          version: "1.4.0",
+          connector: "github",
+          r2_key: failedKey,
+          bundle_sha256: workerSha,
+          manifest_json: JSON.stringify({ connector: "github" }),
+          allowed_hosts_json: JSON.stringify(["api.github.com"]),
+          webhook_ingress_json: EXPECTED_NULL,
+          status: "failed",
+          error_message: "bundle failed readiness",
+          created_at: BASE_TIME_MS - 30_000,
+          updated_at: BASE_TIME_MS - 25_000,
+        },
+      ],
+    ]);
+
+    const r2Objects = new Map<string, Uint8Array>([
+      [readyKey, workerBytes],
+      [supersededKey, workerBytes],
+    ]);
+    const r2GetCalls: Array<string> = [];
+
+    const db: SqlDatabase = {
+      prepare: (_query: string): SqlPreparedStatement => {
+        let boundValues: ReadonlyArray<unknown> = [];
+        const stmt: SqlPreparedStatement = {
+          bind: (...values: Array<unknown>) => {
+            boundValues = values;
+            return stmt;
+          },
+          first: async (): Promise<unknown> => {
+            const maybePkg = Option.fromUndefinedOr(boundValues[0]);
+            const maybeVer = Option.fromUndefinedOr(boundValues[1]);
+            if (Option.isSome(maybePkg) && Option.isSome(maybeVer) && typeof maybePkg.value === "string" && typeof maybeVer.value === "string") {
+              return Option.getOrElse(Option.fromUndefinedOr(rows.get(`${maybePkg.value}@${maybeVer.value}`)), () => EXPECTED_NULL);
+            }
+            return EXPECTED_NULL;
+          },
+          all: async () => ({ results: [] }),
+        };
+        return stmt;
+      },
+    };
+
+    const bucket: R2BundleBucket = {
+      get: async (key: string): Promise<unknown> => {
+        r2GetCalls.push(key);
+        const maybeBytes = Option.fromUndefinedOr(r2Objects.get(key));
+        if (Option.isNone(maybeBytes)) {
+          return EXPECTED_NULL;
+        }
+        const bytes = maybeBytes.value;
+        return {
+          arrayBuffer: async () => {
+            const copy = new Uint8Array(bytes.byteLength);
+            copy.set(bytes);
+            return copy.buffer;
+          },
+        };
+      },
+    };
+
+    const store = createD1R2ConnectorBundleStore({
+      db,
+      bucket,
+      compatibilityDate: "2026-12-01",
+      compatibilityFlags: ["nodejs_compat"],
+    });
+
+    // 1. "ready" bundle loads cleanly with wildcard allowedHosts and verified SHA-256.
+    const readyLoad = await store.loadIsolateBundle("jive-connector-github", "1.4.2");
+    expect(readyLoad.status).toBe("ok");
+    if (readyLoad.status === "ok") {
+      expect(readyLoad.bundle.mainModule).toBe("worker.mjs");
+      expect(readyLoad.bundle.modules).toEqual({ "worker.mjs": workerSource });
+      expect(readyLoad.bundle.allowedHosts).toEqual(["api.github.com", "*.githubusercontent.com"]);
+      expect(readyLoad.bundle.allowDynamicConnectionHost).toBe(false);
+      expect(readyLoad.record.maybeWebhookIngressJson).toEqual(Option.none());
+      expect(readyLoad.record.maybeErrorMessage).toEqual(Option.none());
+    }
+
+    // 2. "superseded" immutable bundle also loads cleanly (supports in-flight / pinned versions).
+    const supersededLoad = await store.loadIsolateBundle("jive-connector-github", "1.4.1");
+    expect(supersededLoad.status).toBe("ok");
+    if (supersededLoad.status === "ok") {
+      expect(supersededLoad.bundle.allowDynamicConnectionHost).toBe(true);
+      expect(supersededLoad.record.maybeWebhookIngressJson).toEqual(Option.some(JSON.stringify({ slug: "github" })));
+    }
+    expect(r2GetCalls).toEqual([readyKey, supersededKey]);
+
+    // 3. "failed" bundle is strictly refused BEFORE any R2 read!
+    const failedLoad = await store.loadIsolateBundle("jive-connector-github", "1.4.0");
+    expect(failedLoad.status).toBe("refused_failed_bundle");
+    expect(r2GetCalls).toEqual([readyKey, supersededKey]);
+
+    // 4. Tampered R2 object bytes fail closed with integrity_mismatch.
+    r2Objects.set(readyKey, new TextEncoder().encode("export default { tampered: true };"));
+    const tamperedLoad = await store.loadIsolateBundle("jive-connector-github", "1.4.2");
+    expect(tamperedLoad.status).toBe("integrity_mismatch");
+
+    // 5. Row with tampered r2_key or forbidden allowed_hosts_json is rejected by decodeConnectorBundleRow.
+    const badKeyRow = {
+      package_name: "jive-connector-github",
+      version: "1.4.2",
+      connector: "github",
+      r2_key: "connectors/other/1.4.2/bad/worker.mjs",
+      bundle_sha256: workerSha,
+      manifest_json: "{}",
+      allowed_hosts_json: '["api.github.com"]',
+      status: "ready",
+      created_at: BASE_TIME_MS,
+      updated_at: BASE_TIME_MS,
+    };
+    expect(() => decodeConnectorBundleRow(badKeyRow)).toThrow();
+
+    const badHostRow = {
+      package_name: "jive-connector-github",
+      version: "1.4.2",
+      connector: "github",
+      r2_key: readyKey,
+      bundle_sha256: workerSha,
+      manifest_json: "{}",
+      allowed_hosts_json: '["*.com"]',
+      status: "ready",
+      created_at: BASE_TIME_MS,
+      updated_at: BASE_TIME_MS,
+    };
+    expect(() => decodeConnectorBundleRow(badHostRow)).toThrow();
   });
 });
