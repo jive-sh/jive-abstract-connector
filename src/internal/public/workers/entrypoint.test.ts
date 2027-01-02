@@ -1290,9 +1290,7 @@ describe("defineWorkerConnector end-to-end Gateway <-> Worker integration", () =
       expect(decodeWorkerReadinessResponse(await postRes.json())).toEqual({ ok: true, version: "0.42.0", connector: CONNECTOR_SLUG });
 
       for (const disallowedMethod of ["PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]) {
-        const rejected = await defaultReadinessHandler(
-          new Request(`https://worker.internal${WORKER_CONNECTOR_READINESS_PATH}`, { method: disallowedMethod }),
-        );
+        const rejected = await defaultReadinessHandler(new Request(`https://worker.internal${WORKER_CONNECTOR_READINESS_PATH}`, { method: disallowedMethod }));
         expect(rejected.status).toBe(405);
         expect(Option.fromNullOr(rejected.headers.get("allow"))).toEqual(Option.some("GET, POST"));
       }
