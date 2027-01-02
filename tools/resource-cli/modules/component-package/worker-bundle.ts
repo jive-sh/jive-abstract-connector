@@ -54,6 +54,7 @@ const NODE_ONLY_BUILTIN_MODULES: ReadonlySet<string> = new Set([
   "zlib",
 ]);
 
+const NODE_BUILTIN_IMPORT_FILTER = new RegExp(`^(?:node:|(?:${[...NODE_ONLY_BUILTIN_MODULES].join("|")})(?:/|$))`);
 const RUNTIME_IMPORT_KINDS: ReadonlySet<string> = new Set(["import-statement", "dynamic-import", "require-call", "require-resolve"]);
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
@@ -164,7 +165,23 @@ export function emitWorkerBundle(input: {
       return yield* Effect.fail(`Worker entrypoint ${input.entrypoint} does not exist`);
     }
     const built = yield* Effect.tryPromise({
-      try: () => Bun.build({ entrypoints: [resolvedEntrypoint], target: "browser", format: "esm", splitting: false }),
+      try: () =>
+        Bun.build({
+          entrypoints: [resolvedEntrypoint],
+          target: "browser",
+          format: "esm",
+          splitting: false,
+          plugins: [
+            {
+              name: "reject-node-builtins",
+              setup(build) {
+                build.onResolve({ filter: NODE_BUILTIN_IMPORT_FILTER }, (args) => {
+                  throw new Error(`Worker ESM bundle leaks disallowed Node-only built-in import "${args.path}"`);
+                });
+              },
+            },
+          ],
+        }),
       catch: (error) => `Failed to bundle Worker ESM from ${input.entrypoint}: ${formatBuildError(error)}`,
     });
     if (!built.success) {

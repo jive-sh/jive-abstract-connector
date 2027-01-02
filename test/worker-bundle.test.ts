@@ -6,7 +6,13 @@ import { CI_TELEMETRY_DISABLED_ENV, currentEnvironment } from "jive-abstract-lib
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { FORBIDDEN_WORKER_MANIFEST_FIELDS, isValidBundleSha256, type WebhookIngressDescriptor, type WorkerBundleManifest } from "../src/index";
+import {
+  FORBIDDEN_WORKER_MANIFEST_FIELDS,
+  isValidBundleSha256,
+  type ConnectorIdentity,
+  type WebhookIngressDescriptor,
+  type WorkerBundleManifest,
+} from "../src/index";
 import { connectorAbstract } from "../src/internal/cli/abstract";
 import { layerLive } from "../tools/resource-cli/common/layer";
 import { publishedManifestOf } from "../tools/resource-cli/modules/component-package/published-manifest";
@@ -48,12 +54,12 @@ const SAMPLE_WEBHOOK_INGRESS: WebhookIngressDescriptor = {
   maxBodyBytes: 1_048_576,
 };
 
-const SAMPLE_BASE_IDENTITY = {
+const SAMPLE_BASE_IDENTITY: ConnectorIdentity = {
   system: "worker-sample",
   name: "Worker Sample",
-  signIn: { _tag: "NotOffered" as const },
-  reach: "account" as const,
-  passkeySites: [] as ReadonlyArray<string>,
+  signIn: { _tag: "NotOffered" },
+  reach: "account",
+  passkeySites: [],
 };
 
 const fileIn = (files: Readonly<Record<string, string>>, path: string): string => Option.getOrThrow(Record.get(files, path));
@@ -329,6 +335,7 @@ describe("emitWorkerBundle and auditBuiltWorkerBundle", () => {
       ),
     );
     expect(Result.isFailure(leakyResult)).toBe(true);
+    expect(Result.isFailure(leakyResult) && leakyResult.failure).toContain("disallowed Node-only built-in");
 
     const auditDir = join(root, "audit-failures");
     mkdirSync(join(auditDir, "dist"), { recursive: true });
@@ -478,9 +485,9 @@ describe("end-to-end ComponentPackage build and audit for cloudflare-worker and 
         ),
       )(readFileSync(manifestPath, "utf8"));
       expect(builtPackageJson.files).toContain("dist/worker.mjs");
-      expect(builtPackageJson.jive.connector.runtime).toBe("cloudflare-worker");
-      expect(builtPackageJson.jive.connector.worker).toEqual(SAMPLE_WORKER);
-      expect(builtPackageJson.jive.connector.webhookIngress).toEqual(SAMPLE_WEBHOOK_INGRESS);
+      expect(Option.fromUndefinedOr(builtPackageJson.jive.connector.runtime)).toEqual(Option.some("cloudflare-worker"));
+      expect(Option.fromUndefinedOr(builtPackageJson.jive.connector.worker)).toEqual(Option.some(SAMPLE_WORKER));
+      expect(Option.fromUndefinedOr(builtPackageJson.jive.connector.webhookIngress)).toEqual(Option.some(SAMPLE_WEBHOOK_INGRESS));
 
       // Valid built worker package passes audit.
       process.chdir(root);
