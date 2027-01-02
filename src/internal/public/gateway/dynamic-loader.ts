@@ -1714,7 +1714,8 @@ export function createD1R2ConnectorBundleStore(deps: D1R2ConnectorBundleStoreDep
       if (!isValidBundlePackageName(packageName) || !isValidBundleVersion(version)) {
         return Option.none();
       }
-      const rawRow = await deps.db.prepare(FIND_CONNECTOR_BUNDLE_SQL).bind(packageName, version).first();
+      const statement = deps.db.prepare(FIND_CONNECTOR_BUNDLE_SQL);
+      const rawRow = await statement.bind(packageName, version).first();
       if (isRowAbsent(rawRow)) {
         return Option.none();
       }
@@ -1725,7 +1726,8 @@ export function createD1R2ConnectorBundleStore(deps: D1R2ConnectorBundleStoreDep
       if (!WEBHOOK_CONNECTOR_SLUG_PATTERN.test(connector)) {
         return Option.none();
       }
-      const rawRow = await deps.db.prepare(FIND_LATEST_LOADABLE_BUNDLE_BY_CONNECTOR_SQL).bind(connector).first();
+      const statement = deps.db.prepare(FIND_LATEST_LOADABLE_BUNDLE_BY_CONNECTOR_SQL);
+      const rawRow = await statement.bind(connector).first();
       if (isRowAbsent(rawRow)) {
         return Option.none();
       }
@@ -1740,7 +1742,8 @@ export function createD1R2ConnectorBundleStore(deps: D1R2ConnectorBundleStoreDep
       if (!isValidBundlePackageName(packageName) || !isValidBundleVersion(version)) {
         return { status: "not_found" };
       }
-      const rawRow = await deps.db.prepare(FIND_CONNECTOR_BUNDLE_SQL).bind(packageName, version).first();
+      const statement = deps.db.prepare(FIND_CONNECTOR_BUNDLE_SQL);
+      const rawRow = await statement.bind(packageName, version).first();
       if (isRowAbsent(rawRow)) {
         return { status: "not_found" };
       }
