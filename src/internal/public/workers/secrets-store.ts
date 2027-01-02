@@ -43,7 +43,7 @@ export interface WorkerSqlDatabase {
   readonly prepare: (sql: string) => WorkerSqlStatement;
 }
 
-/** Individual DDL statements creating the secrets-only `connector_connections` and `connector_connection_uses` tables. */
+/** Individual DDL statements for the private connection store. */
 export const WORKER_CONNECTIONS_SCHEMA_STATEMENTS: ReadonlyArray<string> = [
   `CREATE TABLE IF NOT EXISTS connector_connections (
   connection TEXT PRIMARY KEY,
@@ -76,9 +76,25 @@ export const WORKER_CONNECTIONS_SCHEMA_STATEMENTS: ReadonlyArray<string> = [
 );`,
   `CREATE INDEX IF NOT EXISTS idx_connector_connection_uses_org
   ON connector_connection_uses (organization, connection);`,
+  `CREATE TABLE IF NOT EXISTS connector_completed_setup_steps (
+  connection TEXT NOT NULL,
+  organization TEXT NOT NULL,
+  step TEXT NOT NULL,
+  completed_at INTEGER NOT NULL,
+  PRIMARY KEY (connection, organization, step),
+  FOREIGN KEY (connection) REFERENCES connector_connections (connection) ON DELETE CASCADE
+);`,
+  // Incumbency must survive deletion of the credential it names.
+  `CREATE TABLE IF NOT EXISTS connector_account_admission (
+  organization TEXT NOT NULL,
+  system TEXT NOT NULL,
+  incumbent TEXT,
+  active INTEGER NOT NULL CHECK (active IN (0, 1)),
+  PRIMARY KEY (organization, system)
+);`,
 ];
 
-/** Complete secrets-only SQL/D1 DDL for `connector_connections` and `connector_connection_uses`. */
+/** Complete SQL/D1 DDL for the private connection store. */
 export const WORKER_CONNECTIONS_SCHEMA_SQL: string = WORKER_CONNECTIONS_SCHEMA_STATEMENTS.join("\n\n");
 
 const SELECT_CONNECTION_SQL = `SELECT connection, organization, system, reach_json, sealed, key_version, expires_at, refreshable, shared, resources_json

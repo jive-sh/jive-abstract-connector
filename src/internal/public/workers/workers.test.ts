@@ -5,6 +5,7 @@ import { Effect, Option, Result, Schema } from "effect";
 import { isRefused, refusedBecause } from "../answers";
 import {
   bindingOf,
+  DISCONNECT_TRIES,
   NO_CONNECTION,
   openCurrent,
   REFRESH_BEFORE_MS,
@@ -13,9 +14,12 @@ import {
   type CredentialOperations,
   type RefreshTiming,
 } from "../core-engine";
+import type { RpcCallContext } from "../gateway/protocol";
 import { MAX_CONNECTION_METADATA_BYTES, type StoredConnectionRow } from "../ports";
 import { sealCredential } from "../sealing";
-import { signInExpired } from "../system";
+import { signInExpired, type SystemFailure } from "../system";
+import { disconnectWorkerCredential } from "./disconnect";
+import type { WorkerExternalCall } from "./entrypoint";
 import {
   createWorkerPasskeySignerClient,
   decodeBase64Url,
@@ -32,11 +36,13 @@ import {
   type DurableObjectKeyValueStorage,
 } from "./refresh-lock";
 import { createWorkerConnectionRuntime } from "./runtime";
+import { forgetWorkerConnection } from "./secrets-forget";
 import {
   createWorkerConnectionSecretsStore,
   upsertConnectionUse,
   upsertSealedConnection,
   WORKER_CONNECTIONS_SCHEMA_SQL,
+  type WorkerSqlAllResult,
   type WorkerSqlDatabase,
   type WorkerSqlStatement,
 } from "./secrets-store";
@@ -143,6 +149,380 @@ function makeConnectionRow(input: {
 const RawSignInExpiredSchema = Schema.Struct({
   sign_in_expired: Schema.Number,
   sealed: Schema.String,
+});
+
+describe("forgetWorkerConnection", () => {
+  // Execute the actual bound SQL synchronously inside one SQLite transaction, like D1.batch.
+  function atomicDb(sqlite: Database) {
+    const execute = sqlite.transaction((statements: Array<() => WorkerSqlAllResult>) => statements.map((run) => run()));
+    return {
+      prepare: (sql: string) => ({
+        bind: (...values: ReadonlyArray<string | number>) => {
+          const statement = sqlite.prepare(sql);
+          return () => ({ results: statement.all(...values) });
+        },
+      }),
+      batch: async (statements: Array<() => WorkerSqlAllResult>) => execute(statements),
+    };
+  }
+
+  async function seed(db: WorkerSqlDatabase, shared: boolean) {
+    const original = await sealTestBlob(TEST_ORG, "original");
+    const row = makeConnectionRow({
+      connection: TEST_CONNECTION,
+      organization: TEST_ORG,
+      ...original,
+      maybeExpiresAt: Option.none(),
+      refreshable: false,
+      shared,
+      reach: ["*"],
+      maybeResources: Option.none(),
+      metadata: {},
+    });
+    expectEqual(await upsertSealedConnection(db, row), { status: "stored", connection: TEST_CONNECTION });
+    const organization = shared ? OTHER_ORG : TEST_ORG;
+    if (shared) {
+      expectEqual(await upsertConnectionUse(db, TEST_CONNECTION, { organization, reach: ["acme"] }), { status: "stored" });
+      expectEqual(await upsertConnectionUse(db, TEST_CONNECTION, { organization: THIRD_ORG, reach: ["other"] }), { status: "stored" });
+    }
+    return { connection: TEST_CONNECTION, organization, system: TEST_SYSTEM, was: original.sealed, shared, requireAccountActivation: true };
+  }
+
+  function complete(sqlite: Database, organization: string) {
+    sqlite
+      .prepare("INSERT INTO connector_completed_setup_steps (connection, organization, step, completed_at) VALUES (?, ?, 'key', 1), (?, ?, 'proof', 2)")
+      .run(TEST_CONNECTION, organization, TEST_CONNECTION, organization);
+  }
+
+  const steps = (sqlite: Database) => sqlite.prepare("SELECT organization, step FROM connector_completed_setup_steps ORDER BY organization, step").all();
+  const admission = (sqlite: Database) =>
+    sqlite.prepare("SELECT organization, system, incumbent, active FROM connector_account_admission ORDER BY organization, system").all();
+  const uses = (sqlite: Database) => sqlite.prepare("SELECT organization, reach_json FROM connector_connection_uses ORDER BY organization").all();
+  const credentials = (sqlite: Database) => sqlite.prepare("SELECT sealed FROM connector_connections").all();
+
+  function connectionDb(sqlite: Database, db: WorkerSqlDatabase) {
+    interface Bound extends WorkerSqlStatement {
+      readonly execute: () => WorkerSqlAllResult;
+    }
+    const run = sqlite.transaction((statements: Array<Bound>) => statements.map((statement) => statement.execute()));
+    const prepare = (sql: string) => ({
+      ...db.prepare(sql),
+      bind: (...values: ReadonlyArray<unknown>): Bound => ({
+        ...db.prepare(sql).bind(...values),
+        execute: () => ({ results: sqlite.prepare(sql).all(...toSqlBindings(values)) }),
+      }),
+    });
+    return { prepare, batch: async (statements: Array<Bound>) => run(statements) };
+  }
+
+  async function disconnectFixture(sqlite: Database, db: WorkerSqlDatabase, shared: boolean) {
+    const input = await seed(db, shared);
+    const calls: Array<string> = [];
+    const mapping = {
+      active: true,
+      connector: TEST_SYSTEM,
+      organizationUuid: "550e8400-e29b-41d4-a716-446655440000",
+      organizationSlug: input.organization,
+    };
+    const context: RpcCallContext = {
+      requestId: "req-disconnect",
+      organization: mapping.organizationUuid,
+      connector: TEST_SYSTEM,
+      connection: Option.some(TEST_CONNECTION),
+      reach: ["untrusted-reach"],
+      method: Option.none(),
+      target: { kind: "connection", action: "disconnect" },
+      receivedAt: 10_000,
+      idempotencyKey: Option.none(),
+    };
+    const request = { connection: TEST_CONNECTION, mapping, context, forgetUnreadable: false };
+    const controls = {
+      refuse: false,
+      cleanup: async () => {},
+    };
+    const receiver = {
+      label: "cleanup",
+      beforeEnd(call: WorkerExternalCall<string>) {
+        return Effect.promise(async () => {
+          calls.push([this.label, call.organization, call.organizationUuid, call.connection, call.reach.join(","), call.token].join("/"));
+          await controls.cleanup();
+        });
+      },
+    };
+    const host = {
+      db: connectionDb(sqlite, db),
+      requireAccountActivation: true,
+      passkeySigner: { isConfigured: async () => false, sign: () => Effect.die("unexpected signing request") },
+      credentials: {
+        system: TEST_SYSTEM,
+        maybeConnectionKey: () => Option.some(TEST_KEY),
+        tokenOf: parseTokenBlob,
+        secretsOf: (token: string) => [token],
+        end({ token }: { readonly token: string }): Effect.Effect<void, SystemFailure> {
+          calls.push(`end/${token}`);
+          if (controls.refuse) return Effect.fail<SystemFailure>({ _tag: "SystemFailure", message: "try again later", maybeCode: Option.none() });
+          return Effect.void;
+        },
+      },
+      maybeCleanup: Option.some(receiver),
+    };
+    const cleanupCall = (token: string) => `cleanup/${TEST_ORG}/${mapping.organizationUuid}/${TEST_CONNECTION}/*/${token}`;
+    return { input, host, request, calls, controls, cleanupCall };
+  }
+
+  test("an authorized replacement is opened and ended separately before its own conditional removal", async () => {
+    const { db, sqlite } = createSqliteWorkerDb();
+    try {
+      const { input, host, request, calls, controls, cleanupCall } = await disconnectFixture(sqlite, db, false);
+      const replacement = await sealTestBlob(TEST_ORG, "replacement");
+      const store = createWorkerConnectionSecretsStore({ db, system: TEST_SYSTEM });
+      controls.cleanup = async () => {
+        controls.cleanup = async () => {};
+        const outcome = await store.reseal({ connection: TEST_CONNECTION, was: input.was, ...replacement, maybeExpiresAt: Option.none(), refreshable: false });
+        calls.push(outcome);
+      };
+      expectEqual(await disconnectWorkerCredential(host, request), { status: "disconnected" });
+      expectEqual(calls, [cleanupCall("original"), "kept", "end/original", cleanupCall("replacement"), "end/replacement"]);
+      expectEqual(credentials(sqlite), []);
+      expectEqual(admission(sqlite), [{ organization: TEST_ORG, system: TEST_SYSTEM, incumbent: TEST_CONNECTION, active: 0 }]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("continuous replacement exhausts the retry budget without forgetting the newest credential", async () => {
+    const { db, sqlite } = createSqliteWorkerDb();
+    try {
+      const { host, request, calls, controls } = await disconnectFixture(sqlite, db, false);
+      let count = 0;
+      let latest = "";
+      controls.cleanup = async () => {
+        const replacement = await sealTestBlob(TEST_ORG, `renewal-${++count}`);
+        latest = replacement.sealed;
+        sqlite.prepare("UPDATE connector_connections SET sealed = ? WHERE connection = ?").run(latest, TEST_CONNECTION);
+      };
+      expectEqual(await disconnectWorkerCredential(host, request), refusedBecause("the connection kept being replaced while it was ended"));
+      expect(count).toBe(DISCONNECT_TRIES);
+      const endedCalls = calls.filter((call) => call.startsWith("end/"));
+      const expectedEnds = ["end/original", ...Array.from({ length: DISCONNECT_TRIES - 1 }, (_, i) => `end/renewal-${i + 1}`)];
+      expectEqual(endedCalls, expectedEnds);
+      expectEqual(credentials(sqlite), [{ sealed: latest }]);
+      expectEqual(admission(sqlite), []);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("disconnect does not grant access from a caller-supplied connection, organization or resource target", async () => {
+    const { db, sqlite } = createSqliteWorkerDb();
+    try {
+      const { input, host, request, calls } = await disconnectFixture(sqlite, db, false);
+      const { mapping, context } = request;
+      for (const changed of [
+        { ...request, connection: "another-connection" },
+        { ...request, mapping: { ...mapping, active: false } },
+        { ...request, mapping: { ...mapping, connector: "other" } },
+        { ...request, context: { ...context, organization: "550e8400-e29b-41d4-a716-446655440001" } },
+      ]) {
+        expectEqual(await disconnectWorkerCredential(host, changed), refusedBecause(NO_CONNECTION));
+      }
+      expectEqual(
+        await disconnectWorkerCredential(host, {
+          ...request,
+          context: { ...context, target: { kind: "resource", resourceType: "repository", operation: "remove" } },
+        }),
+        refusedBecause(NO_CONNECTION),
+      );
+      expectEqual(await disconnectWorkerCredential(host, { ...request, mapping: { ...mapping, organizationSlug: THIRD_ORG } }), { status: "missing" });
+      expectEqual(calls, []);
+      expectEqual(credentials(sqlite), [{ sealed: input.was }]);
+      expectEqual(admission(sqlite), []);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("explicit forget cannot suppress a revocation refusal but can remove an unreadable credential", async () => {
+    const { db, sqlite } = createSqliteWorkerDb();
+    try {
+      const { input, host, request, calls, controls, cleanupCall } = await disconnectFixture(sqlite, db, false);
+      controls.refuse = true;
+      const confirmed = { ...request, forgetUnreadable: true };
+      expectEqual(await disconnectWorkerCredential(host, confirmed), refusedBecause("try again later"));
+      expectEqual(credentials(sqlite), [{ sealed: input.was }]);
+      sqlite.prepare("UPDATE connector_connections SET key_version = 2 WHERE connection = ?").run(TEST_CONNECTION);
+      const reason = "the credential is sealed under another version of CONNECTION_KEY";
+      expectEqual(await disconnectWorkerCredential(host, request), refusedBecause(reason));
+      expectEqual(credentials(sqlite), [{ sealed: input.was }]);
+      expectEqual(await disconnectWorkerCredential(host, confirmed), { status: "disconnected", notEnded: reason });
+      expectEqual(calls, [cleanupCall("original"), "end/original"]);
+      expectEqual(credentials(sqlite), []);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("a failed shared detach rolls back and a retry detaches only the caller without external calls", async () => {
+    const { db, sqlite } = createSqliteWorkerDb();
+    try {
+      const { input, host, request, calls } = await disconnectFixture(sqlite, db, true);
+      complete(sqlite, OTHER_ORG);
+      const before = steps(sqlite);
+      sqlite.exec("CREATE TRIGGER deny_detach BEFORE DELETE ON connector_connection_uses BEGIN SELECT RAISE(ABORT, 'private details'); END;");
+      expectEqual(await disconnectWorkerCredential(host, request), refusedBecause("could not confirm connection removal"));
+      expectEqual(steps(sqlite), before);
+      expectEqual(admission(sqlite), []);
+      sqlite.exec("DROP TRIGGER deny_detach");
+      expectEqual(await disconnectWorkerCredential(host, request), { status: "disconnected" });
+      expectEqual(await disconnectWorkerCredential(host, request), { status: "missing" });
+      expectEqual(steps(sqlite), []);
+      expectEqual(uses(sqlite), [{ organization: THIRD_ORG, reach_json: '["other"]' }]);
+      expectEqual(credentials(sqlite), [{ sealed: input.was }]);
+      expectEqual(calls, []);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  for (const shared of [false, true]) {
+    test(`a replacement keeps the credential, uses, setup and admission unchanged (shared=${shared})`, async () => {
+      const { db, sqlite } = createSqliteWorkerDb();
+      try {
+        const input = await seed(db, shared);
+        complete(sqlite, input.organization);
+        const initialUses = uses(sqlite);
+        const initialSteps = steps(sqlite);
+        const replacement = await sealTestBlob(TEST_ORG, "replacement");
+        const store = createWorkerConnectionSecretsStore({ db, system: TEST_SYSTEM });
+        const resealed = await store.reseal({
+          connection: input.connection,
+          was: input.was,
+          ...replacement,
+          maybeExpiresAt: Option.none(),
+          refreshable: false,
+        });
+        expect(resealed).toBe("kept");
+        expect(await Effect.runPromise(forgetWorkerConnection(atomicDb(sqlite), input))).toBe("replaced");
+        expectEqual(credentials(sqlite), [{ sealed: replacement.sealed }]);
+        expectEqual(uses(sqlite), initialUses);
+        expectEqual(steps(sqlite), initialSteps);
+        expectEqual(admission(sqlite), []);
+        const current = { ...input, was: replacement.sealed };
+        expect(await Effect.runPromise(forgetWorkerConnection(atomicDb(sqlite), current))).toBe("forgotten");
+        expectEqual(credentials(sqlite), shared ? [{ sealed: replacement.sealed }] : []);
+        expectEqual(steps(sqlite), []);
+      } finally {
+        sqlite.close();
+      }
+    });
+
+    test(`an unattached organization, wrong system or changed sharing mode cannot remove state (shared=${shared})`, async () => {
+      const { db, sqlite } = createSqliteWorkerDb();
+      try {
+        const input = await seed(db, shared);
+        // A shared credential's owner has no access unless it has its own attachment.
+        const outsider = shared ? TEST_ORG : OTHER_ORG;
+        complete(sqlite, outsider);
+        complete(sqlite, input.organization);
+        const initialUses = uses(sqlite);
+        const initialSteps = steps(sqlite);
+        const forget = (request: typeof input) => Effect.runPromise(forgetWorkerConnection(atomicDb(sqlite), request));
+        expect(await forget({ ...input, organization: outsider })).toBe("forgotten");
+        expect(await forget({ ...input, system: "other-system" })).toBe("forgotten");
+        expect(await forget({ ...input, shared: !shared })).toBe("replaced");
+        expectEqual(credentials(sqlite), [{ sealed: input.was }]);
+        expectEqual(uses(sqlite), initialUses);
+        expectEqual(steps(sqlite), initialSteps);
+        expectEqual(admission(sqlite), []);
+      } finally {
+        sqlite.close();
+      }
+    });
+  }
+
+  test("direct removal clears all setup, remembers the incumbent once and tolerates a missing row", async () => {
+    const { db, sqlite } = createSqliteWorkerDb();
+    try {
+      const input = await seed(db, false);
+      complete(sqlite, TEST_ORG);
+      complete(sqlite, OTHER_ORG);
+      const forget = forgetWorkerConnection(atomicDb(sqlite), input);
+      expect(await Effect.runPromise(forget)).toBe("forgotten");
+      expectEqual(credentials(sqlite), []);
+      expectEqual(steps(sqlite), []);
+      expectEqual(admission(sqlite), [{ organization: TEST_ORG, system: TEST_SYSTEM, incumbent: TEST_CONNECTION, active: 0 }]);
+      sqlite.exec("DELETE FROM connector_account_admission");
+      expect(await Effect.runPromise(forget)).toBe("forgotten");
+      expectEqual(admission(sqlite), []);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("a shared removal clears only the caller's setup and never deletes even the last user's credential", async () => {
+    const { db, sqlite } = createSqliteWorkerDb();
+    try {
+      const input = await seed(db, true);
+      complete(sqlite, OTHER_ORG);
+      complete(sqlite, THIRD_ORG);
+      const forget = forgetWorkerConnection(atomicDb(sqlite), input);
+      expect(await Effect.runPromise(forget)).toBe("forgotten");
+      expectEqual(uses(sqlite), [{ organization: THIRD_ORG, reach_json: '["other"]' }]);
+      const firstStep = { organization: THIRD_ORG, step: "key" };
+      const secondStep = { organization: THIRD_ORG, step: "proof" };
+      expectEqual(steps(sqlite), [firstStep, secondStep]);
+      const incumbent = { organization: OTHER_ORG, system: TEST_SYSTEM, incumbent: TEST_CONNECTION, active: 0 };
+      expectEqual(admission(sqlite), [incumbent]);
+      expect(await Effect.runPromise(forget)).toBe("forgotten");
+      const last = { ...input, organization: THIRD_ORG, requireAccountActivation: false };
+      expect(await Effect.runPromise(forgetWorkerConnection(atomicDb(sqlite), last))).toBe("forgotten");
+      expectEqual(uses(sqlite), []);
+      expectEqual(steps(sqlite), []);
+      expectEqual(admission(sqlite), [incumbent]);
+      expectEqual(credentials(sqlite), [{ sealed: input.was }]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("removal preserves both active admission and a previously remembered incumbent", async () => {
+    const { db, sqlite } = createSqliteWorkerDb();
+    try {
+      const input = await seed(db, true);
+      sqlite
+        .prepare("INSERT INTO connector_account_admission (organization, system, incumbent, active) VALUES (?, ?, NULL, 1), (?, ?, 'prior', 0)")
+        .run(OTHER_ORG, TEST_SYSTEM, THIRD_ORG, TEST_SYSTEM);
+      const before = admission(sqlite);
+      for (const organization of [OTHER_ORG, THIRD_ORG]) {
+        expect(await Effect.runPromise(forgetWorkerConnection(atomicDb(sqlite), { ...input, organization }))).toBe("forgotten");
+      }
+      expectEqual(uses(sqlite), []);
+      expectEqual(admission(sqlite), before);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("a failed detach rolls back the setup and admission writes and keeps SQL errors private", async () => {
+    const { db, sqlite } = createSqliteWorkerDb();
+    try {
+      const input = await seed(db, true);
+      complete(sqlite, OTHER_ORG);
+      const initialUses = uses(sqlite);
+      const initialSteps = steps(sqlite);
+      sqlite.exec(`CREATE TRIGGER fail_detach BEFORE DELETE ON connector_connection_uses
+        BEGIN SELECT RAISE(ABORT, 'private database details'); END;`);
+      const result = await Effect.runPromise(Effect.result(forgetWorkerConnection(atomicDb(sqlite), input)));
+      expect(Result.isFailure(result)).toBe(true);
+      if (Result.isFailure(result)) expectEqual(result.failure, refusedBecause("could not confirm connection removal"));
+      expectEqual(admission(sqlite), []);
+      expectEqual(steps(sqlite), initialSteps);
+      expectEqual(uses(sqlite), initialUses);
+      expectEqual(credentials(sqlite), [{ sealed: input.was }]);
+    } finally {
+      sqlite.close();
+    }
+  });
 });
 
 describe("createWorkerConnectionSecretsStore", () => {
