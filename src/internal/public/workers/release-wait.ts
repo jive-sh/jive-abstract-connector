@@ -42,11 +42,12 @@ const CONTROL_OR_WHITESPACE_PATTERN = /[\s\p{Cc}]/u;
 const MAX_DIAGNOSTIC_DETAIL_LENGTH = 240;
 
 const parseUrl = Option.liftThrowable((raw: string) => new URL(raw));
-const parseJson = (text: string): Result.Result<unknown, string> =>
-  Result.try({
+function parseJson(text: string): Result.Result<unknown, string> {
+  return Result.try({
     try: (): unknown => JSON.parse(text),
     catch: (error) => (error instanceof Error ? error.message : String(error)),
   });
+}
 
 const ReleaseUpdatedAtSchema = Schema.String.check(
   Schema.makeFilter((value) => (isValidReleaseUpdatedAt(value) ? true : `updatedAt ${JSON.stringify(value)} must be a valid ISO-8601 timestamp`)),

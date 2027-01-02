@@ -74,7 +74,10 @@ describe("package-index exact-version release readiness waiter", () => {
     const clock = createFakeClock(10_000);
     const seenRequests: Array<{ readonly url: string; readonly method: string; readonly hasAuth: boolean }> = [];
     const fetchFn: PackageIndexFetch = async (url, init) => {
-      const headers = new Headers(init.headers);
+      const headers = Option.match(Option.fromUndefinedOr(init.headers), {
+        onNone: () => new Headers(),
+        onSome: (rawHeaders) => new Headers(rawHeaders),
+      });
       seenRequests.push({
         url,
         method: Option.getOrElse(Option.fromUndefinedOr(init.method), () => "GET"),
