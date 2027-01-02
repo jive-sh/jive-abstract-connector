@@ -1,7 +1,10 @@
-import { Option, Predicate, Schema } from "effect";
+import { Option, Schema } from "effect";
 import { WEBHOOK_CONNECTOR_SLUG_PATTERN } from "../webhook-ingress";
-import { GATEWAY_UUID_PATTERN, sha256Hex } from "./auth";
-import type { OrgConnectorMapping, SqlDatabase } from "./mapping";
+import { GATEWAY_UUID_PATTERN } from "./auth";
+import type { GatewayBudgetDecision, GatewayBudgetPort } from "./budget";
+import { GATEWAY_DYNAMIC_COMPATIBILITY_DATE_PATTERN, GATEWAY_DYNAMIC_VERSION_PATTERN, type ConnectorIsolateBundle } from "./bundle-store";
+import { createGlobalOutboundProxy, normalizeSafeOutboundHost, type DynamicWorkerOutboundProxy } from "./global-outbound";
+import type { OrgConnectorMapping } from "./mapping";
 import {
   decodeConnectorRpcOutcome,
   encodeRpcCallContext,
@@ -14,27 +17,67 @@ import {
   type GatewayRpcErrorCode,
   type RpcCallContext,
 } from "./protocol";
-import { GATEWAY_READINESS_PACKAGE_NAME_PATTERN } from "./readiness-handler";
 import type { BoundedBodyReadResult, ConnectorWorkerDispatcher } from "./rpc-handler";
 
+export {
+  createInMemoryGatewayBudgetPort,
+  type GatewayBudgetAllowed,
+  type GatewayBudgetConsumeInput,
+  type GatewayBudgetDecision,
+  type GatewayBudgetExceeded,
+  type GatewayBudgetPort,
+  type GatewayBudgetScope,
+  type InMemoryGatewayBudgetPortOptions,
+} from "./budget";
+export {
+  ConnectorBundleStatusSchema,
+  createD1R2ConnectorBundleStore,
+  decodeConnectorBundleRow,
+  formatConnectorBundleR2Key,
+  GATEWAY_BUNDLE_SHA256_PATTERN,
+  GATEWAY_CONNECTOR_BUNDLE_MAIN_MODULE,
+  GATEWAY_CONNECTOR_BUNDLES_D1_SCHEMA_SQL,
+  GATEWAY_CONNECTOR_BUNDLES_R2_BINDING,
+  GATEWAY_DYNAMIC_COMPATIBILITY_DATE_PATTERN,
+  GATEWAY_DYNAMIC_VERSION_PATTERN,
+  isLoadableConnectorBundleStatus,
+  type ConnectorBundleLoadIntegrityMismatch,
+  type ConnectorBundleLoadInvalidRecord,
+  type ConnectorBundleLoadNotFound,
+  type ConnectorBundleLoadObjectMissing,
+  type ConnectorBundleLoadOk,
+  type ConnectorBundleLoadRefusedFailed,
+  type ConnectorBundleLoadResult,
+  type ConnectorBundleRecord,
+  type ConnectorBundleStatus,
+  type ConnectorBundleStore,
+  type ConnectorIsolateBundle,
+  type D1R2ConnectorBundleStoreDeps,
+  type FormatConnectorBundleR2KeyInput,
+  type R2BundleBucket,
+  type R2BundleObject,
+} from "./bundle-store";
+export {
+  createGlobalOutboundProxy,
+  evaluateOutboundUrl,
+  isSafeOutboundHost,
+  isValidAllowedHostPattern,
+  normalizeAllowedHostPattern,
+  normalizeSafeOutboundHost,
+  type AllowedHostRule,
+  type DynamicWorkerOutboundProxy,
+  type ExactAllowedHostRule,
+  type GlobalOutboundAllowed,
+  type GlobalOutboundEvaluation,
+  type GlobalOutboundProxyDeps,
+  type GlobalOutboundRefusalReason,
+  type GlobalOutboundRefused,
+  type WildcardAllowedHostRule,
+} from "./global-outbound";
+
 /**
- * Trusted Connector Gateway Dynamic Worker (`env.LOADER`) dispatcher, `globalOutbound` host-allowlist proxy,
- * per-org / per-connector call budget enforcement, and zero-network webhook isolate runner (`REQ-1`, `REQ-2`,
- * `REQ-3`, `REQ-6` for `jive-abstract-connector#31`).
- *
- * Security invariants enforced by construction:
- * 1. Every sandboxed isolate receives `env: {}` (zero Cloudflare bindings — impossible to read `SECRETS_DB`,
- *    `CONNECTION_KEY`, `RefreshLockDO`, or other tenants/connectors).
- * 2. Every sandboxed isolate receives explicit V8 resource caps `limits: { cpuMs, subRequests }`.
- * 3. Normal connector RPC calls receive a scoped `globalOutbound` proxy that enforces HTTPS-only, rejects embedded
- *    URL credentials, non-default ports, IP literals, loopback/private/link-local hosts, and any host not strictly in
- *    `allowedHosts` (or the connection's verified dynamic host when explicitly enabled), returning sanitized HTTP `403`
- *    with zero upstream calls.
- * 4. Per-org / per-connector call budgets (`GatewayBudgetPort`) are checked BEFORE unsealing any secret or calling
- *    `env.LOADER.get`, returning sanitized HTTP `429` when exhausted.
- * 5. Webhook `events.receive` invokes `env.LOADER.get("${connector}@${version}:webhook", ...)` with `env: {}`, tight
- *    `cpuMs`, `limits: { subRequests: 0 }`, and `globalOutbound` disabled (runtime `null`), passing ONLY the target
- *    webhook secret and dropping forged payloads with 0 Convex/downstream calls.
+ * Trusted Connector Gateway Dynamic Worker (`env.LOADER`) dispatcher and zero-network webhook isolate runner
+ * (`REQ-1`, `REQ-2`, `REQ-3`, `REQ-6` for `jive-abstract-connector#31`).
  */
 
 export const GATEWAY_DYNAMIC_ISOLATE_ORIGIN = "https://isolate.invalid" as const;
@@ -52,29 +95,11 @@ export const GATEWAY_WEBHOOK_SUB_REQUESTS = 0 as const;
 
 export const GATEWAY_DYNAMIC_DEFAULT_MAX_RESPONSE_BYTES = 1_048_576;
 
-export const GATEWAY_DYNAMIC_VERSION_PATTERN = /^[A-Za-z0-9._+-]{1,128}$/;
-export const GATEWAY_DYNAMIC_COMPATIBILITY_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-
-export const GATEWAY_CONNECTOR_BUNDLES_R2_BINDING = "CONNECTOR_BUNDLES" as const;
-export const GATEWAY_CONNECTOR_BUNDLE_MAIN_MODULE = "worker.mjs" as const;
-export const GATEWAY_BUNDLE_SHA256_PATTERN = /^[0-9a-f]{64}$/;
-
-const MAX_NPM_PACKAGE_NAME_LENGTH = 214;
 const DECIMAL_NON_NEGATIVE_PATTERN = /^(?:0|[1-9][0-9]*)$/;
-const DNS_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const NUMERIC_LABEL_PATTERN = /^[0-9]+$/;
-const HEX_NUMERIC_LABEL_PATTERN = /^0x[0-9a-f]+$/;
-const MAX_HOSTNAME_LENGTH = 253;
-
-const FORBIDDEN_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa", ".localdomain", ".invalid", ".intranet", ".lan", ".corp", ".arpa"];
-
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const parseJsonUnknown = (text: string): unknown => JSON.parse(text);
 
-/**
- * Runtime `null` sentinel passed to Cloudflare's `env.LOADER` `globalOutbound` field to disable all outbound network
- * access for zero-network isolates (e.g., webhook `events.receive`).
- */
+/** Runtime `null` sentinel passed to Cloudflare's `env.LOADER` `globalOutbound` field to disable all outbound network access. */
 export const DISABLED_GLOBAL_OUTBOUND: unknown = parseJsonUnknown("null");
 
 /** Strictly empty, frozen `env: {}` object supplied to every sandboxed Dynamic Worker isolate. */
@@ -112,10 +137,6 @@ export interface DynamicWorkerLimits {
   readonly subRequests: number;
 }
 
-export interface DynamicWorkerOutboundProxy {
-  fetch(request: Request): Promise<Response>;
-}
-
 /**
  * Exact Cloudflare `env.LOADER.get(id, () => config)` configuration object.
  * `env` is always strictly empty (`{}`), `limits` enforces `{ cpuMs, subRequests }`, and `globalOutbound` is either a
@@ -144,18 +165,6 @@ export interface DynamicWorkerLoader {
   get(isolateKey: string, getConfig: () => DynamicWorkerConfig | Promise<DynamicWorkerConfig>): DynamicWorkerStub;
 }
 
-/** Immutable connector ESM bundle metadata loaded by the trusted Gateway. */
-export interface ConnectorIsolateBundle {
-  readonly connector: string;
-  readonly version: string;
-  readonly compatibilityDate: string;
-  readonly compatibilityFlags: ReadonlyArray<string>;
-  readonly mainModule: string;
-  readonly modules: Readonly<Record<string, string>>;
-  readonly allowedHosts: ReadonlyArray<string>;
-  readonly allowDynamicConnectionHost: boolean;
-}
-
 export interface BuildDynamicWorkerConfigInput {
   readonly bundle: ConnectorIsolateBundle;
   readonly limits: DynamicWorkerLimits;
@@ -171,352 +180,8 @@ export function buildDynamicWorkerConfig(input: BuildDynamicWorkerConfigInput): 
     mainModule: input.bundle.mainModule,
     modules: { ...input.bundle.modules },
     env: EMPTY_ISOLATE_ENV,
-    limits: {
-      cpuMs: input.limits.cpuMs,
-      subRequests: input.limits.subRequests,
-    },
+    limits: { cpuMs: input.limits.cpuMs, subRequests: input.limits.subRequests },
     globalOutbound,
-  };
-}
-
-/**
- * Normalizes and validates a public DNS hostname for `globalOutbound` allowlisting.
- * Rejects empty/oversized hosts, IPv4/IPv6 literals (including numeric/hex encodings), single-label hosts,
- * `localhost`, and private/link-local/internal suffixes.
- */
-export function normalizeSafeOutboundHost(rawHost: string): Option.Option<string> {
-  const host = rawHost.trim().toLowerCase();
-  if (host.length === 0 || host.length > MAX_HOSTNAME_LENGTH) {
-    return Option.none();
-  }
-  if (host.startsWith(".") || host.endsWith(".") || host.includes("..")) {
-    return Option.none();
-  }
-  if (host.includes(":") || host.includes("[") || host.includes("]")) {
-    return Option.none();
-  }
-  if (host === "localhost") {
-    return Option.none();
-  }
-  for (const suffix of FORBIDDEN_HOST_SUFFIXES) {
-    if (host.endsWith(suffix)) {
-      return Option.none();
-    }
-  }
-  const labels = host.split(".");
-  if (labels.length < 2) {
-    return Option.none();
-  }
-  let allNumericLike = true;
-  for (const label of labels) {
-    if (!DNS_LABEL_PATTERN.test(label)) {
-      return Option.none();
-    }
-    if (!NUMERIC_LABEL_PATTERN.test(label) && !HEX_NUMERIC_LABEL_PATTERN.test(label)) {
-      allNumericLike = false;
-    }
-  }
-  if (allNumericLike) {
-    return Option.none();
-  }
-  const maybeFinalLabel = Option.fromUndefinedOr(labels[labels.length - 1]);
-  if (Option.isNone(maybeFinalLabel) || NUMERIC_LABEL_PATTERN.test(maybeFinalLabel.value) || HEX_NUMERIC_LABEL_PATTERN.test(maybeFinalLabel.value)) {
-    return Option.none();
-  }
-  return Option.some(host);
-}
-
-/** Returns `true` iff `rawHost` is a valid public DNS hostname eligible for `globalOutbound` allowlisting. */
-export function isSafeOutboundHost(rawHost: string): boolean {
-  return Option.isSome(normalizeSafeOutboundHost(rawHost));
-}
-
-export interface ExactAllowedHostRule {
-  readonly kind: "exact";
-  readonly host: string;
-}
-
-export interface WildcardAllowedHostRule {
-  readonly kind: "wildcard";
-  readonly baseDomain: string;
-}
-
-export type AllowedHostRule = ExactAllowedHostRule | WildcardAllowedHostRule;
-
-/**
- * Normalizes a manifest `allowedHosts` entry supporting both exact public DNS hostnames (`api.github.com`) and
- * single-level wildcards (`*.example.com`). Rejects bare `*`, `*.tld`, multi-wildcards (`*.*.example.com`),
- * inline wildcards (`a.*.example.com`), IP literals, `localhost`, and private/link-local/internal domains.
- */
-export function normalizeAllowedHostPattern(rawPattern: string): Option.Option<AllowedHostRule> {
-  const trimmed = rawPattern.trim().toLowerCase();
-  if (trimmed.startsWith("*.")) {
-    const baseDomain = trimmed.slice(2);
-    const maybeSafeBase = normalizeSafeOutboundHost(baseDomain);
-    if (Option.isNone(maybeSafeBase)) {
-      return Option.none();
-    }
-    if (maybeSafeBase.value.length + 2 > MAX_HOSTNAME_LENGTH) {
-      return Option.none();
-    }
-    return Option.some({ kind: "wildcard", baseDomain: maybeSafeBase.value });
-  }
-  if (trimmed.includes("*")) {
-    return Option.none();
-  }
-  const maybeSafeHost = normalizeSafeOutboundHost(trimmed);
-  if (Option.isNone(maybeSafeHost)) {
-    return Option.none();
-  }
-  return Option.some({ kind: "exact", host: maybeSafeHost.value });
-}
-
-/** Returns `true` iff `rawPattern` is a valid exact hostname or single-level `*.example.com` wildcard pattern. */
-export function isValidAllowedHostPattern(rawPattern: string): boolean {
-  return Option.isSome(normalizeAllowedHostPattern(rawPattern));
-}
-
-interface CompiledAllowedHosts {
-  readonly exactHosts: ReadonlySet<string>;
-  readonly wildcardBaseDomains: ReadonlySet<string>;
-}
-
-const compileAllowedHosts = (allowedHosts: Iterable<string>, maybeVerifiedConnectionHost: Option.Option<string>): CompiledAllowedHosts => {
-  const exactHosts = new Set<string>();
-  const wildcardBaseDomains = new Set<string>();
-  for (const rawEntry of allowedHosts) {
-    const maybeRule = normalizeAllowedHostPattern(rawEntry);
-    if (Option.isNone(maybeRule)) {
-      continue;
-    }
-    if (maybeRule.value.kind === "exact") {
-      exactHosts.add(maybeRule.value.host);
-    } else {
-      wildcardBaseDomains.add(maybeRule.value.baseDomain);
-    }
-  }
-  if (Option.isSome(maybeVerifiedConnectionHost)) {
-    const maybeDynamicHost = normalizeSafeOutboundHost(maybeVerifiedConnectionHost.value);
-    if (Option.isSome(maybeDynamicHost)) {
-      exactHosts.add(maybeDynamicHost.value);
-    }
-  }
-  return { exactHosts, wildcardBaseDomains };
-};
-
-const matchesCompiledAllowedHosts = (normalizedHost: string, compiled: CompiledAllowedHosts): boolean => {
-  if (compiled.exactHosts.has(normalizedHost)) {
-    return true;
-  }
-  const firstDot = normalizedHost.indexOf(".");
-  if (firstDot <= 0) {
-    return false;
-  }
-  return compiled.wildcardBaseDomains.has(normalizedHost.slice(firstDot + 1));
-};
-
-export type GlobalOutboundRefusalReason =
-  | "invalid_url"
-  | "insecure_scheme"
-  | "credentials_not_allowed"
-  | "non_default_port"
-  | "forbidden_host"
-  | "host_not_allowed";
-
-export interface GlobalOutboundAllowed {
-  readonly allowed: true;
-  readonly host: string;
-}
-
-export interface GlobalOutboundRefused {
-  readonly allowed: false;
-  readonly reason: GlobalOutboundRefusalReason;
-}
-
-export type GlobalOutboundEvaluation = GlobalOutboundAllowed | GlobalOutboundRefused;
-
-const rawHttpsAuthorityHasUserinfo = (rawUrl: string): boolean => {
-  const schemeSeparatorIndex = rawUrl.indexOf("://");
-  if (schemeSeparatorIndex < 0) {
-    return false;
-  }
-  const afterScheme = rawUrl.slice(schemeSeparatorIndex + 3);
-  let authorityEnd = afterScheme.length;
-  for (let index = 0; index < afterScheme.length; index += 1) {
-    const ch = afterScheme.charAt(index);
-    if (ch === "/" || ch === "?" || ch === "#" || ch === "\\") {
-      authorityEnd = index;
-      break;
-    }
-  }
-  return afterScheme.slice(0, authorityEnd).includes("@");
-};
-
-const evaluateOutboundUrlWithCompiled = (rawUrl: string, compiled: CompiledAllowedHosts): GlobalOutboundEvaluation => {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return { allowed: false, reason: "invalid_url" };
-  }
-  if (parsed.protocol !== "https:") {
-    return { allowed: false, reason: "insecure_scheme" };
-  }
-  if (parsed.username !== "" || parsed.password !== "" || rawHttpsAuthorityHasUserinfo(rawUrl)) {
-    return { allowed: false, reason: "credentials_not_allowed" };
-  }
-  if (parsed.port !== "") {
-    return { allowed: false, reason: "non_default_port" };
-  }
-  const maybeSafeHost = normalizeSafeOutboundHost(parsed.hostname);
-  if (Option.isNone(maybeSafeHost)) {
-    return { allowed: false, reason: "forbidden_host" };
-  }
-  if (!matchesCompiledAllowedHosts(maybeSafeHost.value, compiled)) {
-    return { allowed: false, reason: "host_not_allowed" };
-  }
-  return { allowed: true, host: maybeSafeHost.value };
-};
-
-/** Evaluates whether `rawUrl` satisfies all `globalOutbound` security policies and exact or single-level wildcard allowlist rules. */
-export function evaluateOutboundUrl(rawUrl: string, allowedHosts: ReadonlySet<string>): GlobalOutboundEvaluation {
-  const compiled = compileAllowedHosts(allowedHosts, Option.none());
-  return evaluateOutboundUrlWithCompiled(rawUrl, compiled);
-}
-
-export interface GlobalOutboundProxyDeps {
-  readonly allowedHosts: ReadonlyArray<string>;
-  readonly maybeVerifiedConnectionHost: Option.Option<string>;
-  readonly upstreamFetch: (request: Request) => Promise<Response>;
-}
-
-function jsonResponse(status: number, body: unknown, extraHeaders: Readonly<Record<string, string>> = {}): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      "Content-Type": "application/json",
-      ...extraHeaders,
-    },
-  });
-}
-
-const forbiddenOutboundResponse = (reason: GlobalOutboundRefusalReason): Response => {
-  return jsonResponse(403, { ok: false, error: "outbound_host_forbidden", reason });
-};
-
-/**
- * Creates a `globalOutbound` proxy enforcing HTTPS-only, no embedded credentials, no non-default ports, no IP literals
- * or private/loopback hosts, and strict membership in `allowedHosts` (exact hosts or single-level `*.example.com`
- * wildcards, plus exact-match `maybeVerifiedConnectionHost` when provided). Refused requests receive HTTP `403` with
- * sanitized JSON and zero upstream calls.
- */
-export function createGlobalOutboundProxy(deps: GlobalOutboundProxyDeps): DynamicWorkerOutboundProxy {
-  const compiled = compileAllowedHosts(deps.allowedHosts, deps.maybeVerifiedConnectionHost);
-
-  return {
-    fetch: async (request: Request): Promise<Response> => {
-      const evaluation = evaluateOutboundUrlWithCompiled(request.url, compiled);
-      if (!evaluation.allowed) {
-        return forbiddenOutboundResponse(evaluation.reason);
-      }
-      try {
-        return await deps.upstreamFetch(request);
-      } catch {
-        return jsonResponse(502, { ok: false, error: "outbound_fetch_failed" });
-      }
-    },
-  };
-}
-
-export type GatewayBudgetScope = "rpc" | "webhook";
-
-export interface GatewayBudgetConsumeInput {
-  readonly organizationUuid: string;
-  readonly connector: string;
-  readonly scope: GatewayBudgetScope;
-  readonly nowMs: number;
-}
-
-export interface GatewayBudgetAllowed {
-  readonly allowed: true;
-  readonly remaining: number;
-  readonly resetAtMs: number;
-}
-
-export interface GatewayBudgetExceeded {
-  readonly allowed: false;
-  readonly retryAfterSeconds: number;
-  readonly resetAtMs: number;
-}
-
-export type GatewayBudgetDecision = GatewayBudgetAllowed | GatewayBudgetExceeded;
-
-/** Port enforcing per-org / per-connector call budgets BEFORE secret unsealing or Dynamic Worker loading. */
-export interface GatewayBudgetPort {
-  consume(input: GatewayBudgetConsumeInput): Promise<GatewayBudgetDecision> | GatewayBudgetDecision;
-}
-
-export interface InMemoryGatewayBudgetPortOptions {
-  readonly maxCallsPerWindow: number;
-  readonly windowMs: number;
-}
-
-interface BudgetWindowBucket {
-  readonly windowStartMs: number;
-  readonly count: number;
-}
-
-/** Creates an in-memory fixed-window per-org / per-connector `GatewayBudgetPort` for unit tests and harnesses. */
-export function createInMemoryGatewayBudgetPort(options: InMemoryGatewayBudgetPortOptions): GatewayBudgetPort {
-  if (!Number.isInteger(options.maxCallsPerWindow) || options.maxCallsPerWindow < 0) {
-    throw new Error("maxCallsPerWindow must be a non-negative integer");
-  }
-  if (!Number.isInteger(options.windowMs) || options.windowMs < 1) {
-    throw new Error("windowMs must be a positive integer");
-  }
-
-  const buckets = new Map<string, BudgetWindowBucket>();
-
-  return {
-    consume: (input: GatewayBudgetConsumeInput): GatewayBudgetDecision => {
-      if (options.maxCallsPerWindow === 0) {
-        return {
-          allowed: false,
-          retryAfterSeconds: Math.max(1, Math.ceil(options.windowMs / 1000)),
-          resetAtMs: input.nowMs + options.windowMs,
-        };
-      }
-      const key = `${input.scope}:${input.organizationUuid}:${input.connector}`;
-      const maybeExisting = Option.fromUndefinedOr(buckets.get(key));
-      if (Option.isNone(maybeExisting) || input.nowMs >= maybeExisting.value.windowStartMs + options.windowMs) {
-        const resetAtMs = input.nowMs + options.windowMs;
-        buckets.set(key, { windowStartMs: input.nowMs, count: 1 });
-        return {
-          allowed: true,
-          remaining: options.maxCallsPerWindow - 1,
-          resetAtMs,
-        };
-      }
-
-      const existing = maybeExisting.value;
-      const resetAtMs = existing.windowStartMs + options.windowMs;
-      if (existing.count >= options.maxCallsPerWindow) {
-        const retryAfterSeconds = Math.max(1, Math.ceil((resetAtMs - input.nowMs) / 1000));
-        return {
-          allowed: false,
-          retryAfterSeconds,
-          resetAtMs,
-        };
-      }
-
-      const nextCount = existing.count + 1;
-      buckets.set(key, { windowStartMs: existing.windowStartMs, count: nextCount });
-      return {
-        allowed: true,
-        remaining: options.maxCallsPerWindow - nextCount,
-        resetAtMs,
-      };
-    },
   };
 }
 
@@ -603,6 +268,14 @@ export type SandboxedConnectorInvocationResult =
   | SandboxedConnectorInvocationRefused
   | SandboxedConnectorInvocationBudgetExceeded
   | SandboxedConnectorInvocationError;
+
+const connectorError = (httpStatus: number, code: GatewayRpcErrorCode, message: string, retryable: boolean): SandboxedConnectorInvocationError => ({
+  status: "error",
+  httpStatus,
+  code,
+  message,
+  retryable,
+});
 
 const isValidBundle = (bundle: ConnectorIsolateBundle): boolean => {
   if (!WEBHOOK_CONNECTOR_SLUG_PATTERN.test(bundle.connector)) {
@@ -762,32 +435,17 @@ const sanitizeOutcomeFailureMessage = (outcome: ConnectorRpcOutcome): ConnectorR
   if (outcome.status !== "failed") {
     return outcome;
   }
-  return {
-    ...outcome,
-    message: sanitizedFailureMessageForCode(outcome.code),
-  };
+  return { ...outcome, message: sanitizedFailureMessageForCode(outcome.code) };
 };
 
 /**
  * Trusted Gateway connector invocation via Cloudflare `env.LOADER`.
- *
- * Strictly enforces:
- * 1. Cross-org / cross-connector / active-mapping checks BEFORE budget, unseal, or isolate load.
- * 2. Hard V8 limit validation and dynamic connection host policy validation.
- * 3. Per-org / per-connector budget consumption BEFORE unsealing any secret or calling `env.LOADER.get` (returns `429`).
- * 4. Single-connection credential unsealing with strict `(organizationUuid, connector, connectionId)` verification.
- * 5. Zero-binding (`env: {}`) Dynamic Worker invocation at `${connector}@${version}` with scoped `globalOutbound` proxy.
- * 6. Bounded response parsing, cross-org side-effect verification, and sanitized errors with zero secret leakage.
+ * Enforces cross-org/mapping isolation, V8 resource limits, dynamic-host policy, per-org/per-connector call budgets
+ * BEFORE secret unsealing or isolate loading, `env: {}`, scoped `globalOutbound`, and zero secret leakage.
  */
 export async function invokeSandboxedConnector(input: InvokeSandboxedConnectorInput): Promise<SandboxedConnectorInvocationResult> {
   if (!GATEWAY_UUID_PATTERN.test(input.context.organization) || !WEBHOOK_CONNECTOR_SLUG_PATTERN.test(input.context.connector)) {
-    return {
-      status: "error",
-      httpStatus: 400,
-      code: "invalid_request",
-      message: "Invalid organization or connector identifier",
-      retryable: false,
-    };
+    return connectorError(400, "invalid_request", "Invalid organization or connector identifier", false);
   }
 
   if (!input.mapping.active || input.mapping.organizationUuid !== input.context.organization) {
@@ -798,44 +456,20 @@ export async function invokeSandboxedConnector(input: InvokeSandboxedConnectorIn
   }
 
   if (!isValidBundle(input.bundle)) {
-    return {
-      status: "error",
-      httpStatus: 500,
-      code: "internal_error",
-      message: "Invalid connector isolate bundle",
-      retryable: false,
-    };
+    return connectorError(500, "internal_error", "Invalid connector isolate bundle", false);
   }
 
   const limits = Option.getOrElse(input.maybeLimits, () => DEFAULT_CONNECTOR_LIMITS);
   if (!isValidConnectorLimits(limits)) {
-    return {
-      status: "error",
-      httpStatus: 400,
-      code: "invalid_request",
-      message: "Invalid isolate resource limits",
-      retryable: false,
-    };
+    return connectorError(400, "invalid_request", "Invalid isolate resource limits", false);
   }
 
   if (Option.isSome(input.maybeVerifiedConnectionHost)) {
     if (!input.bundle.allowDynamicConnectionHost) {
-      return {
-        status: "error",
-        httpStatus: 403,
-        code: "unsupported_target",
-        message: "Dynamic connection host is not enabled for this connector",
-        retryable: false,
-      };
+      return connectorError(403, "unsupported_target", "Dynamic connection host is not enabled for this connector", false);
     }
     if (Option.isNone(normalizeSafeOutboundHost(input.maybeVerifiedConnectionHost.value))) {
-      return {
-        status: "error",
-        httpStatus: 403,
-        code: "invalid_request",
-        message: "Connection host is forbidden",
-        retryable: false,
-      };
+      return connectorError(403, "invalid_request", "Connection host is forbidden", false);
     }
   }
 
@@ -849,13 +483,7 @@ export async function invokeSandboxedConnector(input: InvokeSandboxedConnectorIn
       nowMs,
     });
   } catch {
-    return {
-      status: "error",
-      httpStatus: 503,
-      code: "internal_error",
-      message: "Call budget enforcement unavailable",
-      retryable: true,
-    };
+    return connectorError(503, "internal_error", "Call budget enforcement unavailable", true);
   }
 
   if (!budgetDecision.allowed) {
@@ -882,30 +510,14 @@ export async function invokeSandboxedConnector(input: InvokeSandboxedConnectorIn
         connectionId,
       });
     } catch {
-      return {
-        status: "error",
-        httpStatus: 500,
-        code: "internal_error",
-        message: "Credential unseal failed",
-        retryable: false,
-      };
+      return connectorError(500, "internal_error", "Credential unseal failed", false);
     }
 
     if (unsealResult.status === "not_found") {
-      return {
-        status: "refused",
-        httpStatus: 200,
-        reason: GATEWAY_NO_CONNECTION_REFUSAL.reason,
-      };
+      return { status: "refused", httpStatus: 200, reason: GATEWAY_NO_CONNECTION_REFUSAL.reason };
     }
     if (unsealResult.status === "unreadable") {
-      return {
-        status: "error",
-        httpStatus: 500,
-        code: "internal_error",
-        message: "Credential unreadable",
-        retryable: false,
-      };
+      return connectorError(500, "internal_error", "Credential unreadable", false);
     }
 
     const credential = unsealResult.credential;
@@ -948,24 +560,12 @@ export async function invokeSandboxedConnector(input: InvokeSandboxedConnectorIn
     const stub = input.loader.get(isolateKey, () => isolateConfig);
     isolateResponse = await stub.getEntrypoint().fetch(isolateRequest);
   } catch {
-    return {
-      status: "error",
-      httpStatus: 502,
-      code: "internal_error",
-      message: "Connector isolate execution failed",
-      retryable: true,
-    };
+    return connectorError(502, "internal_error", "Connector isolate execution failed", true);
   }
 
   if (isolateResponse.status !== 200) {
     await cancelResponseBody(isolateResponse);
-    return {
-      status: "error",
-      httpStatus: 502,
-      code: "internal_error",
-      message: "Connector isolate returned an error",
-      retryable: true,
-    };
+    return connectorError(502, "internal_error", "Connector isolate returned an error", true);
   }
 
   const maxResponseBytes = Option.getOrElse(input.maybeMaxResponseBytes, () => GATEWAY_DYNAMIC_DEFAULT_MAX_RESPONSE_BYTES);
@@ -973,62 +573,28 @@ export async function invokeSandboxedConnector(input: InvokeSandboxedConnectorIn
   try {
     bodyResult = await readBoundedResponseBody(isolateResponse, maxResponseBytes);
   } catch {
-    return {
-      status: "error",
-      httpStatus: 502,
-      code: "internal_error",
-      message: "Connector isolate response read failed",
-      retryable: true,
-    };
+    return connectorError(502, "internal_error", "Connector isolate response read failed", true);
   }
 
   if (bodyResult.status !== "ok") {
-    return {
-      status: "error",
-      httpStatus: 502,
-      code: "internal_error",
-      message: "Connector isolate returned an invalid response",
-      retryable: false,
-    };
+    return connectorError(502, "internal_error", "Connector isolate returned an invalid response", false);
   }
 
   const parsedBody = parseUtf8JsonBody(bodyResult.bytes);
   if (!parsedBody.ok) {
-    return {
-      status: "error",
-      httpStatus: 502,
-      code: "internal_error",
-      message: "Connector isolate returned invalid JSON",
-      retryable: false,
-    };
+    return connectorError(502, "internal_error", "Connector isolate returned invalid JSON", false);
   }
 
   const maybeOutcome = tryDecodeConnectorRpcOutcome(parsedBody.value);
   if (Option.isNone(maybeOutcome)) {
-    return {
-      status: "error",
-      httpStatus: 502,
-      code: "internal_error",
-      message: "Connector isolate returned malformed outcome",
-      retryable: false,
-    };
+    return connectorError(502, "internal_error", "Connector isolate returned malformed outcome", false);
   }
 
   if (!sideEffectsBelongToOrganization(maybeOutcome.value.sideEffects, input.context.organization)) {
-    return {
-      status: "error",
-      httpStatus: 500,
-      code: "internal_error",
-      message: "Connector isolate emitted invalid side effects",
-      retryable: false,
-    };
+    return connectorError(500, "internal_error", "Connector isolate emitted invalid side effects", false);
   }
 
-  return {
-    status: "ok",
-    httpStatus: 200,
-    outcome: sanitizeOutcomeFailureMessage(maybeOutcome.value),
-  };
+  return { status: "ok", httpStatus: 200, outcome: sanitizeOutcomeFailureMessage(maybeOutcome.value) };
 }
 
 export interface ResolveVerifiedConnectionHostInput {
@@ -1093,11 +659,7 @@ export function createDynamicWorkerConnectorDispatcher(deps: DynamicWorkerConnec
         return result.outcome;
       }
       if (result.status === "refused") {
-        return {
-          status: "refused",
-          reason: result.reason,
-          sideEffects: EMPTY_SIDE_EFFECTS,
-        };
+        return { status: "refused", reason: result.reason, sideEffects: EMPTY_SIDE_EFFECTS };
       }
       return {
         status: "failed",
@@ -1249,14 +811,9 @@ const headersToRecord = (headers: Headers): Readonly<Record<string, string>> => 
 
 /**
  * Trusted Gateway zero-network webhook isolate runner (`REQ-6`).
- *
- * Invokes `events.receive` via `env.LOADER.get("${connector}@${version}:webhook", ...)` with:
- * - `env: {}` (zero bindings)
- * - tight `cpuMs` (clamped to `1..50` ms)
- * - `limits.subRequests === 0` (hard-coded)
- * - `globalOutbound === null` (`DISABLED_GLOBAL_OUTBOUND` — strictly zero outbound network)
- * - ONLY the target webhook secret passed to the isolate
- * - Forged, invalid, or erroring payloads dropped with 0 Convex/downstream calls and zero secret leakage.
+ * Invokes `events.receive` via `env.LOADER.get("${connector}@${version}:webhook", ...)` with `env: {}`, tight `cpuMs`,
+ * `limits.subRequests === 0`, and `globalOutbound === null`, passing ONLY the target webhook secret and dropping
+ * forged payloads with 0 Convex/downstream calls.
  */
 export async function invokeSandboxedWebhookReceive(input: InvokeSandboxedWebhookReceiveInput): Promise<SandboxedWebhookReceiveResult> {
   if (!WEBHOOK_CONNECTOR_SLUG_PATTERN.test(input.connector) || input.deliveryId.trim().length === 0) {
@@ -1326,10 +883,7 @@ export async function invokeSandboxedWebhookReceive(input: InvokeSandboxedWebhoo
   const isolateKey = formatWebhookIsolateKey(input.bundle.connector, input.bundle.version);
   const isolateConfig = buildDynamicWorkerConfig({
     bundle: input.bundle,
-    limits: {
-      cpuMs: webhookCpuMs,
-      subRequests: GATEWAY_WEBHOOK_SUB_REQUESTS,
-    },
+    limits: { cpuMs: webhookCpuMs, subRequests: GATEWAY_WEBHOOK_SUB_REQUESTS },
     maybeGlobalOutbound: Option.none(),
   });
 
@@ -1407,392 +961,5 @@ export async function invokeSandboxedWebhookReceive(input: InvokeSandboxedWebhoo
     return { status: "error", httpStatus: 502, error: "webhook_delivery_failed", forwardedCount: 0 };
   }
 
-  return {
-    status: "verified",
-    httpStatus: 200,
-    events: reply.events,
-    forwardedCount: reply.events.length,
-  };
-}
-
-/** Authoritative Cloudflare D1 DDL for immutable connector ESM bundles stored in R2 (`CONNECTOR_BUNDLES`). */
-export const GATEWAY_CONNECTOR_BUNDLES_D1_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS connector_bundles (
-  package_name TEXT NOT NULL,
-  version TEXT NOT NULL,
-  connector TEXT NOT NULL,
-  r2_key TEXT NOT NULL,
-  bundle_sha256 TEXT NOT NULL,
-  manifest_json TEXT NOT NULL,
-  allowed_hosts_json TEXT NOT NULL,
-  webhook_ingress_json TEXT,
-  status TEXT NOT NULL CHECK (status IN ('ready', 'failed', 'superseded')),
-  error_message TEXT,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
-  PRIMARY KEY (package_name, version)
-);
-
-CREATE INDEX IF NOT EXISTS idx_connector_bundles_connector_status
-  ON connector_bundles (connector, status, updated_at DESC);`;
-
-const FIND_CONNECTOR_BUNDLE_SQL = `SELECT
-  package_name, version, connector, r2_key, bundle_sha256, manifest_json,
-  allowed_hosts_json, webhook_ingress_json, status, error_message, created_at, updated_at
-FROM connector_bundles
-WHERE package_name = ? AND version = ?
-LIMIT 1`;
-
-const FIND_LATEST_LOADABLE_BUNDLE_BY_CONNECTOR_SQL = `SELECT
-  package_name, version, connector, r2_key, bundle_sha256, manifest_json,
-  allowed_hosts_json, webhook_ingress_json, status, error_message, created_at, updated_at
-FROM connector_bundles
-WHERE connector = ? AND status IN ('ready', 'superseded')
-ORDER BY CASE WHEN status = 'ready' THEN 0 ELSE 1 END ASC, updated_at DESC, version DESC
-LIMIT 1`;
-
-export const ConnectorBundleStatusSchema = Schema.Literals(["ready", "failed", "superseded"]);
-export type ConnectorBundleStatus = typeof ConnectorBundleStatusSchema.Type;
-
-/** Returns `true` iff `status` is an immutable loadable bundle status (`"ready"` or `"superseded"`); refuses `"failed"`. */
-export function isLoadableConnectorBundleStatus(status: ConnectorBundleStatus): boolean {
-  return status === "ready" || status === "superseded";
-}
-
-export interface FormatConnectorBundleR2KeyInput {
-  readonly packageName: string;
-  readonly version: string;
-  readonly bundleSha256: string;
-}
-
-const isValidBundlePackageName = (value: string): boolean => {
-  if (value.length === 0 || value.length > MAX_NPM_PACKAGE_NAME_LENGTH || value.includes("..")) {
-    return false;
-  }
-  return GATEWAY_READINESS_PACKAGE_NAME_PATTERN.test(value);
-};
-
-const isValidBundleVersion = (value: string): boolean => {
-  if (value.includes("..")) {
-    return false;
-  }
-  return GATEWAY_DYNAMIC_VERSION_PATTERN.test(value);
-};
-
-/** Formats the canonical immutable R2 key `connectors/${packageName}/${version}/${bundleSha256}/worker.mjs`. */
-export function formatConnectorBundleR2Key(input: FormatConnectorBundleR2KeyInput): string {
-  if (!isValidBundlePackageName(input.packageName)) {
-    throw new Error("Invalid connector bundle packageName");
-  }
-  if (!isValidBundleVersion(input.version)) {
-    throw new Error("Invalid connector bundle version");
-  }
-  if (!GATEWAY_BUNDLE_SHA256_PATTERN.test(input.bundleSha256)) {
-    throw new Error("Invalid connector bundle bundleSha256");
-  }
-  return `connectors/${input.packageName}/${input.version}/${input.bundleSha256}/${GATEWAY_CONNECTOR_BUNDLE_MAIN_MODULE}`;
-}
-
-export interface ConnectorBundleRecord {
-  readonly packageName: string;
-  readonly version: string;
-  readonly connector: string;
-  readonly r2Key: string;
-  readonly bundleSha256: string;
-  readonly manifestJson: string;
-  readonly allowedHosts: ReadonlyArray<string>;
-  readonly maybeWebhookIngressJson: Option.Option<string>;
-  readonly status: ConnectorBundleStatus;
-  readonly maybeErrorMessage: Option.Option<string>;
-  readonly createdAt: number;
-  readonly updatedAt: number;
-}
-
-const filterBundlePackageName = (value: string): boolean | string => {
-  return isValidBundlePackageName(value) ? true : `package_name ${JSON.stringify(value)} is invalid`;
-};
-
-const filterBundleVersion = (value: string): boolean | string => {
-  return isValidBundleVersion(value) ? true : `version ${JSON.stringify(value)} is invalid`;
-};
-
-const filterBundleConnector = (value: string): boolean | string => {
-  return WEBHOOK_CONNECTOR_SLUG_PATTERN.test(value) ? true : `connector ${JSON.stringify(value)} is invalid`;
-};
-
-const filterBundleSha256 = (value: string): boolean | string => {
-  return GATEWAY_BUNDLE_SHA256_PATTERN.test(value) ? true : `bundle_sha256 ${JSON.stringify(value)} must be 64 lowercase hex chars`;
-};
-
-const BundlePackageNameSchema = Schema.String.check(Schema.makeFilter(filterBundlePackageName));
-const BundleVersionSchema = Schema.String.check(Schema.makeFilter(filterBundleVersion));
-const BundleConnectorSlugSchema = Schema.String.check(Schema.makeFilter(filterBundleConnector));
-const BundleSha256Schema = Schema.String.check(Schema.makeFilter(filterBundleSha256));
-
-const BundleNonBlankStringSchema = Schema.String.check(Schema.makeFilter((value) => (value.trim().length > 0 ? true : "must be a non-empty string")));
-
-const BundleFiniteNumberSchema = Schema.Number.check(Schema.makeFilter((value) => (Number.isFinite(value) ? true : "must be a finite number")));
-
-const ConnectorBundleCoreRowSchema = Schema.Struct({
-  package_name: BundlePackageNameSchema,
-  version: BundleVersionSchema,
-  connector: BundleConnectorSlugSchema,
-  r2_key: BundleNonBlankStringSchema,
-  bundle_sha256: BundleSha256Schema,
-  manifest_json: BundleNonBlankStringSchema,
-  allowed_hosts_json: BundleNonBlankStringSchema,
-  status: ConnectorBundleStatusSchema,
-  created_at: BundleFiniteNumberSchema,
-  updated_at: BundleFiniteNumberSchema,
-});
-
-const decodeConnectorBundleCoreRow = Schema.decodeUnknownSync(ConnectorBundleCoreRowSchema);
-const AllowedHostsArraySchema = Schema.Array(Schema.String);
-const decodeAllowedHostsArray = Schema.decodeUnknownSync(AllowedHostsArraySchema);
-
-const readOptionalNullableStringField = (rawRow: object, key: string): Option.Option<string> => {
-  for (const [entryKey, rawValue] of Object.entries(rawRow)) {
-    if (entryKey !== key) {
-      continue;
-    }
-    const maybeValue = Option.fromNullishOr(rawValue);
-    if (Option.isNone(maybeValue)) {
-      return Option.none();
-    }
-    if (typeof maybeValue.value !== "string") {
-      throw new Error(`Expected string or empty value for ${key}`);
-    }
-    const trimmed = maybeValue.value.trim();
-    return trimmed.length > 0 ? Option.some(maybeValue.value) : Option.none();
-  }
-  return Option.none();
-};
-
-const parseValidJsonString = (rawJson: string, label: string): unknown => {
-  try {
-    return parseJsonUnknown(rawJson);
-  } catch {
-    throw new Error(`Invalid JSON in ${label}`);
-  }
-};
-
-/** Strictly decodes and validates a D1 `connector_bundles` row, verifying canonical `r2_key` and `allowed_hosts_json`. */
-export function decodeConnectorBundleRow(rawRow: unknown): ConnectorBundleRecord {
-  if (!Predicate.isObject(rawRow) || Array.isArray(rawRow)) {
-    throw new Error("connector_bundles row must be an object");
-  }
-  const core = decodeConnectorBundleCoreRow(rawRow);
-  const expectedR2Key = formatConnectorBundleR2Key({
-    packageName: core.package_name,
-    version: core.version,
-    bundleSha256: core.bundle_sha256,
-  });
-  if (core.r2_key !== expectedR2Key) {
-    throw new Error("connector_bundles r2_key does not match canonical package_name/version/bundle_sha256 key");
-  }
-
-  parseValidJsonString(core.manifest_json, "manifest_json");
-  const rawAllowedHosts = decodeAllowedHostsArray(parseValidJsonString(core.allowed_hosts_json, "allowed_hosts_json"));
-  const normalizedAllowedHosts: Array<string> = [];
-  for (const hostPattern of rawAllowedHosts) {
-    const maybeRule = normalizeAllowedHostPattern(hostPattern);
-    if (Option.isNone(maybeRule)) {
-      throw new Error(`Invalid allowed_hosts_json entry ${JSON.stringify(hostPattern)}`);
-    }
-    normalizedAllowedHosts.push(maybeRule.value.kind === "exact" ? maybeRule.value.host : `*.${maybeRule.value.baseDomain}`);
-  }
-
-  const maybeWebhookIngressJson = readOptionalNullableStringField(rawRow, "webhook_ingress_json");
-  if (Option.isSome(maybeWebhookIngressJson)) {
-    parseValidJsonString(maybeWebhookIngressJson.value, "webhook_ingress_json");
-  }
-  const maybeErrorMessage = readOptionalNullableStringField(rawRow, "error_message");
-
-  return {
-    packageName: core.package_name,
-    version: core.version,
-    connector: core.connector,
-    r2Key: core.r2_key,
-    bundleSha256: core.bundle_sha256,
-    manifestJson: core.manifest_json,
-    allowedHosts: normalizedAllowedHosts,
-    maybeWebhookIngressJson,
-    status: core.status,
-    maybeErrorMessage,
-    createdAt: core.created_at,
-    updatedAt: core.updated_at,
-  };
-}
-
-/** Minimal structural subset of a Cloudflare R2 object returned by `CONNECTOR_BUNDLES.get(key)`. */
-export interface R2BundleObject {
-  arrayBuffer(): Promise<ArrayBuffer>;
-}
-
-/** Minimal structural subset of Cloudflare's `CONNECTOR_BUNDLES` R2 bucket binding. */
-export interface R2BundleBucket {
-  get(key: string): Promise<unknown>;
-}
-
-export interface ConnectorBundleLoadOk {
-  readonly status: "ok";
-  readonly record: ConnectorBundleRecord;
-  readonly bundle: ConnectorIsolateBundle;
-}
-
-export interface ConnectorBundleLoadNotFound {
-  readonly status: "not_found";
-}
-
-export interface ConnectorBundleLoadRefusedFailed {
-  readonly status: "refused_failed_bundle";
-  readonly record: ConnectorBundleRecord;
-}
-
-export interface ConnectorBundleLoadInvalidRecord {
-  readonly status: "invalid_record";
-}
-
-export interface ConnectorBundleLoadObjectMissing {
-  readonly status: "r2_object_missing";
-}
-
-export interface ConnectorBundleLoadIntegrityMismatch {
-  readonly status: "integrity_mismatch";
-}
-
-export type ConnectorBundleLoadResult =
-  | ConnectorBundleLoadOk
-  | ConnectorBundleLoadNotFound
-  | ConnectorBundleLoadRefusedFailed
-  | ConnectorBundleLoadInvalidRecord
-  | ConnectorBundleLoadObjectMissing
-  | ConnectorBundleLoadIntegrityMismatch;
-
-export interface ConnectorBundleStore {
-  findBundleRecord(packageName: string, version: string): Promise<Option.Option<ConnectorBundleRecord>>;
-  findLatestLoadableBundleRecordByConnector(connector: string): Promise<Option.Option<ConnectorBundleRecord>>;
-  loadIsolateBundle(packageName: string, version: string): Promise<ConnectorBundleLoadResult>;
-}
-
-export interface D1R2ConnectorBundleStoreDeps {
-  readonly db: SqlDatabase;
-  readonly bucket: R2BundleBucket;
-  readonly compatibilityDate: string;
-  readonly compatibilityFlags: ReadonlyArray<string>;
-}
-
-const isRowAbsent = (row: unknown): boolean => Option.isNone(Option.fromNullishOr(row));
-
-const isR2BundleObject = (value: unknown): value is R2BundleObject => {
-  return Predicate.isObject(value) && Predicate.hasProperty(value, "arrayBuffer") && typeof value.arrayBuffer === "function";
-};
-
-const manifestAllowsDynamicConnectionHost = (manifestJson: string): boolean => {
-  try {
-    const parsed = parseJsonUnknown(manifestJson);
-    if (!Predicate.isObject(parsed) || Array.isArray(parsed)) {
-      return false;
-    }
-    return Predicate.hasProperty(parsed, "allowDynamicConnectionHost") && parsed.allowDynamicConnectionHost === true;
-  } catch {
-    return false;
-  }
-};
-
-/**
- * Creates a Cloudflare D1 + R2 (`CONNECTOR_BUNDLES`) immutable bundle store.
- * Loads ONLY `"ready"` / `"superseded"` bundles, refuses `"failed"` bundles before any R2 read, and verifies SHA-256
- * integrity of the R2 `worker.mjs` payload against `bundle_sha256`.
- */
-export function createD1R2ConnectorBundleStore(deps: D1R2ConnectorBundleStoreDeps): ConnectorBundleStore {
-  if (!GATEWAY_DYNAMIC_COMPATIBILITY_DATE_PATTERN.test(deps.compatibilityDate)) {
-    throw new Error("Invalid compatibilityDate for connector bundle store");
-  }
-
-  return {
-    findBundleRecord: async (packageName, version) => {
-      if (!isValidBundlePackageName(packageName) || !isValidBundleVersion(version)) {
-        return Option.none();
-      }
-      const statement = deps.db.prepare(FIND_CONNECTOR_BUNDLE_SQL);
-      const rawRow = await statement.bind(packageName, version).first();
-      if (isRowAbsent(rawRow)) {
-        return Option.none();
-      }
-      return Option.some(decodeConnectorBundleRow(rawRow));
-    },
-
-    findLatestLoadableBundleRecordByConnector: async (connector) => {
-      if (!WEBHOOK_CONNECTOR_SLUG_PATTERN.test(connector)) {
-        return Option.none();
-      }
-      const statement = deps.db.prepare(FIND_LATEST_LOADABLE_BUNDLE_BY_CONNECTOR_SQL);
-      const rawRow = await statement.bind(connector).first();
-      if (isRowAbsent(rawRow)) {
-        return Option.none();
-      }
-      const record = decodeConnectorBundleRow(rawRow);
-      if (!isLoadableConnectorBundleStatus(record.status)) {
-        return Option.none();
-      }
-      return Option.some(record);
-    },
-
-    loadIsolateBundle: async (packageName, version): Promise<ConnectorBundleLoadResult> => {
-      if (!isValidBundlePackageName(packageName) || !isValidBundleVersion(version)) {
-        return { status: "not_found" };
-      }
-      const statement = deps.db.prepare(FIND_CONNECTOR_BUNDLE_SQL);
-      const rawRow = await statement.bind(packageName, version).first();
-      if (isRowAbsent(rawRow)) {
-        return { status: "not_found" };
-      }
-
-      let record: ConnectorBundleRecord;
-      try {
-        record = decodeConnectorBundleRow(rawRow);
-      } catch {
-        return { status: "invalid_record" };
-      }
-
-      if (!isLoadableConnectorBundleStatus(record.status)) {
-        return { status: "refused_failed_bundle", record };
-      }
-
-      const rawObject = await deps.bucket.get(record.r2Key);
-      const maybeObject = Option.fromNullishOr(rawObject);
-      if (Option.isNone(maybeObject) || !isR2BundleObject(maybeObject.value)) {
-        return { status: "r2_object_missing" };
-      }
-
-      const rawBytes = new Uint8Array(await maybeObject.value.arrayBuffer());
-      const actualSha256 = await sha256Hex(rawBytes);
-      if (actualSha256 !== record.bundleSha256) {
-        return { status: "integrity_mismatch" };
-      }
-
-      let workerSource: string;
-      try {
-        workerSource = utf8Decoder.decode(rawBytes);
-      } catch {
-        return { status: "integrity_mismatch" };
-      }
-      if (workerSource.length === 0) {
-        return { status: "integrity_mismatch" };
-      }
-
-      const bundle: ConnectorIsolateBundle = {
-        connector: record.connector,
-        version: record.version,
-        compatibilityDate: deps.compatibilityDate,
-        compatibilityFlags: [...deps.compatibilityFlags],
-        mainModule: GATEWAY_CONNECTOR_BUNDLE_MAIN_MODULE,
-        modules: { [GATEWAY_CONNECTOR_BUNDLE_MAIN_MODULE]: workerSource },
-        allowedHosts: record.allowedHosts,
-        allowDynamicConnectionHost: manifestAllowsDynamicConnectionHost(record.manifestJson),
-      };
-
-      return { status: "ok", record, bundle };
-    },
-  };
+  return { status: "verified", httpStatus: 200, events: reply.events, forwardedCount: reply.events.length };
 }
